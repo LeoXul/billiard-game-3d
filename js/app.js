@@ -64,6 +64,18 @@ async function init() {
   show(gameover, false);
   show(toast, false);
   const controls = createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot });
+  const header = document.querySelector('.hud-top');
+  const dock = document.querySelector('.control-dock');
+  function frameTable() {
+    const height = canvas.clientHeight;
+    if (!height || !canvas.clientWidth) return;
+    // Reserve the toast lane even when empty so announcements never move the camera.
+    const top = Math.max(header.getBoundingClientRect().bottom, toast.offsetTop + 40);
+    const bottom = height - dock.getBoundingClientRect().top;
+    controls.setViewport(canvas.clientWidth, height, top + 10, bottom + 16);
+  }
+  const hudObserver = new ResizeObserver(frameTable);
+  for (const element of [canvas, header, dock]) hudObserver.observe(element);
 
   let inFlight = false, ai = null, toastTimer, hudKey;
   function announce(message, foul = false) {
@@ -196,6 +208,8 @@ async function init() {
     controls.syncForNewTurn();
     announce('');
     show(help, false);
+    updateHUD();
+    frameTable();
     advance(0);
     draw();
     return true;
@@ -244,7 +258,9 @@ async function init() {
         state.ballInHand || computerTurn(state) || ![angleRad, power01, spinX, spinY].every(Number.isFinite)) return false;
     controls.setAimAngle(angleRad, { power01, spinX, spinY });
     const aim = controls.getAimState();
-    const result = hit(aim.angleRad, aim.power01, aim.spinX, aim.spinY);
+    // The debug API returns speed synchronously and skips only the wind-up.
+    const result = controls.triggerCueStrikeAnim(aim.power01,
+      () => hit(aim.angleRad, aim.power01, aim.spinX, aim.spinY), true);
     controls.update(0);
     updateHUD();
     return result;

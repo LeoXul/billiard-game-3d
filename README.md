@@ -1,6 +1,6 @@
 # 3D 美式八球台球游戏（3D American 8-Ball Billiards）
 
-基于 **Three.js + Ammo.js + Tween.js + Anime.js v5 + Web Audio** 打造的实时可玩 3D 美式八球台球游戏。100% 本地依赖（`vendor/`），零 CDN、零外网请求，打开浏览器即可畅玩，适配桌面端（键鼠）与移动端（触控）。
+基于 **Three.js + 自研 480 Hz 连续碰撞（CCD）台球物理引擎 + Tween.js + Anime.js v5 + Web Audio** 打造的写实 3D 美式八球台球游戏。100% 本地依赖（`vendor/`），零 CDN、零外网请求，打开浏览器即可畅玩，适配桌面端（键鼠）与移动端（触控）。
 
 ---
 
@@ -64,7 +64,7 @@ billiard-game-3d/
 ├── ARCHITECTURE.md     # 技术架构与分工文档
 ├── js/
 │   ├── config.js       # 球台尺寸、袋口坐标、16 球初始排布等共享常量
-│   ├── physics.js      # Ammo.js 16 球刚体物理、加塞、落袋与 2D 扫掠瞄准射线
+│   ├── physics.js      # 480 Hz 解析 CCD 台球物理（滑动→滚动摩擦、高低/左右塞、12 斜袋口与重力落袋）
 │   ├── rules.js        # 美式八球规则引擎与 AI 击球决策
 │   ├── table.js        # 3D 台球桌、K66 库边、16 球、球杆与 3D 瞄准线
 │   ├── textures.js     # 纯代码程序化台呢、胡桃木、球面与环境贴图
@@ -72,5 +72,5 @@ billiard-game-3d/
 │   ├── audio.js        # Web Audio 程序化撞球/碰库/进袋音效合成器
 │   └── app.js          # 主循环、HUD 同步、AI 回合调度与 window.__game API
 ├── vendor/             # 本地 Three.js、Ammo.js、Tween.js、Anime.js v5
-└── verify/             # 无头 Chrome 自动化验收脚本与截图
+└── verify/             # Node 物理单测（physics_test.mjs）、无头 Chrome 验收（test.mjs）与截图
 ```
