@@ -662,7 +662,7 @@ async function netClientChecks(server) {
       c1.sendAim({ angle: 0.3 });
       await sleep(40);
       assert.deepEqual(c2.calls.aim.map(msg => [msg.type, msg.fromRole, msg.angle]), [['aim_sync', 'player1', 0.1]]);
-      await until(() => c2.calls.aim.length === 2, 'trailing aim_sync');
+      await until(() => c2.calls.aim.length === 2 && c3.calls.aim.length === 2, 'trailing aim_sync');
       assert.equal(c2.calls.aim[1].angle, 0.3);
       assert.equal(c3.calls.aim.length, 2);
       await sleep(60);

@@ -32,7 +32,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   let drag = null, placement = null, strike = null, charge = null;
   let cameraMode = CAMERA_MODES.AIM;
   let activeCue = getCueById('pro_maple'), replayActive = false;
-  let focusPointer = null, focus01 = 1, holdingBreath = false, steadiness = 0;
+  let focusPointer = null, focusLocked = false, focusDownAt = 0, focusShotFired = false, shootPointerDown = false;
+  let focus01 = 1, holdingBreath = false, steadiness = 0;
   let phase = 0, breathTime = 0, holdTime = 0, hypoxia01 = 0, heartRateBpm = 68;
   let bpmBoost = 0, swayBoost = 0, swayYaw = 0, swayPitch = 0, bob = 0;
   let chalkTime = null, hitStop = 0, kick = 0;
@@ -41,6 +42,14 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   const baseFov = camera.fov;
   const effectiveAngle = () => angleRad + swayYaw;
   const shiftDown = () => keys.has('ShiftLeft') || keys.has('ShiftRight');
+  const focusActive = () => shiftDown() || keys.has('Focus') || focusPointer !== null || focusLocked;
+
+  function syncFocusUi(enabled = canAim()) {
+    holdingBreath = enabled && focusActive();
+    focus.disabled = !enabled;
+    focus.setAttribute('aria-pressed', String(holdingBreath));
+    focus.classList.toggle('locked', enabled && focusLocked);
+  }
 
   function setCue(id) {
     const cue = getCueById(id);
@@ -109,10 +118,15 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   }
 
   function updateBreath(dt, enabled) {
-    holdingBreath = enabled && (shiftDown() || keys.has('Focus') || focusPointer !== null);
+    holdingBreath = enabled && focusActive();
     holdTime = holdingBreath ? holdTime + dt : 0;
     hypoxia01 = THREE.MathUtils.smoothstep(holdTime, 2.4, 3.65);
     focus01 = holdingBreath ? Math.max(0, 1 - holdTime / 2.4) : Math.min(1, focus01 + dt * 0.8);
+    if (focusLocked && (!enabled || focus01 <= 0.01 || hypoxia01 > 0)) {
+      focusLocked = false;
+      holdingBreath = enabled && focusActive();
+      if (!holdingBreath) holdTime = hypoxia01 = 0;
+    }
     spike *= Math.exp(-dt * 2.2);
     calm = Math.max(0, calm - dt);
     steadiness = THREE.MathUtils.damp(steadiness, holdingBreath || calm ? 1 - hypoxia01 : 0, 22, dt);
@@ -141,8 +155,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       swayYaw += 0.004 * Math.sin(t * 1.65);
       swayPitch += 0.003 * Math.cos(t * 1.25);
     }
-    focus.disabled = !enabled;
-    focus.setAttribute('aria-pressed', String(holdingBreath));
+    syncFocusUi(enabled);
     meter.style.transform = 'scaleX(' + focus01 + ')';
     sway.textContent = Math.abs(THREE.MathUtils.radToDeg(swayYaw)).toFixed(2) + '°';
   }
@@ -264,7 +277,11 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   }
 
   function fire() {
-    if (canAim() && charge === null) onShoot(effectiveAngle(), power01, spinX, spinY, elevationDeg);
+    if (!canAim() || charge !== null) return;
+    focusLocked = false;
+    if (focusPointer !== null) focusShotFired = true;
+    syncFocusUi();
+    onShoot(effectiveAngle(), power01, spinX, spinY, elevationDeg);
   }
 
   function triggerChalk() {
@@ -277,17 +294,23 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function cancelInput() {
     keys.clear();
+    const oldFocus = focusPointer;
     focusPointer = null;
+    focusLocked = false;
+    focusShotFired = false;
     holdingBreath = false;
     holdTime = hypoxia01 = 0;
     charge = null;
     placement = null;
+    if (oldFocus !== null && focus.hasPointerCapture?.(oldFocus)) focus.releasePointerCapture(oldFocus);
     const old = drag;
     drag = null;
     if (old?.el.hasPointerCapture(old.id)) old.el.releasePointerCapture(old.id);
+    syncFocusUi(canAim());
   }
 
   function syncForNewTurn() {
+    shootPointerDown = false;
     cancelInput();
     recenterGyro();
     applyRemoteAim(null);
@@ -444,7 +467,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (drag.place) {
       preview(e);
     } else if (drag.el === canvas && cameraMode === CAMERA_MODES.FPV) {
-      setAimAngle(aimTarget + (x - drag.x) * (e.shiftKey || focusPointer !== null ? 0.00035 : 0.002));
+      setAimAngle(aimTarget + (x - drag.x) * (e.shiftKey || focusPointer !== null || focusLocked ? 0.00035 : 0.002));
     } else if (drag.el === canvas) {
       const r = physics.getBallRadius();
       // Reproject both points with the same camera to exclude camera motion.
@@ -519,26 +542,66 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     setSpin(0, 0);
     setElevation(ELEVATION_LIMITS.defaultDeg);
   });
-  bind(shoot, 'click', fire);
+  bind(shoot, 'pointerdown', e => {
+    if (e.button !== 0 || !canAim() || charge !== null) return;
+    e.preventDefault();
+    shootPointerDown = true;
+    fire();
+  });
+  bind(shoot, 'pointerup', () => {
+    setTimeout(() => { shootPointerDown = false; }, 50);
+  });
+  bind(shoot, 'pointercancel', () => {
+    shootPointerDown = false;
+  });
+  bind(shoot, 'click', e => {
+    if (shootPointerDown) {
+      shootPointerDown = false;
+      return;
+    }
+    if (e.detail === 0) fire();
+  });
+  bind(shoot, 'contextmenu', e => e.preventDefault());
   bind(chalk, 'click', triggerChalk);
   bind(focus, 'pointerdown', e => {
     if (!canAim() || e.button !== 0 || focusPointer !== null) return;
     e.preventDefault();
     focusPointer = e.pointerId;
-    focus.setPointerCapture(e.pointerId);
+    focusDownAt = performance.now();
+    focusShotFired = false;
+    try { focus.setPointerCapture?.(e.pointerId); } catch {}
+    syncFocusUi();
   });
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    bind(focus, type, e => { if (focusPointer === e.pointerId) focusPointer = null; });
+  bind(focus, 'pointerup', e => {
+    if (focusPointer !== e.pointerId) return;
+    focusPointer = null;
+    const shortTap = performance.now() - focusDownAt < 260 && !focusShotFired;
+    focusLocked = shortTap ? !focusLocked : false;
+    if (focus.hasPointerCapture?.(e.pointerId)) focus.releasePointerCapture(e.pointerId);
+    syncFocusUi();
+  });
+  for (const type of ['pointercancel', 'lostpointercapture']) {
+    bind(focus, type, e => {
+      if (focusPointer !== e.pointerId) return;
+      focusPointer = null;
+      syncFocusUi();
+    });
   }
   bind(focus, 'contextmenu', e => e.preventDefault());
   bind(focus, 'keydown', e => {
     if (editingField(e)) return;
     if (e.code === 'Space' || e.code === 'Enter') {
       e.preventDefault();
-      if (canAim()) keys.add('Focus');
+      if (canAim()) {
+        keys.add('Focus');
+        syncFocusUi();
+      }
     }
   });
-  bind(focus, 'blur', () => keys.delete('Focus'));
+  bind(focus, 'blur', () => {
+    keys.delete('Focus');
+    syncFocusUi();
+  });
   bind(window, 'pointerdown', audio.unlock);
   bind(window, 'pointerup', audio.unlock);
   bind(window, 'keydown', audio.unlock);
@@ -573,7 +636,10 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       }
       return;
     }
-    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') keys.add(e.code);
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      keys.add(e.code);
+      syncFocusUi();
+    }
     if (e.code !== 'Space' && !turnKeys[e.code]) return;
     e.preventDefault();
     if (e.repeat) return;
@@ -594,6 +660,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       e.preventDefault();
       charge = null;
       fire();
+    } else {
+      syncFocusUi();
     }
   });
 
@@ -748,12 +816,12 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const state = rules.getState();
     const enabled = canPlay(state) && !state.ballInHand;
     updateGyro(dt, enabled);
-    if (!enabled && (focusPointer !== null || keys.size || charge !== null || (drag && !drag.place))) cancelInput();
+    if (!enabled && (focusPointer !== null || focusLocked || keys.size || charge !== null || (drag && !drag.place))) cancelInput();
     shoot.disabled = !enabled || charge !== null;
     chalk.disabled = shoot.disabled;
     center.disabled = elevationSlider.disabled = !enabled;
     if (enabled && keys.size) {
-      const fine = shiftDown() || focusPointer !== null;
+      const fine = shiftDown() || focusPointer !== null || focusLocked;
       for (const key of keys) {
         if (turnKeys[key]) aimTarget = wrap(aimTarget + turnKeys[key] * dt * (fine ? 0.13 : 1.5));
       }
