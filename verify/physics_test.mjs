@@ -6,7 +6,8 @@ import { createPhysicsWorld } from '../js/physics.js';
 const { BALL_RADIUS: R, HALF_W, HALF_H, POCKETS, HEAD_STRING_X } = config;
 
 // Run the original CCD fixtures at their calibrated v2 cue speed.
-const legacyCue = { maxSpeed: 7.6 };
+const legacyCue = { maxSpeed: 7.6, squirt: 0 };
+const standardCue = { maxSpeed: 6.2 };
 const DT = 1 / 480;
 const G = 9.81;
 const deg = 180 / Math.PI;
@@ -14,6 +15,100 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const cm = m => (100 * m).toFixed(2);
 const near = (actual, expected, tolerance, label) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: ${actual} vs ${expected} ± ${tolerance}`);
+
+let passed = 0;
+function pass(message) {
+  console.log('PASS ' + String(++passed).padStart(2) + ' ' + message);
+}
+
+function checkTournamentSpecs() {
+  const pool = config.getVariantSpec(), snooker = config.getVariantSpec('snooker');
+  for (const [spec, expected] of [
+    [pool, [2.54, 1.27, 1.27, 0.635, 0.028575, 0.170, 0.114, 0.127, 0.059, 0.063, 0.013,
+      0.83, 0.76, 0.20, 0.014, 0.044, 0]],
+    [snooker, [3.569, 1.778, 1.7845, 0.889, 0.02625, 0.142, 0.088, 0.094, 0.045, 0.047, 0.024,
+      0.85, 0.79, 0.19, 0.010, 0.038, 0.0022]],
+  ]) {
+    assert.deepEqual([spec.tableW, spec.tableH, spec.halfW, spec.halfH, spec.ballRadius, spec.ballMass,
+      spec.pocketMouthCorner, spec.pocketMouthSide, spec.pocketCaptureCorner, spec.pocketCaptureSide,
+      spec.knuckleR, spec.cushionCorBase, spec.cushionCorFast, spec.muSlide, spec.muRoll,
+      spec.muSpin, spec.napBias], expected);
+    assert.equal(spec.pockets.length, 6);
+    for (const [id, p] of spec.pockets.entries()) {
+      const side = id % 3 === 1;
+      assert.deepEqual([p.id, p.x, p.z, p.isSide, p.corner], [id, (id % 3 - 1) * spec.halfW,
+        (id < 3 ? -1 : 1) * spec.halfH, side, !side]);
+      assert.equal(p.mouth, side ? spec.pocketMouthSide : spec.pocketMouthCorner);
+      assert.equal(p.captureR, side ? spec.pocketCaptureSide : spec.pocketCaptureCorner);
+      assert.equal(p.knuckleR, spec.knuckleR);
+      assert.ok(Number.isFinite(p.dropX) && Number.isFinite(p.dropZ));
+    }
+  }
+  assert.deepEqual([config.TABLE_W, config.TABLE_H, HALF_W, HALF_H, R, HEAD_STRING_X],
+    [2.54, 1.27, 1.27, 0.635, 0.028575, -0.635]);
+  assert.deepEqual(POCKETS, pool.pockets);
+  assert.deepEqual(config.CUE_START, { x: -0.635, z: 0 });
+  assert.deepEqual(config.FOOT_SPOT, { x: 0.635, z: 0 });
+  assert.equal(snooker.baulkX, -1.0475);
+  assert.equal(snooker.dRadius, 0.292);
+  const order = ['yellow', 'green', 'brown', 'blue', 'pink', 'black'];
+  const spots = [[-1.0475, -0.292], [-1.0475, 0.292], [-1.0475, 0], [0, 0], [0.89225, 0], [1.4605, 0]];
+  for (const [i, key] of order.entries()) {
+    const spot = snooker.spots[key];
+    near(spot.x, spots[i][0], 1e-12, key + ' x');
+    near(spot.z, spots[i][1], 1e-12, key + ' z');
+    assert.deepEqual(config.SNOOKER_BALL_INFO[16 + i].spot, spot);
+  }
+  assert.deepEqual(config.CUES.map(c => c.squirt), [0.042, 0.012, 0.024, 0.016, 0.018]);
+  assert.ok(config.CUES.every(c => c.chalkRetention >= 0.85 && c.chalkRetention <= 1.15));
+}
+
+function checkChallengeCodes() {
+  assert.deepEqual(config.CHALLENGE_PRESETS.map(p => p.id),
+    ['rail_8ball_bank', 'snooker_escape', 'four_ball_clear', 'power_cluster_break']);
+  for (const preset of config.CHALLENGE_PRESETS) {
+    const { variant, balls, name } = preset, spec = config.getVariantSpec(variant);
+    assert.ok(name && preset.description && balls.some(b => b.id === 0));
+    for (const b of balls) {
+      assert.ok(Math.abs(b.x) <= spec.halfW - spec.ballRadius && Math.abs(b.z) <= spec.halfH - spec.ballRadius);
+      assert.ok(balls.every(other => b === other || distance(b, other) >= 2 * spec.ballRadius));
+    }
+    const payload = { v: 1, variant, balls, seed: 0, title: name + ' 🎱' };
+    const code = config.encodeChallenge(payload);
+    assert.match(code, /^[A-Za-z0-9_-]+$/);
+    assert.deepEqual(config.decodeChallenge(code), payload);
+  }
+  for (const code of ['', '#!/=', 'e30', 'bnVsbA', btoa(JSON.stringify({ v: 2, variant: '8ball', balls: [] }))]) {
+    assert.equal(config.decodeChallenge(code), null);
+  }
+}
+
+function checkSeeds() {
+  for (const variant of ['8ball', 'snooker']) {
+    const rack = seed => config.getInitialRackPositions(variant, seed);
+    const first = rack(0), second = rack('联赛');
+    assert.deepEqual(first, rack(0));
+    assert.deepEqual(second, rack('联赛'));
+    assert.notDeepEqual(first, second);
+    assert.notDeepEqual(first, rack(1));
+    const spec = config.getVariantSpec(variant), diameter = 2 * spec.ballRadius;
+    for (const layout of [first, second]) {
+      assert.deepEqual(layout[0], { id: 0, ...spec.cueStart });
+      assert.deepEqual(layout[1], rack()[1], 'fixed apex');
+      for (const b of layout) {
+        if (b.id > 15) assert.deepEqual(b, { id: b.id, ...config.SNOOKER_BALL_INFO[b.id].spot });
+        const nearest = Math.min(...layout.filter(o => o !== b).map(o => distance(o, b)));
+        assert.ok(nearest >= diameter - 1e-12, 'rack overlap');
+        if (b.id > 0 && b.id <= 15) assert.ok(nearest <= diameter + 0.0006 + 1e-12);
+      }
+    }
+  }
+}
+
+checkTournamentSpecs();
+checkChallengeCodes();
+checkSeeds();
+pass('Equipment    Tournament specs, markings, cue profiles, seeded racks and challenge codes');
 
 function checkState(b) {
   for (const key of ['x', 'y', 'z', 'speed', 'qx', 'qy', 'qz', 'qw']) {
@@ -24,7 +119,7 @@ function checkState(b) {
   if (b.pocketed || b.dropping) {
     assert.notEqual(b.dropping, b.pocketed);
     const limit = b.y <= R - 0.012 ? 0.036 : 0.061;
-    assert.ok(POCKETS.some(p => distance(b, p) <= limit + 1e-8), 'outside pocket liner');
+    assert.ok(POCKETS.some(p => Math.hypot(b.x - p.dropX, b.z - p.dropZ) <= limit + 1e-8), 'outside pocket liner');
     assert.ok(b.y >= -0.085 && b.y <= R);
   } else {
     assert.equal(b.y, R);
@@ -38,6 +133,11 @@ function checkEvent(e) {
   assert.ok(e.intensity >= 0 && e.intensity <= 1);
   assert.ok(Number.isFinite(e.x) && Number.isFinite(e.z));
   assert.ok(Number.isInteger(e.ballA));
+  if (e.type === 'cushion') {
+    assert.equal(typeof e.jaw, 'boolean');
+    assert.equal(e.id, e.ballA);
+    assert.ok(Number.isFinite(e.speed) && e.speed >= 0);
+  }
   if (e.type === 'ball') assert.ok(Number.isInteger(e.ballB));
   else assert.equal(e.ballB, null);
   if (e.type === 'pocket') assert.ok(POCKETS.some(p => p.id === e.pocketId));
@@ -48,7 +148,7 @@ function checkEvent(e) {
 async function checkCloth() {
   const w = await createPhysicsWorld();
   const start = w.getBall(0);
-  const { speed } = w.shootCueBall(0, 0.05);
+  const { speed } = w.shootCueBall(0, 0.05, 0, 0, standardCue);
   near(speed, 0.45, 1e-12, 'minimum speed');
   const slideTime = speed / (3.5 * 0.20 * G);
   const rollSpeed = speed * 5 / 7;
@@ -57,21 +157,18 @@ async function checkCloth() {
   w.step(time);
   const b = w.getBall(0);
   const rollTime = time - slideTime;
-  const rollDistance = rollTime * (rollSpeed - 0.015 * G * rollTime / 2);
+  const rollDistance = rollTime * (rollSpeed - 0.014 * G * rollTime / 2);
   near(b.x - start.x, slideDistance + rollDistance, 1e-10, 'slide to roll distance');
-  near(b.speed, rollSpeed - 0.015 * G * rollTime, 1e-10, 'rolling drag');
+  near(b.speed, rollSpeed - 0.014 * G * rollTime, 1e-10, 'rolling drag');
   const angle = (rollSpeed * slideTime / 2 + rollDistance) / R;
   near(b.qz, -Math.sin(angle / 2), 1e-10, 'forward rotation about -Z');
   near(b.qw, Math.cos(angle / 2), 1e-10, 'rolling angle');
 }
 
-// Free the 5 with a setup break. This uses only the gameplay API and keeps
-// the measured collision clear of the rest of the rack and returning banks.
+// Isolate the straight stroke from the break pattern and returning banks.
 async function lineUpFive() {
   const w = await createPhysicsWorld();
-  w.shootCueBall(0, 0.65, 0, 0, legacyCue);
-  w.step(10);
-  assert.equal(w.isMoving(), false);
+  w.loadCustomState('8ball', [{ id: 0, x: 0, z: 0 }, { id: 5, x: -0.9, z: -0.265 }]);
   const target = w.getBall(5), pocket = POCKETS[0];
   const angle = Math.atan2(pocket.z - target.z, pocket.x - target.x);
   const dx = Math.cos(angle), dz = Math.sin(angle);
@@ -140,12 +237,13 @@ async function english(spinX) {
   near(guide.contactZ, R - HALF_H, 1e-12, 'top rail nose');
   const { speed } = w.shootCueBall(angle, 0.5, spinX, 0, legacyCue);
   const incoming = Math.sqrt(speed ** 2 - 2 * 0.20 * G * guide.distance);
-  const e = 0.84 - 0.015 * incoming;
+  const e = 0.83 - 0.07 * incoming / 5;
   let contact;
   for (let tick = 0; tick < 480 && !contact; tick++) {
     w.step(DT, event => {
       checkEvent(event);
       assert.equal(event.type, 'cushion');
+      assert.equal(event.jaw, false);
       contact = w.getBall(0);
       near(contact.z, guide.contactZ, 1e-7, 'cushion TOI');
       near(contact.speed, incoming * Math.hypot(e, 0.16 * (1 + e)), 1e-7, 'K66 rebound');
@@ -255,8 +353,9 @@ async function pockets() {
 
   // Strike the rounded long-rail jaw 5 degrees around its arc, then
   // verify the rebound reaches the short-rail jaw and comes back out.
-  const k = 0.012, theta = 5 / deg;
-  const tip = { x: -HALF_W + 0.084 + k * 0.056 / (0.062 + Math.hypot(0.062, 0.056)), z: -HALF_H - k };
+  const k = 0.013, theta = 5 / deg;
+  const mouth = 0.114 / Math.SQRT2, run = mouth - 0.022;
+  const tip = { x: -HALF_W + mouth + k * 0.056 / (run + Math.hypot(run, 0.056)), z: -HALF_H - k };
   const x = tip.x - (R + k) * Math.sin(theta), z = tip.z + (R + k) * Math.cos(theta);
   const clip = Math.atan2(z - start.z, x - start.x), aim = w.raycastAim(clip);
   near(aim.contactX, x, 1e-10, 'knuckle X');
@@ -272,15 +371,16 @@ async function pockets() {
     checkState(w.getBall(0));
   }
   assert.ok(hits.length >= 2 && hits[1].x < -HALF_W, 'did not rattle between jaws');
+  assert.ok(hits[0].jaw && hits[1].jaw);
   near(distance(hits[0], tip), k, 1e-7, 'rounded jaw radius');
   assert.equal(w.getShotTelemetry().cushionHit, false, 'pre-contact rail credited on a non-break');
   assert.ok(!w.isMoving() && !w.getBall(0).pocketed && distance(w.getBall(0), corner) > 0.2);
 
   // Aim at a point 6.6 mm along the angled facing, just beyond the fillet.
   w.resetRack();
-  const length = Math.hypot(0.062, 0.056);
-  const face = { x: -HALF_W + 0.084 - 0.0066 * 0.062 / length, z: -HALF_H - 0.0066 * 0.056 / length };
-  const facingAngle = Math.atan2(face.z + R * 0.062 / length - start.z, face.x - R * 0.056 / length - start.x);
+  const length = Math.hypot(run, 0.056);
+  const face = { x: -HALF_W + mouth - 0.0066 * run / length, z: -HALF_H - 0.0066 * 0.056 / length };
+  const facingAngle = Math.atan2(face.z + R * run / length - start.z, face.x - R * 0.056 / length - start.x);
   const facingGuide = w.raycastAim(facingAngle);
   near(Math.hypot(facingGuide.contactX - face.x, facingGuide.contactZ - face.z), R, 1e-9, 'facing guide');
   const facingHits = [];
@@ -304,10 +404,169 @@ async function pockets() {
   return `corner drop ${duration.toFixed(3)} s, jaw radius ${(distance(hits[0], tip) * 1000).toFixed(2)} mm, ${hits.length} rebounds, clean side entry`;
 }
 
+async function checkCustomWorld() {
+  const w = await createPhysicsWorld();
+  for (const { variant, balls } of config.CHALLENGE_PRESETS) {
+    w.shootCueBall(0, 3, 1, 1);
+    w.step(0.031);
+    assert.ok(w.loadCustomState(variant, balls));
+    assert.deepEqual(w.getTableSpec(), config.getVariantSpec(variant));
+    assert.equal(w.isMoving(), false);
+    assert.deepEqual(w.getRollingSpeedSum(), { speedSum: 0, napDir: 0 });
+    assert.equal(w.getShotTelemetry().firstContactBallId, null);
+    assert.ok(w.getBallStates().every(b => !b.dropping && b.speed === 0 && b.qw === 1));
+    const layout = w.exportState();
+    assert.deepEqual(layout.balls.filter(b => !b.pocketed), balls);
+    assert.equal(layout.variant, variant);
+    const payload = config.decodeChallenge(config.encodeChallenge({ ...layout, seed: 'match' }));
+    w.resetRack();
+    w.loadCustomState(payload.variant, payload.balls);
+    assert.deepEqual(w.exportState(), layout);
+    layout.balls[0].x = 42;
+    assert.equal(w.getBall(0).x, balls[0].x);
+    assert.equal(w.loadCustomState(variant, [balls[0], balls[0]]), false);
+    assert.equal(w.getBall(0).x, balls[0].x, 'invalid load changed the world');
+  }
+  for (const variant of ['8ball', 'snooker']) {
+    const run = seed => {
+      w.resetRack(variant, seed);
+      for (const ball of config.getInitialRackPositions(variant, seed)) {
+        const b = w.getBall(ball.id);
+        assert.deepEqual([b.x, b.z], [ball.x, ball.z]);
+      }
+      w.shootCueBall(0, 6);
+      w.step(1);
+      return w.exportState();
+    };
+    const first = run(5);
+    assert.deepEqual(run(5), first);
+    assert.notDeepEqual(run(6), first);
+  }
+}
+
+async function checkNapAndRails() {
+  const w = await createPhysicsWorld();
+  for (const variant of ['8ball', 'snooker']) {
+    const snooker = variant === 'snooker';
+    const reset = () => w.loadCustomState(variant, [{ id: 0, x: 0, z: 0.1 }]);
+    const travel = sign => {
+      reset();
+      const angle = sign === 1 ? 0 : Math.PI;
+      // Pure roll from the first tick, with no sliding to mask the nap.
+      w.shootCueBall(angle, 0.45, 0, 1 / 2.2);
+      w.step(0.5);
+      const { speedSum, napDir } = w.getRollingSpeedSum();
+      near(speedSum, 0.45 - 0.5 * G * (snooker ? 0.010 - sign * 0.0022 : 0.014), 1e-9, 'rolling speed');
+      near(napDir, snooker ? sign : 0, 1e-10, 'rolling sound direction');
+      w.step(6);
+      assert.equal(w.isMoving(), false);
+      return Math.abs(w.getBall(0).x);
+    };
+    const forward = travel(1), backward = travel(-1);
+    if (snooker) assert.ok(forward > backward + 0.4);
+    else near(forward, backward, 1e-10, 'worsted cloth symmetry');
+    reset();
+    near(w.raycastAim(0).contactX, snooker ? 1.75825 : 1.241425, 1e-10, 'short rail');
+    assert.equal(w.canPlaceCueBall(1.55, 0.75), snooker);
+    for (const speed of [1, 6]) {
+      const edge = snooker ? 1.75825 : 1.241425;
+      assert.ok(w.loadCustomState(variant, [{ id: 0, x: edge, z: 0.1 }]));
+      w.shootCueBall(0, speed);
+      let cor;
+      w.step(DT, e => {
+        checkEvent(e);
+        assert.equal(e.jaw, false);
+        cor = -w.getBall(0).vx / speed;
+      });
+      near(cor, snooker ? (speed === 1 ? 0.838 : 0.79) : (speed === 1 ? 0.816 : 0.76), 1e-9, 'rail COR');
+    }
+  }
+}
+
+async function checkSquirtAndMiscue() {
+  const w = await createPhysicsWorld();
+  function stroke(speed, x, y, options) {
+    w.resetRack();
+    const result = w.shootCueBall(0.25, speed, x, y, options);
+    assert.ok(result.ok);
+    const b = w.getBall(0);
+    near(Math.atan2(b.vz, b.vx), result.effectiveAngle, 1e-12, 'actual yaw');
+    near(b.speed, result.speed, 1e-12, 'actual transfer');
+    assert.equal(w.getShotTelemetry().miscue, result.miscue);
+    return result;
+  }
+  for (const { id, squirt } of config.CUES) {
+    near(stroke(5, 1, 0, { cueId: id }).effectiveAngle, 0.25 - squirt, 1e-12, id + ' cue selection');
+    for (const speed of [0.8, 2.25, 4.5, 6]) for (const x of [-0.8, 0.8]) {
+      const result = stroke(speed, x, 0, { cueId: id, squirt });
+      assert.equal(result.miscue, false);
+      assert.equal(result.speed, speed);
+      near(result.effectiveAngle, 0.25 - x * squirt * Math.min(1, speed / 4.5), 1e-12, id);
+    }
+  }
+  near(stroke(5, 1, 0, { cueId: 'house', squirt: 0 }).effectiveAngle, 0.25, 1e-12, 'explicit override');
+  near(stroke(5, 1, 0).effectiveAngle, 0.23, 1e-12, 'default squirt');
+  withRandom(0, () => {
+    assert.ok(!stroke(3.1, 0.26, 0, { chalkLevel: 0 }).miscue);
+    assert.ok(!stroke(6, 1, 1, { chalkLevel: 0.25 }).miscue);
+    assert.ok(stroke(2, 0, -0.27, { chalkLevel: 0.24 }).miscue);
+    assert.ok(stroke(3.11, 0, 0, { chalkLevel: 0.2 }).miscue);
+  });
+  assert.ok(!withRandom(0.999, () => stroke(4, 0.5, 0, { chalkLevel: 0.24 })).miscue);
+  for (const roll of [0.1, 0.9]) {
+    const miss = withRandom(roll, () => stroke(5, 0.5, 0.2, { chalkLevel: 0 }));
+    assert.ok(miss.miscue && miss.speed >= 1.4 && miss.speed <= 2.25);
+    const yaw = Math.abs(miss.effectiveAngle - 0.24);
+    assert.ok(yaw >= 0.14 && yaw <= 0.28);
+  }
+  assert.ok(stroke(1, 0, 0, { forceMiscue: true }).miscue);
+  const invalid = w.shootCueBall(0, 2);
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.speed, 0);
+  assert.ok(w.getShotTelemetry().miscue, 'rejected shot overwrote telemetry');
+  w.resetRack();
+  assert.ok(!w.shootCueBall(NaN, 3).ok && !w.shootCueBall(0, 0).ok);
+  assert.ok(!w.shootCueBall(0, 3, 1, 0, { squirt: NaN }).ok);
+}
+
+async function checkTightJaws() {
+  const w = await createPhysicsWorld();
+  // The same fast parallel offsets should fall on pool and rattle back
+  // onto the bed on snooker. Check both sides of the rounded entrances.
+  for (const variant of ['8ball', 'snooker']) {
+    w.resetRack(variant);
+    const { halfW, halfH } = w.getTableSpec();
+    for (const side of [true, false]) for (const sign of [-1, 0, 1]) {
+      const offset = sign * (side ? 0.038 : 0.029 / Math.SQRT2);
+      const x = side ? offset : halfW - 0.35 + offset;
+      const z = -halfH + 0.35 + (side ? 0 : offset);
+      w.loadCustomState(variant, [{ id: 0, x, z }]);
+      const events = [];
+      w.shootCueBall(side ? -Math.PI / 2 : -Math.PI / 4, 5);
+      w.step(0.35, e => { checkEvent(e); events.push(e); });
+      if (variant === 'snooker' && sign) {
+        assert.ok(events[0].jaw && events[0].speed > 0);
+        assert.ok(events.every(e => e.type === 'cushion'));
+        const cue = w.getBall(0);
+        assert.ok(!cue.pocketed && !cue.dropping && cue.z > -halfH + 0.08);
+      } else {
+        assert.ok(w.getBall(0).pocketed);
+        assert.equal(events.at(-1).pocketId, side ? 1 : 2);
+        if (!sign) assert.equal(events.length, 1);
+      }
+    }
+  }
+}
+
 await checkCloth();
-console.log(`PASS 1  Stun        +${cm(await straightShot(0))} cm at rest (slide and roll verified)`);
-console.log(`PASS 2  Draw         ${cm(await straightShot(-0.9))} cm in 0.5 s`);
-console.log(`PASS 3  Follow      +${cm(await straightShot(0.9))} cm in 0.5 s`);
+await checkCustomWorld();
+await checkNapAndRails();
+await checkSquirtAndMiscue();
+await checkTightJaws();
+pass('Dynamics     Saved states, seeded breaks, nap, rails, jaw rejection, squirt and chalk risk');
+pass(`Stun        +${cm(await straightShot(0))} cm at rest (slide and roll verified)`);
+pass(`Draw         ${cm(await straightShot(-0.9))} cm in 0.5 s`);
+pass(`Follow      +${cm(await straightShot(0.9))} cm in 0.5 s`);
 const right = await english(0.9), left = await english(-0.9);
 const spread = left.angle - right.angle;
 assert.ok(spread > 8 && left.x > right.x);
@@ -316,9 +575,9 @@ const spread80 = (await english(-0.8)).angle - (await english(0.8)).angle;
 assert.ok(spread80 > 5, `80% english spread was only ${spread80} degrees`);
 const throwAngle = await checkThrow(0.8);
 near(throwAngle, -await checkThrow(-0.8), 1e-8, 'mirror throw');
-console.log(`PASS 4  English      ${right.angle.toFixed(2)}° / +${left.angle.toFixed(2)}°, spread ${spread.toFixed(2)}°, X separation ${cm(left.x - right.x)} cm, throw ±${throwAngle.toFixed(2)}°`);
-console.log(`PASS 5  Hard break   ${await hardBreak()}`);
-console.log(`PASS 6  Pockets      ${await pockets()}`);
+pass(`English      ${right.angle.toFixed(2)}° / +${left.angle.toFixed(2)}°, spread ${spread.toFixed(2)}°, X separation ${cm(left.x - right.x)} cm, throw ±${throwAngle.toFixed(2)}°`);
+pass(`Hard break   ${await hardBreak()}`);
+pass(`Pockets      ${await pockets()}`);
 
 function checkVariants() {
   assert.equal(config.CAMERA_MODES.FPV, 'fpv');
@@ -326,13 +585,13 @@ function checkVariants() {
   const rack = config.getInitialRackPositions('snooker');
   assert.equal(new Set(rack.map(b => b.id)).size, 22);
   const [cue, red] = rack;
-  near(cue.x, -0.72, 1e-12, 'D start');
+  near(cue.x, -1.1675, 1e-12, 'D start');
   assert.equal(cue.z, 0.06);
-  near(red.x, 0.5765, 1e-12, 'apex');
+  near(red.x, 0.94875, 1e-12, 'apex');
   assert.ok(config.isInsideSnookerD(cue.x, cue.z));
-  assert.ok(config.isInsideSnookerD(-0.825, 0));
-  assert.ok(config.isInsideSnookerD(-0.64, -0.185));
-  assert.ok(!config.isInsideSnookerD(-0.639, 0) && !config.isInsideSnookerD(-0.82, 0.05));
+  assert.ok(config.isInsideSnookerD(-1.3395, 0));
+  assert.ok(config.isInsideSnookerD(-1.0475, -0.292));
+  assert.ok(!config.isInsideSnookerD(-1.0474, 0) && !config.isInsideSnookerD(-1.3395, 0.05));
   for (const ball of rack) {
     const info = config.SNOOKER_BALL_INFO[ball.id];
     assert.equal(info.points, ball.id > 15 ? ball.id - 14 : Number(ball.id !== 0));
@@ -349,7 +608,7 @@ function checkVariants() {
   assert.equal(config.getCueById('unknown').id, 'pro_maple');
 }
 checkVariants();
-console.log('PASS 7  Variants     Snooker rack, D boundary, color spots and cue profiles');
+pass('Variants     Snooker rack, D boundary, color spots and cue profiles');
 
 async function checkWorlds() {
   const pool = await createPhysicsWorld();
@@ -372,16 +631,16 @@ async function checkWorlds() {
   const short = pool.raycastAim(0, 0.75);
   assert.equal(short.hitBallId, null);
   near(short.distance, 0.75, 1e-12, 'short cue guide');
-  const full = pool.shootCueBall(0, 1);
-  assert.deepEqual(full, { speed: 6.2, angleRad: 0, power01: 1 });
+  const full = pool.shootCueBall(0, 1, 0, 0, standardCue);
+  assert.deepEqual(full, { ok: true, miscue: false, speed: 6.2, effectiveAngle: 0 });
   for (const cue of config.CUES) {
     w.resetRack();
-    const shot = w.shootCueBall(0.12, 1, 0.4, -0.3, { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl });
+    const shot = w.shootCueBall(0.12, 1, 0.4, -0.3, { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl, squirt: cue.squirt });
     near(shot.speed, cue.maxSpeed, 1e-12, cue.id);
-    near(w.getBall(0).vx, cue.maxSpeed * Math.cos(0.12), 1e-12, 'cue velocity');
+    near(w.getBall(0).vx, cue.maxSpeed * Math.cos(0.12 - 0.4 * cue.squirt), 1e-12, 'cue velocity');
   }
   w.resetRack();
-  w.shootCueBall(0, 0.4, 1, -1, { spinScale: 0 });
+  w.shootCueBall(0, 0.4, 1, -1, { spinScale: 0, squirt: 0 });
   w.step(0.05);
   const noSpin = w.getBall(0);
   w.resetRack();
@@ -395,17 +654,17 @@ async function checkWorlds() {
   assert.equal(w.getBallRadius(), R);
   assert.equal(pool.isMoving(), true);
   w.resetRack('snooker');
-  assert.equal(w.getBall(21).x, 0.92);
-  assert.equal(w.canPlaceCueBall(-0.64, 0, false, true), false); // occupied brown
+  assert.equal(w.getBall(21).x, 1.4605);
+  assert.equal(w.canPlaceCueBall(-1.0475, 0, false, true), false); // occupied brown
   assert.equal(w.placeCueBall(-0.6, 0.1, false, true), false);
-  assert.equal(w.placeCueBall(-0.9, 0, false, true), false);
-  assert.ok(w.placeCueBall(-0.78, 0, false, true));
+  assert.equal(w.placeCueBall(-1.34, 0, false, true), false);
+  assert.ok(w.placeCueBall(-1.25, 0, false, true));
   assert.equal(w.placeCueBall(0.25, 0, true), false);
-  assert.ok(w.placeCueBall(-0.8, -0.2));
+  assert.ok(w.placeCueBall(-1.20, -0.3045));
   const start = w.getBall(0);
-  const corner = Math.atan2(-HALF_H - start.z, -HALF_W - start.x);
-  near(w.raycastAim(corner).distance, distance(start, POCKETS[0]) - 0.88 * 0.056, 1e-10, 'snooker corner');
-  w.shootCueBall(corner, 0.35);
+  const corner = Math.atan2(-0.889 - start.z, -1.7845 - start.x);
+  near(w.raycastAim(corner).distance, distance(start, { x: -1.7845, z: -0.889 }) + 0.024 - 0.88 * 0.045, 1e-10, 'snooker corner');
+  w.shootCueBall(corner, 0.35, 0, 0, standardCue);
   w.step(10, checkEvent);
   assert.ok(w.getBall(0).pocketed && w.getShotTelemetry().cueScratched);
 }
@@ -417,7 +676,7 @@ async function checkSnookerPot() {
   const guide = w.raycastAim(angle);
   assert.equal(guide.hitBallId, 19);
   near(guide.distance, 0.1875, 1e-10, 'snooker ghost');
-  w.shootCueBall(angle, 0.28);
+  w.shootCueBall(angle, 0.28, 0, 0, standardCue);
   w.step(15, checkEvent);
   assert.ok(w.getBall(19).pocketed);
   const t = w.getShotTelemetry();
@@ -430,7 +689,7 @@ async function checkSnookerPot() {
   assert.equal(p.ballId, 19);
   assert.equal(p.pocketId, 1);
   near(p.cutAngleDeg, 0, 1e-5, 'straight blue');
-  near(p.travelDist, 0.572 - 0.88 * 0.050, 1e-7, 'blue to side');
+  near(p.travelDist, 0.889 + 0.024 - 0.88 * 0.047, 1e-7, 'blue to side');
   assert.ok(!p.bankHit && !p.comboHit);
   p.ballId = 0;
   assert.equal(w.getShotTelemetry().pocketedDetails[0].ballId, 19);
@@ -441,27 +700,28 @@ async function checkSnookerPot() {
 }
 
 await checkWorlds();
-console.log('PASS 8  Physics      Independent worlds, switching, cue speed and spin, D placement and corner drop');
+pass('Physics      Independent worlds, switching, cue speed and spin, D placement and corner drop');
 await checkSnookerPot();
-console.log('PASS 9  Blue pot     Snooker side pocket, shot telemetry and respot');
+pass('Blue pot     Snooker side pocket, shot telemetry and respot');
 
 async function checkRespotFallback() {
   const w = await createPhysicsWorld('snooker');
   // Clear black and blue, then leave white on the blue spot.
-  for (const [id, pocket] of [[21, POCKETS[5]], [19, POCKETS[1]]]) {
+  const pockets = w.getTableSpec().pockets;
+  for (const [id, pocket] of [[21, pockets[5]], [19, pockets[1]]]) {
     const b = w.getBall(id);
     const a = Math.atan2(pocket.z - b.z, pocket.x - b.x);
     assert.ok(w.placeCueBall(b.x - 0.24 * Math.cos(a), b.z - 0.24 * Math.sin(a)));
-    w.shootCueBall(a, 0.28);
+    w.shootCueBall(a, 0.28, 0, 0, standardCue);
     w.step(15);
     assert.deepEqual(w.getShotTelemetry().pocketedIds, [id]);
     assert.equal(w.getShotTelemetry().pocketedDetails[0].bankHit, false, 'a pocket jaw is not a bank');
   }
   assert.ok(w.placeCueBall(0, 0));
-  assert.deepEqual(w.respotBall(19, config.SNOOKER_SPOTS.blue), { x: 0.92, z: 0 });
+  assert.deepEqual(w.respotBall(19, config.SNOOKER_SPOTS.blue), { x: 1.4605, z: 0 });
   const pos = w.respotBall(21);
   assert.equal(pos.z, 0);
-  assert.ok(pos.x > 0.9725 && pos.x < 0.972501, 'black should be just clear of blue towards +X');
+  assert.ok(pos.x > 1.513 && pos.x < 1.513001, 'black should be just clear of blue towards +X');
   assert.ok(distance(w.getBall(19), w.getBall(21)) > 0.0525);
   assert.equal(w.respotBall(1), null);
   assert.equal(w.isMoving(), false);
@@ -470,7 +730,7 @@ async function checkRespotFallback() {
 async function checkHighlights() {
   const w = await createPhysicsWorld('snooker');
   const guide = w.raycastAim(0);
-  w.shootCueBall(0, 1);
+  w.shootCueBall(0, 1, 0, 0, standardCue);
   let rails = 0, pots = 0;
   w.step(15, event => {
     checkEvent(event);
@@ -485,7 +745,7 @@ async function checkHighlights() {
   const rest = w.getBallStates();
   assert.ok(rest.every(b => !b.dropping && !b.speed));
   w.resetRack();
-  w.shootCueBall(0, 1);
+  w.shootCueBall(0, 1, 0, 0, standardCue);
   for (let i = 0; i < 900 && w.isMoving(); i++) w.step(1 / 60);
   assert.deepEqual(w.getBallStates(), rest);
   assert.deepEqual(w.getShotTelemetry(), t);
@@ -493,26 +753,27 @@ async function checkHighlights() {
   w.resetRack();
   const cut = -35 / deg;
   assert.ok(w.placeCueBall(-0.20 * Math.cos(cut), 0.0525 - 0.20 * Math.sin(cut)));
-  w.shootCueBall(cut, 0.35);
+  // Outside English offsets throw over the longer path to the 12 ft side.
+  w.shootCueBall(cut, 0.35, -0.36, 0, { ...standardCue, squirt: 0 });
   w.step(15);
   const [thin] = w.getShotTelemetry().pocketedDetails;
   near(thin.cutAngleDeg, 55, 1e-5, 'thin cut');
   assert.ok(!thin.comboHit && !thin.bankHit);
 
   w.resetRack();
-  const bank = -80 / deg;
+  const bank = -81 / deg;
   w.respotBall(19, { x: -0.45, z: 0.20 });
   assert.ok(w.placeCueBall(-0.45 - 0.2 * Math.cos(bank), 0.2 - 0.2 * Math.sin(bank)));
-  w.shootCueBall(bank, 0.44);
+  w.shootCueBall(bank, 4);
   w.step(15);
   const [blue] = w.getShotTelemetry().pocketedDetails;
   assert.equal(blue.ballId, 19);
   assert.ok(blue.bankHit && !blue.comboHit && blue.travelDist > 1.8);
 }
 await checkRespotFallback();
-console.log('PASS 10 Respotting   Highest free spot, then nearest non-touching position towards top cushion');
+pass('Respotting   Highest free spot, then nearest non-touching position towards top cushion');
 await checkHighlights();
-console.log('PASS 11 Highlights   Repeatable Snooker break, combination, long pot, thin cut and bank');
+pass('Highlights   Repeatable Snooker break, combination, long pot, thin cut and bank');
 
 function play(rules, first, pocketedIds = [], extra = {}) {
   return rules.evaluateShot({ firstContactBallId: first, pocketedIds, ...extra }).state;
@@ -653,24 +914,112 @@ function checkEightBall() {
   assert.ok(s.kitchenOnly && s.ballInHand && !s.dZoneOnly);
   rules.consumeBallInHand();
   s = play(rules, 9, [9]);
+  assert.equal(rules.isClutchMoment().active, false);
   assert.deepEqual(s.groups, { 1: 'solid', 2: 'stripe' });
   assert.equal(s.currentPlayer, 2);
   s = play(rules, 10, [10, 11, 12, 13, 14, 15]);
   assert.deepEqual(s.legalTargets, [8]);
+  assert.equal(rules.isClutchMoment().active, true);
   assert.equal(play(rules, 8, [8]).winner, 2);
+  assert.equal(rules.isClutchMoment().active, false);
   rules.reset('pvp');
   play(rules, 1, [], { cushionHit: true });
   assert.equal(play(rules, 1, [8]).winner, 1);
 }
 
+function checkClutch() {
+  const rules = createRulesEngine('pvp');
+  const check = (expected, ids) => {
+    const moment = rules.isClutchMoment(ids?.map(id => ({ id, pocketed: false })));
+    assert.equal(moment.active, expected);
+    assert.equal(typeof moment.reason, 'string');
+    if (expected) assert.ok(moment.reason);
+  };
+  check(false);
+  check(false, [0, 1, 8, 10]);
+  check(true, [0, 8]);
+  check(false, [0]);
+  play(rules, 1, [1]);
+  play(rules, 2, [2]);
+  check(true, [0, 8, 10]);
+  check(false, [0, 4, 8, 10]);
+  rules.reset('pvp', 'snooker');
+  check(false);
+  check(false, [0, 1, 20, 21]);
+  check(false, [0, 19, 20, 21]);
+  check(true, [0, 20, 21]);
+  check(true, [0, 21]);
+  assert.ok(rules.isClutchMoment([{ id: 19, pocketed: true }, { id: 20, dropping: true }, { id: 21 }]).active);
+  play(rules, 1, config.SNOOKER_RED_IDS);
+  play(rules, 21, [21]);
+  for (let id = 16; id <= 19; id++) play(rules, id, [id]);
+  check(true);
+  play(rules, 20, [20]);
+  check(true);
+  play(rules, 21, [21]);
+  check(false);
+}
+
+checkClutch();
+pass('Clutch       Open table, live groups, final colors and game over');
+async function checkPresetPlay() {
+  const w = await createPhysicsWorld();
+  const rules = createRulesEngine('practice');
+  for (const { id, variant, balls } of config.CHALLENGE_PRESETS) {
+    rules.reset('practice', variant);
+    assert.ok(w.loadCustomState(variant, balls));
+    assert.equal(rules.isClutchMoment(w.getBallStates()).active, variant === '8ball');
+    const plan = withRandom(0.5, () => rules.computeAIShot(w, 'master'));
+    assert.equal(plan.targetBallId, variant === '8ball' ? 8 : 1);
+    assert.notEqual(plan.shotType, 'break');
+    const events = [];
+    if (id === 'rail_8ball_bank') {
+      const [cue, eight] = balls;
+      const direct = Math.atan2(eight.z - cue.z, eight.x - cue.x);
+      assert.equal(w.raycastAim(direct).hitBallId, 9);
+      w.shootCueBall(-37.85 / deg, 3.8);
+    } else if (id === 'snooker_escape') {
+      assert.equal(w.raycastAim(0).hitBallId, 19);
+      w.shootCueBall(56 / deg, 3);
+    } else if (id === 'four_ball_clear') {
+      w.shootCueBall(plan.angleRad, plan.speed, plan.spinX, plan.spinY, plan);
+    } else {
+      w.shootCueBall(-10 / deg, 3);
+    }
+    w.step(20, e => events.push(e));
+    const shot = w.getShotTelemetry();
+    const result = rules.evaluateShot(shot, w.getBallStates());
+    assert.equal(result.isFoul, false, id);
+    if (variant === '8ball') {
+      assert.deepEqual(shot.pocketedIds, [8]);
+      assert.equal(shot.pocketedDetails[0].pocketId, 5);
+      assert.ok(result.gameOver);
+      if (id === 'rail_8ball_bank') assert.ok(shot.pocketedDetails[0].bankHit);
+      else near(shot.pocketedDetails[0].cutAngleDeg, 55, 1e-6, 'long cut challenge');
+    } else if (id === 'snooker_escape') {
+      assert.deepEqual(events.slice(0, 2).map(e => e.type), ['cushion', 'ball']);
+      assert.equal(shot.firstContactBallId, 1);
+    } else {
+      assert.deepEqual(shot.pocketedIds, [1]);
+      assert.deepEqual(result.state.legalTargets, [19, 20, 21]);
+      assert.deepEqual(play(rules, 21, [21]).legalTargets, [19]);
+      assert.deepEqual(play(rules, 19, [19]).legalTargets, [20]);
+      assert.ok(rules.isClutchMoment().active);
+      assert.deepEqual(play(rules, 20, [20]).legalTargets, [21]);
+      assert.ok(play(rules, 21, [21]).gameOver);
+    }
+  }
+}
+await checkPresetPlay();
+pass('Challenges   Bank, one-rail escape, partial color clearance and long 55° cut');
 checkMaximum();
-console.log('PASS 12 Maximum      147, last red and color, six-color clearance and reset');
+pass('Maximum      147, last red and color, six-color clearance and reset');
 checkFouls();
-console.log('PASS 13 Fouls        4–7 penalties, multiple reds, illegal colors, scratch, safety and practice');
+pass('Fouls        4–7 penalties, multiple reds, illegal colors, scratch, safety and practice');
 checkBlack();
-console.log('PASS 14 Black        Ties by pot and foul, D restart and sudden death');
+pass('Black        Ties by pot and foul, D restart and sudden death');
 checkEightBall();
-console.log('PASS 15 Pool rules   Kitchen, group assignment, clearance and early eight');
+pass('Pool rules   Kitchen, group assignment, clearance and early eight');
 
 const tiers = ['rookie', 'amateur', 'pro', 'master'];
 function withRandom(value, fn) {
@@ -681,6 +1030,8 @@ function withRandom(value, fn) {
 
 function checkPlan(plan) {
   assert.ok(Number.isFinite(plan.angleRad));
+  assert.equal(plan.chalkLevel, 1);
+  assert.ok(plan.speed >= 0.45 && plan.speed <= 6.2);
   assert.ok(plan.power01 >= 0.05 && plan.power01 <= 1);
   assert.ok(Math.hypot(plan.spinX, plan.spinY) <= 1);
   assert.ok(['break', 'pot', 'safety'].includes(plan.shotType));
@@ -710,7 +1061,7 @@ function checkSkills(variant) {
   }
   assert.deepEqual(plan(undefined, 0.4), plan('rookie', 0.4));
   // Block all but the top middle pocket. Each cut needs one more skill tier.
-  for (const p of POCKETS) {
+  for (const p of config.getVariantSpec(variant).pockets) {
     if (p.id !== 1) balls.push({ id: 9 + p.id, x: p.x * 0.88, z: p.z * 0.88 });
   }
   for (const [i, cut] of [20, 40, 56, 70].entries()) {
@@ -740,15 +1091,38 @@ function checkSkills(variant) {
 async function checkAIWorlds(variant) {
   const w = await createPhysicsWorld(variant);
   const rules = createRulesEngine('ai', variant);
+  // The near jaw leaves a clean line into the wider side mouth only.
+  const top = -w.getTableSpec().halfH;
+  w.loadCustomState(variant, [{ id: 0, x: 0.6, z: top + 0.38 }, { id: 1, x: 0.3, z: top + 0.19 }]);
+  const shallow = withRandom(0.5, () => computeAIShot(w.getBallStates(), { legalTargets: [1] }, w, 'master'));
+  assert.equal(shallow.shotType, variant === 'snooker' ? 'safety' : 'pot');
+  w.shootCueBall(shallow.angleRad, shallow.speed, shallow.spinX, shallow.spinY, shallow);
+  w.step(15);
+  assert.equal(w.getShotTelemetry().firstContactBallId, 1);
+  assert.equal(w.getBall(1).pocketed, variant === '8ball');
   for (const tier of tiers) {
+    // Straight corner pot, with both centres on the far side of the old
+    // pool bounds in snooker. The world supplies the variant to the planner.
+    const { halfW, halfH } = w.getTableSpec();
+    const layout = [{ id: 0, x: halfW - 0.46, z: halfH - 0.46 },
+      { id: 1, x: halfW - 0.25, z: halfH - 0.25 }];
+    w.loadCustomState(variant, layout);
+    const pot = withRandom(0.5, () => computeAIShot(w.getBallStates(), { legalTargets: [1] }, w, tier));
+    checkPlan(pot);
+    assert.equal(pot.pocketId, 5);
+    near(pot.angleRad, Math.PI / 4, 1e-10, 'corner line');
+    const result = w.shootCueBall(pot.angleRad, pot.speed, pot.spinX, pot.spinY, pot);
+    assert.ok(result.ok && !result.miscue);
+    w.step(15);
+    assert.ok(w.getBall(1).pocketed, tier + ' straight corner pot');
     rules.reset('ai', variant, tier);
     w.resetRack();
     const plan = withRandom(0.5, () => rules.computeAIShot(w));
     checkPlan(plan);
     assert.equal(plan.shotType, 'break');
-    const hit = w.raycastAim(plan.angleRad);
+    const hit = w.raycastAim(plan.angleRad - plan.spinX * 0.02 * Math.min(1, plan.speed / 4.5));
     assert.ok(rules.getState().legalTargets.includes(hit.hitBallId), tier + ' break hits a legal ball');
-    w.shootCueBall(plan.angleRad, plan.power01, plan.spinX, plan.spinY);
+    w.shootCueBall(plan.angleRad, plan.speed, plan.spinX, plan.spinY, plan);
     w.step(20);
     assert.equal(w.isMoving(), false);
     assert.equal(hit.hitBallId, w.getShotTelemetry().firstContactBallId);
@@ -761,17 +1135,18 @@ async function checkAIWorlds(variant) {
     const { x, z } = placement.placePos;
     assert.ok(w.placeCueBall(x, z, state.kitchenOnly, state.dZoneOnly));
     assert.ok(variant === 'snooker' ? config.isInsideSnookerD(x, z) : x <= HEAD_STRING_X);
-    assert.ok(state.legalTargets.includes(w.raycastAim(placement.angleRad).hitBallId), tier + ' after scratch');
+    const actual = placement.angleRad - placement.spinX * 0.02 * Math.min(1, placement.speed / 4.5);
+    assert.ok(state.legalTargets.includes(w.raycastAim(actual).hitBallId), tier + ' after scratch');
     rules.setDifficulty('master');
     assert.equal(rules.getState().difficulty, 'master');
     assert.equal(rules.getState().shotCount, 1);
   }
 }
 
-for (const [i, variant] of ['8ball', 'snooker'].entries()) {
+for (const variant of ['8ball', 'snooker']) {
   checkSkills(variant);
   await checkAIWorlds(variant);
-  console.log('PASS ' + (16 + i) + ' AI ' + variant + '    Four tiers, cut limits, noise, English, safeties, breaks and placement');
+  pass('AI ' + variant + '    Four tiers, pocket clearance, cut limits, noise, English, safeties, breaks and placement');
 }
 
 // Exercise the same order of operations as a game, using actual CCD outcomes.
@@ -790,7 +1165,7 @@ async function playFrame(variant) {
         assert.ok(w.placeCueBall(plan.placePos.x, plan.placePos.z, before.kitchenOnly, before.dZoneOnly));
         rules.consumeBallInHand();
       }
-      const shot = w.shootCueBall(plan.angleRad, plan.power01, plan.spinX, plan.spinY);
+      const shot = w.shootCueBall(plan.angleRad, plan.speed, plan.spinX, plan.spinY, plan);
       assert.ok(shot.speed > 0);
       w.step(25);
       assert.equal(w.isMoving(), false);
@@ -813,4 +1188,4 @@ async function playFrame(variant) {
 }
 await playFrame('8ball');
 await playFrame('snooker');
-console.log('PASS 18 Full games    AI, physics, scoring, legal targets and respots through frame end');
+pass('Full games    AI, physics, scoring, legal targets and respots through frame end');

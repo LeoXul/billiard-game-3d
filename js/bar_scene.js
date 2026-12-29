@@ -1,16 +1,49 @@
-// Warm Upscale Billiard Bar & Lounge Environment + Animated Stylish Bar Patrons
+// Warm Upscale Billiard Bar & Lounge Environment + Animated Stylish Bar Patrons (v4)
 // Zero external URLs, 100% procedural CanvasTextures & optimized Three.js geometry for 60fps WebGL.
+// All furniture and patron waypoints stay outside the 12ft WPBSA snooker clearance envelope.
 
 import * as THREE from 'three';
 
 const FLOOR_Y = -0.80;
-const WALL_H = 3.55;
-const ROOM_HALF_X = 5.2;
-const ROOM_HALF_Z = 4.2;
+const WALL_H = 3.60;
+const ROOM_HALF_X = 6.8;
+const ROOM_HALF_Z = 6.2;
+
+// Minimum free cueing clearance beyond the billiard table playing surface
+const CLEAR_X = 3.25;
+const CLEAR_Z = 2.35;
+
+// Default to the 12ft WPBSA Snooker footprint until setTableBounds() is called
+let bounds = { halfW: 1.7845, halfH: 0.889 };
+let exclX = bounds.halfW + CLEAR_X;
+let exclZ = bounds.halfH + CLEAR_Z;
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function hash2(x, y) {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
   return s - Math.floor(s);
+}
+
+function wrapAngle(a) {
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+// Clamp any coordinate strictly outside the dynamic table clearance rectangle
+// (|x| < halfW + 3.25 && |z| < halfH + 2.35) and inside the room walls.
+function clampSafePosition(x, z) {
+  const pad = 0.12;
+  const ex = exclX + pad;
+  const ez = exclZ + pad;
+  if (Math.abs(x) < ex && Math.abs(z) < ez) {
+    const dx = ex - Math.abs(x);
+    const dz = ez - Math.abs(z);
+    if (dx < dz) x = (x >= 0 ? 1 : -1) * ex;
+    else z = (z >= 0 ? 1 : -1) * ez;
+  }
+  const maxX = ROOM_HALF_X - 0.48;
+  const maxZ = ROOM_HALF_Z - 0.48;
+  return { x: clamp(x, -maxX, maxX), z: clamp(z, -maxZ, maxZ) };
 }
 
 // ---------------------------------------------------------------------------
@@ -48,7 +81,6 @@ function createHardwoodPlankTextures() {
       cCtx.fillStyle = `rgb(${r},${g},${b})`;
       cCtx.fillRect(x0, y0, segW, plankH);
 
-      // Subtle horizontal oak/walnut wood grain streaks
       for (let gy = 2; gy < plankH - 2; gy += 3) {
         const gVar = (hash2(seed + gy * 0.3, row) - 0.5) * 0.24;
         cCtx.fillStyle = gVar > 0
@@ -57,12 +89,10 @@ function createHardwoodPlankTextures() {
         cCtx.fillRect(x0, y0 + gy, segW, 1.6);
       }
 
-      // Plank bevel seam
       cCtx.strokeStyle = 'rgba(12, 7, 4, 0.78)';
       cCtx.lineWidth = 2;
       cCtx.strokeRect(x0 + 0.5, y0 + 0.5, segW - 1, plankH - 1);
 
-      // Satin hardwood roughness variation
       const rv = Math.round(138 + hash2(seed, 9.4) * 52);
       rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
       rCtx.fillRect(x0, y0, segW, plankH);
@@ -75,12 +105,12 @@ function createHardwoodPlankTextures() {
   const map = new THREE.CanvasTexture(cCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(6.5, 5.2);
+  map.repeat.set(8.5, 7.6);
   map.anisotropy = 8;
 
   const roughnessMap = new THREE.CanvasTexture(rCanvas);
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(6.5, 5.2);
+  roughnessMap.repeat.set(8.5, 7.6);
   roughnessMap.anisotropy = 4;
 
   return { map, roughnessMap };
@@ -98,7 +128,6 @@ function createExposedBrickTextures() {
   bCanvas.height = size;
   const bCtx = bCanvas.getContext('2d');
 
-  // Deep warm charcoal-mortar background
   cCtx.fillStyle = '#241c18';
   cCtx.fillRect(0, 0, size, size);
   bCtx.fillStyle = '#383838';
@@ -120,7 +149,6 @@ function createExposedBrickTextures() {
       const h1 = hash2(c * 3.1 + r * 11.7, r * 2.3);
       const h2 = hash2(c * 5.7, r * 7.1);
 
-      // Rich warm vintage tavern brick palette (terracotta, deep sienna, weathered claret)
       const cr = Math.round(78 + h1 * 48 + h2 * 14);
       const cg = Math.round(36 + h1 * 22);
       const cb = Math.round(28 + h1 * 16);
@@ -128,7 +156,6 @@ function createExposedBrickTextures() {
       cCtx.fillStyle = `rgb(${cr},${cg},${cb})`;
       cCtx.fillRect(bx, by, w, h);
 
-      // Subtle weathered brick texture speckles
       cCtx.fillStyle = `rgba(18, 10, 8, ${(0.12 + h2 * 0.20).toFixed(2)})`;
       cCtx.fillRect(bx + w * 0.12, by + h * 0.58, w * 0.72, h * 0.34);
 
@@ -141,12 +168,12 @@ function createExposedBrickTextures() {
   const map = new THREE.CanvasTexture(cCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(5.5, 1.8);
+  map.repeat.set(7.0, 2.0);
   map.anisotropy = 8;
 
   const bumpMap = new THREE.CanvasTexture(bCanvas);
   bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(5.5, 1.8);
+  bumpMap.repeat.set(7.0, 2.0);
   bumpMap.anisotropy = 4;
 
   return { map, bumpMap };
@@ -160,11 +187,9 @@ function createNeonSignTexture(title, subtitle, primaryHex = '#ffb347', secondar
   canvas.height = h;
   const ctx = canvas.getContext('2d');
 
-  // Dark smoked acrylic backing
   ctx.fillStyle = '#0c0807';
   ctx.fillRect(0, 0, w, h);
 
-  // Outer warm neon border tube
   ctx.save();
   ctx.strokeStyle = secondaryHex;
   ctx.shadowColor = secondaryHex;
@@ -177,7 +202,6 @@ function createNeonSignTexture(title, subtitle, primaryHex = '#ffb347', secondar
   ctx.strokeRect(14, 14, w - 28, h - 28);
   ctx.restore();
 
-  // Main neon script/headline
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -216,14 +240,12 @@ function createVintagePosterTexture(headline, subline, accentColor, ballNum) {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
 
-  // Warm aged parchment background
   const bg = ctx.createLinearGradient(0, 0, 0, h);
   bg.addColorStop(0, '#1e2722');
   bg.addColorStop(1, '#121714');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  // Inner cream art-deco border
   ctx.strokeStyle = '#d9b574';
   ctx.lineWidth = 4;
   ctx.strokeRect(14, 14, w - 28, h - 28);
@@ -231,7 +253,6 @@ function createVintagePosterTexture(headline, subline, accentColor, ballNum) {
   ctx.lineWidth = 1.5;
   ctx.strokeRect(22, 22, w - 44, h - 44);
 
-  // Stylized crossed cues silhouette
   ctx.save();
   ctx.strokeStyle = '#e5cfa0';
   ctx.lineWidth = 5;
@@ -243,7 +264,6 @@ function createVintagePosterTexture(headline, subline, accentColor, ballNum) {
   ctx.stroke();
   ctx.restore();
 
-  // Center billiard ball emblem
   ctx.save();
   ctx.fillStyle = accentColor;
   ctx.beginPath();
@@ -260,7 +280,6 @@ function createVintagePosterTexture(headline, subline, accentColor, ballNum) {
   ctx.fillText(String(ballNum), w * 0.5, 179);
   ctx.restore();
 
-  // Typography
   ctx.fillStyle = '#f0dec0';
   ctx.font = '700 22px Georgia, serif';
   ctx.textAlign = 'center';
@@ -295,7 +314,7 @@ function createPatronShadowTexture() {
 }
 
 // ---------------------------------------------------------------------------
-// Stylized Articulated Bar Patrons (4 Chic Women + 2 Casual Stylish Men)
+// Upgraded Articulated Bar Patrons (4 Chic Women + 2 Men + 1 AI Opponent NPC)
 // ---------------------------------------------------------------------------
 function buildPatronMesh(spec, sharedGeo, shadowMat) {
   const root = new THREE.Group();
@@ -303,36 +322,41 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: spec.skinColor,
-    roughness: 0.62,
+    roughness: 0.58,
     metalness: 0.02,
   });
   const hairMat = new THREE.MeshStandardMaterial({
     color: spec.hairColor,
-    roughness: 0.52,
+    roughness: 0.48,
     metalness: 0.08,
   });
   const outfitMat = new THREE.MeshPhysicalMaterial({
     color: spec.outfitColor,
-    roughness: spec.isFemale ? 0.36 : 0.68,
-    metalness: 0.04,
-    sheen: spec.isFemale ? 0.45 : 0.15,
-    sheenRoughness: 0.6,
+    roughness: spec.isFemale ? 0.34 : 0.62,
+    metalness: 0.05,
+    sheen: spec.isFemale ? 0.52 : 0.18,
+    sheenRoughness: 0.55,
     sheenColor: new THREE.Color(spec.accentColor || 0xffffff),
   });
   const secondaryMat = new THREE.MeshStandardMaterial({
     color: spec.secondaryColor || 0x1a1a1e,
-    roughness: 0.68,
+    roughness: 0.65,
     metalness: 0.04,
   });
   const shoeMat = new THREE.MeshPhysicalMaterial({
     color: spec.shoeColor || 0x151315,
-    roughness: 0.25,
-    clearcoat: 0.65,
+    roughness: 0.22,
+    clearcoat: 0.7,
   });
   const goldAccentMat = new THREE.MeshStandardMaterial({
     color: 0xd9b566,
-    roughness: 0.26,
-    metalness: 0.88,
+    roughness: 0.24,
+    metalness: 0.9,
+  });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1c1412, roughness: 0.3 });
+  const lipMat = new THREE.MeshStandardMaterial({
+    color: spec.isFemale ? (spec.lipColor || 0xa83748) : 0x9c6358,
+    roughness: 0.42,
   });
 
   // Grounded contact shadow disc on floor
@@ -340,8 +364,8 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   shadow.position.y = 0.004;
   root.add(shadow);
 
-  // Pelvis / hip root (controls vertical walk bob & graceful hip sway)
-  const hipY = spec.isFemale ? 0.90 : 0.95;
+  // Pelvis / hip root (controls vertical walk bob, contrapposto & hip sway)
+  const hipY = spec.isFemale ? 0.92 : 0.96;
   const pelvis = new THREE.Group();
   pelvis.position.y = hipY;
   root.add(pelvis);
@@ -349,11 +373,11 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   // --- Articulated Legs (Left & Right) ---
   function makeLeg(sideSign) {
     const hipPivot = new THREE.Group();
-    const hipOffset = spec.isFemale ? 0.085 : 0.105;
+    const hipOffset = spec.isFemale ? 0.088 : 0.108;
     hipPivot.position.set(sideSign * hipOffset, 0, 0);
 
-    const upperLen = spec.isFemale ? 0.41 : 0.44;
-    const lowerLen = spec.isFemale ? 0.41 : 0.44;
+    const upperLen = spec.isFemale ? 0.42 : 0.44;
+    const lowerLen = spec.isFemale ? 0.42 : 0.44;
     const legMat = spec.isFemale ? skinMat : secondaryMat;
 
     const thigh = new THREE.Mesh(
@@ -374,7 +398,6 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     calf.position.y = -lowerLen * 0.5;
     kneePivot.add(calf);
 
-    // Stylish heels for women / loafers for men
     const foot = new THREE.Group();
     foot.position.y = -lowerLen;
     if (spec.isFemale) {
@@ -382,7 +405,9 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
       vamp.position.set(0, -0.04, 0.032);
       const stiletto = new THREE.Mesh(sharedGeo.stiletto, shoeMat);
       stiletto.position.set(0, -0.042, -0.028);
-      foot.add(vamp, stiletto);
+      const ankleStrap = new THREE.Mesh(sharedGeo.ankleStrap, shoeMat);
+      ankleStrap.position.set(0, 0.035, -0.005);
+      foot.add(vamp, stiletto, ankleStrap);
     } else {
       const loafer = new THREE.Mesh(sharedGeo.maleShoe, shoeMat);
       loafer.position.set(0, -0.038, 0.038);
@@ -390,7 +415,7 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     }
     kneePivot.add(foot);
 
-    return { hipPivot, kneePivot };
+    return { hipPivot, kneePivot, foot };
   }
 
   const leftLeg = makeLeg(-1);
@@ -401,7 +426,7 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   let skirtMesh = null;
   if (spec.isFemale) {
     skirtMesh = new THREE.Mesh(sharedGeo.dressSkirt, outfitMat);
-    skirtMesh.position.y = -0.14;
+    skirtMesh.position.y = -0.15;
     pelvis.add(skirtMesh);
   } else {
     const hipBox = new THREE.Mesh(sharedGeo.malePelvis, secondaryMat);
@@ -415,7 +440,6 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   pelvis.add(torso);
 
   if (spec.isFemale) {
-    // Sculpted hourglass cocktail bodice
     const waist = new THREE.Mesh(sharedGeo.femWaist, outfitMat);
     waist.position.y = 0.10;
     const bust = new THREE.Mesh(sharedGeo.femBust, outfitMat);
@@ -426,13 +450,16 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     shoulders.position.y = 0.39;
     torso.add(waist, bust, belt, shoulders);
 
-    // Subtle delicate necklace
     const necklace = new THREE.Mesh(sharedGeo.necklace, goldAccentMat);
     necklace.position.set(0, 0.435, 0.012);
     necklace.rotation.x = Math.PI * 0.42;
     torso.add(necklace);
+
+    // Delicate pendant + clutch bag at left hip
+    const pendant = new THREE.Mesh(sharedGeo.pendant, goldAccentMat);
+    pendant.position.set(0, 0.385, 0.115);
+    torso.add(pendant);
   } else {
-    // Tailored blazer / shirt torso + shirt collar
     const chest = new THREE.Mesh(sharedGeo.maleTorso, outfitMat);
     chest.position.y = 0.24;
     const shirtFront = new THREE.Mesh(sharedGeo.shirtV, new THREE.MeshStandardMaterial({
@@ -443,11 +470,31 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     const belt = new THREE.Mesh(sharedGeo.maleBelt, shoeMat);
     belt.position.y = 0.01;
     torso.add(chest, shirtFront, belt);
+
+    // Tailored lapels, tie / pocket square for the AI Opponent & blazer patrons
+    const tieMat = new THREE.MeshStandardMaterial({
+      color: spec.tieColor || 0x6b1c26,
+      roughness: 0.44,
+    });
+    const tie = new THREE.Mesh(sharedGeo.tie, tieMat);
+    tie.position.set(0, 0.29, 0.12);
+    torso.add(tie);
+    if (spec.isOpponent) {
+      const lapelL = new THREE.Mesh(sharedGeo.lapel, outfitMat);
+      lapelL.position.set(-0.075, 0.34, 0.115);
+      lapelL.rotation.z = 0.22;
+      const lapelR = new THREE.Mesh(sharedGeo.lapel, outfitMat);
+      lapelR.position.set(0.075, 0.34, 0.115);
+      lapelR.rotation.z = -0.22;
+      const pocketSquare = new THREE.Mesh(sharedGeo.pocketSquare, tieMat);
+      pocketSquare.position.set(0.12, 0.36, 0.125);
+      torso.add(lapelL, lapelR, pocketSquare);
+    }
   }
 
   // --- Neck & Head Pivot ---
   const headPivot = new THREE.Group();
-  headPivot.position.y = spec.isFemale ? 0.44 : 0.49;
+  headPivot.position.y = spec.isFemale ? 0.45 : 0.50;
   torso.add(headPivot);
 
   const neck = new THREE.Mesh(sharedGeo.neck, skinMat);
@@ -455,13 +502,24 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   headPivot.add(neck);
 
   const head = new THREE.Mesh(sharedGeo.head, skinMat);
-  head.position.y = 0.155;
+  head.position.y = 0.158;
   head.scale.set(0.92, 1.08, 0.96);
   headPivot.add(head);
 
+  // Subtle facial features (eyes, brows, nose, lips)
+  const eyeL = new THREE.Mesh(sharedGeo.eye, eyeMat);
+  eyeL.position.set(-0.036, 0.172, 0.086);
+  const eyeR = new THREE.Mesh(sharedGeo.eye, eyeMat);
+  eyeR.position.set(0.036, 0.172, 0.086);
+  const nose = new THREE.Mesh(sharedGeo.nose, skinMat);
+  nose.position.set(0, 0.145, 0.096);
+  const lips = new THREE.Mesh(sharedGeo.lips, lipMat);
+  lips.position.set(0, 0.115, 0.089);
+  headPivot.add(eyeL, eyeR, nose, lips);
+
   // Styled Hair
   const hairCrown = new THREE.Mesh(sharedGeo.hairCrown, hairMat);
-  hairCrown.position.set(0, 0.185, -0.012);
+  hairCrown.position.set(0, 0.188, -0.012);
   hairCrown.scale.set(1.02, 1.02, 1.05);
   headPivot.add(hairCrown);
 
@@ -485,13 +543,11 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     bobBack.position.set(0, 0.115, -0.032);
     headPivot.add(bobBack);
   } else {
-    // Neat tailored short men's hair
     const topHair = new THREE.Mesh(sharedGeo.shortHair, hairMat);
-    topHair.position.set(0, 0.222, 0.012);
+    topHair.position.set(0, 0.224, 0.012);
     headPivot.add(topHair);
   }
 
-  // Subtle gold/pearl earrings for female patrons
   if (spec.isFemale) {
     const earL = new THREE.Mesh(sharedGeo.earring, goldAccentMat);
     earL.position.set(-0.098, 0.135, 0.004);
@@ -501,51 +557,53 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   }
 
   // --- Articulated Arms ---
-  const shoulderY = spec.isFemale ? 0.39 : 0.43;
+  const shoulderY = spec.isFemale ? 0.39 : 0.44;
   const shoulderX = spec.isFemale ? 0.165 : 0.215;
   const sleeveMat = spec.isFemale ? skinMat : outfitMat;
 
-  // Left arm (swings naturally opposite right leg)
-  const leftShoulder = new THREE.Group();
-  leftShoulder.position.set(-shoulderX, shoulderY, 0);
-  torso.add(leftShoulder);
+  function makeArm(sideSign) {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(sideSign * shoulderX, shoulderY, 0);
+    torso.add(shoulder);
 
-  const lUpper = new THREE.Mesh(spec.isFemale ? sharedGeo.femArm : sharedGeo.maleArm, sleeveMat);
-  lUpper.position.y = -0.135;
-  leftShoulder.add(lUpper);
+    const upper = new THREE.Mesh(
+      spec.isFemale ? sharedGeo.femArm : sharedGeo.maleArm,
+      sleeveMat
+    );
+    upper.position.y = -0.135;
+    shoulder.add(upper);
 
-  const leftElbow = new THREE.Group();
-  leftElbow.position.y = -0.265;
-  leftShoulder.add(leftElbow);
+    const elbow = new THREE.Group();
+    elbow.position.y = -0.265;
+    shoulder.add(elbow);
 
-  const lFore = new THREE.Mesh(spec.isFemale ? sharedGeo.femForearm : sharedGeo.maleForearm, skinMat);
-  lFore.position.y = -0.125;
-  const lHand = new THREE.Mesh(sharedGeo.hand, skinMat);
-  lHand.position.y = -0.25;
-  leftElbow.add(lFore, lHand);
+    const fore = new THREE.Mesh(
+      spec.isFemale ? sharedGeo.femForearm : sharedGeo.maleForearm,
+      spec.isOpponent ? outfitMat : skinMat
+    );
+    fore.position.y = -0.125;
+    elbow.add(fore);
 
-  // Right arm (holds cocktail / whiskey glass, lifts gracefully to sip when paused)
-  const rightShoulder = new THREE.Group();
-  rightShoulder.position.set(shoulderX, shoulderY, 0);
-  torso.add(rightShoulder);
+    const wrist = new THREE.Group();
+    wrist.position.y = -0.25;
+    elbow.add(wrist);
 
-  const rUpper = new THREE.Mesh(spec.isFemale ? sharedGeo.femArm : sharedGeo.maleArm, sleeveMat);
-  rUpper.position.y = -0.135;
-  rightShoulder.add(rUpper);
+    const hand = new THREE.Mesh(sharedGeo.hand, skinMat);
+    wrist.add(hand);
 
-  const rightElbow = new THREE.Group();
-  rightElbow.position.y = -0.265;
-  rightShoulder.add(rightElbow);
+    const bracelet = new THREE.Mesh(sharedGeo.bracelet, goldAccentMat);
+    bracelet.position.y = 0.022;
+    wrist.add(bracelet);
 
-  const rFore = new THREE.Mesh(spec.isFemale ? sharedGeo.femForearm : sharedGeo.maleForearm, skinMat);
-  rFore.position.y = -0.125;
-  const rHand = new THREE.Mesh(sharedGeo.hand, skinMat);
-  rHand.position.y = -0.25;
-  rightElbow.add(rFore, rHand);
+    return { shoulder, elbow, wrist, hand };
+  }
+
+  const leftArm = makeArm(-1);
+  const rightArm = makeArm(1);
 
   // Cocktail glass in right hand
   const glassGroup = new THREE.Group();
-  glassGroup.position.set(0, -0.265, 0.032);
+  glassGroup.position.set(0, -0.032, 0.032);
   glassGroup.rotation.x = Math.PI * 0.42;
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0xeef6ff,
@@ -563,7 +621,6 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   });
 
   if (spec.isFemale) {
-    // Stemmed cocktail / martini glass
     const base = new THREE.Mesh(sharedGeo.glassBase, glassMat);
     const stem = new THREE.Mesh(sharedGeo.glassStem, glassMat);
     stem.position.y = 0.045;
@@ -573,14 +630,45 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     liquid.position.y = 0.108;
     glassGroup.add(base, stem, bowl, liquid);
   } else {
-    // Heavy whiskey rocks glass
     const tumbler = new THREE.Mesh(sharedGeo.rocksGlass, glassMat);
     tumbler.position.y = 0.045;
     const liquid = new THREE.Mesh(sharedGeo.rocksLiquid, drinkMat);
     liquid.position.y = 0.032;
     glassGroup.add(tumbler, liquid);
   }
-  rightElbow.add(glassGroup);
+  rightArm.wrist.add(glassGroup);
+
+  // Chic evening clutch in left hand for women
+  if (spec.isFemale) {
+    const clutch = new THREE.Mesh(sharedGeo.clutch, goldAccentMat);
+    clutch.position.set(0, -0.028, 0.018);
+    leftArm.wrist.add(clutch);
+  }
+
+  // Smartphone prop for the dedicated AI Opponent (used in distraction act)
+  let phone = null;
+  if (spec.isOpponent) {
+    phone = new THREE.Group();
+    const body = new THREE.Mesh(
+      sharedGeo.phone,
+      new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.22, metalness: 0.55 })
+    );
+    const screen = new THREE.Mesh(
+      sharedGeo.phoneScreen,
+      new THREE.MeshStandardMaterial({
+        color: 0x7fd4ff,
+        emissive: 0x3aa6ff,
+        emissiveIntensity: 0.85,
+        roughness: 0.15,
+      })
+    );
+    screen.position.set(0, 0, 0.004);
+    phone.add(body, screen);
+    phone.position.set(0, -0.028, 0.035);
+    phone.rotation.x = -0.5;
+    leftArm.wrist.add(phone);
+    phone.visible = false;
+  }
 
   root.scale.setScalar(spec.scale || 1.0);
 
@@ -592,36 +680,18 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     skirtMesh,
     leftLeg,
     rightLeg,
-    leftShoulder,
-    leftElbow,
-    rightShoulder,
-    rightElbow,
+    leftShoulder: leftArm.shoulder,
+    leftElbow: leftArm.elbow,
+    leftWrist: leftArm.wrist,
+    rightShoulder: rightArm.shoulder,
+    rightElbow: rightArm.elbow,
+    rightWrist: rightArm.wrist,
+    glassGroup,
+    phone,
     hipY,
     isFemale: spec.isFemale,
+    isOpponent: !!spec.isOpponent,
   };
-}
-
-// Clamp any coordinate strictly outside the billiard table clearance box (|x| < 1.92 && |z| < 1.42)
-// and outside minimum radial distance 2.20m so patrons NEVER clip the table or camera.
-function enforceTableClearance(x, z) {
-  const exclX = 1.92;
-  const exclZ = 1.42;
-  if (Math.abs(x) < exclX && Math.abs(z) < exclZ) {
-    const dx = exclX - Math.abs(x);
-    const dz = exclZ - Math.abs(z);
-    if (dx < dz) {
-      x = (x >= 0 ? 1 : -1) * exclX;
-    } else {
-      z = (z >= 0 ? 1 : -1) * exclZ;
-    }
-  }
-  const r = Math.hypot(x, z);
-  if (r < 2.20 && r > 1e-4) {
-    const s = 2.20 / r;
-    x *= s;
-    z *= s;
-  }
-  return { x, z };
 }
 
 // ---------------------------------------------------------------------------
@@ -680,7 +750,7 @@ export function createBarScene(scene) {
   });
 
   const leatherBoothMat = new THREE.MeshPhysicalMaterial({
-    color: 0x4c1d1b, // Rich cognac-burgundy tufted club leather
+    color: 0x4c1d1b,
     roughness: 0.48,
     metalness: 0.04,
     clearcoat: 0.24,
@@ -700,9 +770,7 @@ export function createBarScene(scene) {
     roughness: 0.25,
   });
 
-  const candleFlameMat = new THREE.MeshBasicMaterial({
-    color: 0xffcf70,
-  });
+  const candleFlameMat = new THREE.MeshBasicMaterial({ color: 0xffcf70 });
 
   const sconceGlassMat = new THREE.MeshStandardMaterial({
     color: 0xffe4b8,
@@ -729,7 +797,7 @@ export function createBarScene(scene) {
   group.add(floor);
 
   const rugOuter = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.85, 2.55),
+    new THREE.PlaneGeometry(4.15, 2.65),
     new THREE.MeshStandardMaterial({ color: 0x16241d, roughness: 0.96, metalness: 0.0 })
   );
   rugOuter.rotation.x = -Math.PI / 2;
@@ -738,27 +806,22 @@ export function createBarScene(scene) {
   group.add(rugOuter);
 
   const rugBorder = new THREE.Mesh(
-    new THREE.RingGeometry(1.0, 1.04, 4),
+    new THREE.RingGeometry(1.0, 1.035, 4),
     new THREE.MeshStandardMaterial({ color: 0x8c6d3f, roughness: 0.88 })
   );
   rugBorder.rotation.x = -Math.PI / 2;
   rugBorder.rotation.z = Math.PI / 4;
-  rugBorder.scale.set(2.58, 1.68, 1);
+  rugBorder.scale.set(2.78, 1.78, 1);
   rugBorder.position.y = FLOOR_Y + 0.003;
   group.add(rugBorder);
 
   // 3. Four Inward-Facing Walls (Wood Wainscoting + Exposed Brick + Crown Trim)
-  // Using FrontSide facing INWARD so outside cameras are NEVER occluded!
   const wainscotH = 1.08;
   const brickH = WALL_H - wainscotH;
   const wallDefs = [
-    // North wall (behind bar, z = -ROOM_HALF_Z, facing +Z)
     { len: ROOM_HALF_X * 2, pos: [0, 0, -ROOM_HALF_Z], rotY: 0 },
-    // South wall (behind lounge booths, z = +ROOM_HALF_Z, facing -Z)
     { len: ROOM_HALF_X * 2, pos: [0, 0,  ROOM_HALF_Z], rotY: Math.PI },
-    // West wall (x = -ROOM_HALF_X, facing +X)
     { len: ROOM_HALF_Z * 2, pos: [-ROOM_HALF_X, 0, 0], rotY: Math.PI / 2 },
-    // East wall (x = +ROOM_HALF_X, facing -X)
     { len: ROOM_HALF_Z * 2, pos: [ ROOM_HALF_X, 0, 0], rotY: -Math.PI / 2 },
   ];
 
@@ -767,15 +830,10 @@ export function createBarScene(scene) {
     wallGroup.position.set(wd.pos[0], FLOOR_Y, wd.pos[2]);
     wallGroup.rotation.y = wd.rotY;
 
-    // Lower wood wainscoting
-    const wainscot = new THREE.Mesh(
-      new THREE.PlaneGeometry(wd.len, wainscotH),
-      wainscotMat
-    );
+    const wainscot = new THREE.Mesh(new THREE.PlaneGeometry(wd.len, wainscotH), wainscotMat);
     wainscot.position.y = wainscotH * 0.5;
     wallGroup.add(wainscot);
 
-    // Chair rail molding trim separating wainscoting & exposed brick
     const chairRail = new THREE.Mesh(
       new THREE.BoxGeometry(wd.len, 0.055, 0.045),
       darkMahoganyMat
@@ -783,31 +841,19 @@ export function createBarScene(scene) {
     chairRail.position.set(0, wainscotH, 0.02);
     wallGroup.add(chairRail);
 
-    // Upper exposed warm brick wall
-    const brickWall = new THREE.Mesh(
-      new THREE.PlaneGeometry(wd.len, brickH),
-      brickMat
-    );
+    const brickWall = new THREE.Mesh(new THREE.PlaneGeometry(wd.len, brickH), brickMat);
     brickWall.position.y = wainscotH + brickH * 0.5;
     wallGroup.add(brickWall);
 
-    // Baseboard & dark mahogany crown trim
-    const baseboard = new THREE.Mesh(
-      new THREE.BoxGeometry(wd.len, 0.11, 0.03),
-      darkMahoganyMat
-    );
+    const baseboard = new THREE.Mesh(new THREE.BoxGeometry(wd.len, 0.11, 0.03), darkMahoganyMat);
     baseboard.position.set(0, 0.055, 0.015);
     wallGroup.add(baseboard);
 
-    const crown = new THREE.Mesh(
-      new THREE.BoxGeometry(wd.len, 0.10, 0.06),
-      darkMahoganyMat
-    );
+    const crown = new THREE.Mesh(new THREE.BoxGeometry(wd.len, 0.10, 0.06), darkMahoganyMat);
     crown.position.set(0, WALL_H - 0.05, 0.03);
     wallGroup.add(crown);
 
-    // Vertical wainscoting pilasters for architectural depth
-    const numPanels = Math.round(wd.len / 1.3);
+    const numPanels = Math.round(wd.len / 1.35);
     const panelStep = wd.len / numPanels;
     for (let i = 1; i < numPanels; i++) {
       const pil = new THREE.Mesh(
@@ -821,7 +867,7 @@ export function createBarScene(scene) {
     group.add(wallGroup);
   }
 
-  // Backface-culled ceiling high above (facing DOWN only -> TOP camera above it sees straight through!)
+  // Backface-culled ceiling high above (facing DOWN only -> TOP camera sees straight through)
   const ceiling = new THREE.Mesh(
     new THREE.PlaneGeometry(ROOM_HALF_X * 2, ROOM_HALF_Z * 2),
     new THREE.MeshStandardMaterial({ color: 0x100c0a, roughness: 0.94, side: THREE.FrontSide })
@@ -830,18 +876,18 @@ export function createBarScene(scene) {
   ceiling.position.y = FLOOR_Y + WALL_H;
   group.add(ceiling);
 
-  // Warm brass wall sconces (emissive shades, zero expensive shadow casting)
+  // Warm brass wall sconces
   const sconceShadeGeo = new THREE.CylinderGeometry(0.065, 0.09, 0.20, 14);
   const sconceMountGeo = new THREE.BoxGeometry(0.05, 0.24, 0.07);
   const sconcePlacements = [
-    { pos: [-3.4, FLOOR_Y + 2.05, -ROOM_HALF_Z + 0.07], rotY: 0 },
-    { pos: [ 3.4, FLOOR_Y + 2.05, -ROOM_HALF_Z + 0.07], rotY: 0 },
-    { pos: [-3.4, FLOOR_Y + 2.05,  ROOM_HALF_Z - 0.07], rotY: Math.PI },
-    { pos: [ 3.4, FLOOR_Y + 2.05,  ROOM_HALF_Z - 0.07], rotY: Math.PI },
-    { pos: [-ROOM_HALF_X + 0.07, FLOOR_Y + 2.05, -1.9], rotY: Math.PI / 2 },
-    { pos: [-ROOM_HALF_X + 0.07, FLOOR_Y + 2.05,  1.9], rotY: Math.PI / 2 },
-    { pos: [ ROOM_HALF_X - 0.07, FLOOR_Y + 2.05, -1.9], rotY: -Math.PI / 2 },
-    { pos: [ ROOM_HALF_X - 0.07, FLOOR_Y + 2.05,  1.9], rotY: -Math.PI / 2 },
+    { pos: [-4.6, FLOOR_Y + 2.05, -ROOM_HALF_Z + 0.07], rotY: 0 },
+    { pos: [ 4.6, FLOOR_Y + 2.05, -ROOM_HALF_Z + 0.07], rotY: 0 },
+    { pos: [-4.6, FLOOR_Y + 2.05,  ROOM_HALF_Z - 0.07], rotY: Math.PI },
+    { pos: [ 4.6, FLOOR_Y + 2.05,  ROOM_HALF_Z - 0.07], rotY: Math.PI },
+    { pos: [-ROOM_HALF_X + 0.07, FLOOR_Y + 2.05, -2.8], rotY: Math.PI / 2 },
+    { pos: [-ROOM_HALF_X + 0.07, FLOOR_Y + 2.05,  2.8], rotY: Math.PI / 2 },
+    { pos: [ ROOM_HALF_X - 0.07, FLOOR_Y + 2.05, -2.8], rotY: -Math.PI / 2 },
+    { pos: [ ROOM_HALF_X - 0.07, FLOOR_Y + 2.05,  2.8], rotY: -Math.PI / 2 },
   ];
   for (const sp of sconcePlacements) {
     const sg = new THREE.Group();
@@ -854,21 +900,22 @@ export function createBarScene(scene) {
     group.add(sg);
   }
 
-  // 4. Backlit Amber Liquor Bar Counter (North Side, z ≈ -3.18)
+  // 4. Backlit Amber Liquor Bar Counter (North Side, center z = -4.95)
   const barGroup = new THREE.Group();
   barGroup.name = 'LiquorBarCounter';
-  barGroup.position.set(0, FLOOR_Y, -3.22);
+  barGroup.position.set(0, FLOOR_Y, -4.95);
 
-  // Main bar counter body
-  const barW = 5.4;
+  const barW = 6.2;
   const barH = 1.06;
   const barD = 0.62;
   const barBase = new THREE.Mesh(new THREE.BoxGeometry(barW, barH, barD), wainscotMat);
   barBase.position.set(0, barH * 0.5, 0);
   barGroup.add(barBase);
 
-  // Polished mahogany bar top + padded leather front armrest bolster
-  const barTop = new THREE.Mesh(new THREE.BoxGeometry(barW + 0.16, 0.055, barD + 0.22), darkMahoganyMat);
+  const barTop = new THREE.Mesh(
+    new THREE.BoxGeometry(barW + 0.16, 0.055, barD + 0.22),
+    darkMahoganyMat
+  );
   barTop.position.set(0, barH + 0.025, 0.04);
   barGroup.add(barTop);
 
@@ -880,8 +927,10 @@ export function createBarScene(scene) {
   barBolster.position.set(0, barH + 0.036, barD * 0.5 + 0.14);
   barGroup.add(barBolster);
 
-  // Recessed warm amber LED under-bar strip & brass foot rail
-  const barUnderGlow = new THREE.Mesh(new THREE.BoxGeometry(barW - 0.12, 0.028, 0.02), amberGlowMat);
+  const barUnderGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(barW - 0.12, 0.028, 0.02),
+    amberGlowMat
+  );
   barUnderGlow.position.set(0, barH - 0.03, barD * 0.5 + 0.01);
   barGroup.add(barUnderGlow);
 
@@ -890,14 +939,13 @@ export function createBarScene(scene) {
   footRail.position.set(0, 0.19, barD * 0.5 + 0.16);
   barGroup.add(footRail);
 
-  // Backlit Amber Liquor Shelf Display against North Wall (local z = -0.86)
-  const backBarCabinet = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.92, 0.36), darkMahoganyMat);
-  backBarCabinet.position.set(0, 0.46, -0.80);
+  // Backlit Amber Liquor Shelf Display against North Wall (local z = -1.00 -> world -5.95)
+  const backBarCabinet = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.92, 0.30), darkMahoganyMat);
+  backBarCabinet.position.set(0, 0.46, -1.00);
   barGroup.add(backBarCabinet);
 
-  // Backlit amber frosted mirror panel behind liquor tiers
   const backGlowPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(4.7, 1.32),
+    new THREE.PlaneGeometry(5.4, 1.32),
     new THREE.MeshStandardMaterial({
       color: 0x3b2210,
       emissive: 0xd9731e,
@@ -905,20 +953,19 @@ export function createBarScene(scene) {
       roughness: 0.35,
     })
   );
-  backGlowPanel.position.set(0, 1.62, -0.94);
+  backGlowPanel.position.set(0, 1.62, -1.19);
   barGroup.add(backGlowPanel);
 
-  // Three glowing amber liquor shelf tiers
   const shelfYs = [1.06, 1.44, 1.82];
   for (const sy of shelfYs) {
-    const shelfWood = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.032, 0.24), darkMahoganyMat);
-    shelfWood.position.set(0, sy, -0.84);
-    const shelfStrip = new THREE.Mesh(new THREE.BoxGeometry(4.68, 0.016, 0.16), amberGlowMat);
-    shelfStrip.position.set(0, sy + 0.02, -0.84);
+    const shelfWood = new THREE.Mesh(new THREE.BoxGeometry(5.3, 0.032, 0.24), darkMahoganyMat);
+    shelfWood.position.set(0, sy, -1.02);
+    const shelfStrip = new THREE.Mesh(new THREE.BoxGeometry(5.18, 0.016, 0.16), amberGlowMat);
+    shelfStrip.position.set(0, sy + 0.02, -1.02);
     barGroup.add(shelfWood, shelfStrip);
   }
 
-  // InstancedMesh colorful glass liquor bottles (48 bottles in 2 draw calls!)
+  // InstancedMesh colorful glass liquor bottles (48 bottles in 2 draw calls)
   const bottleCount = 48;
   const bottleBodyGeo = new THREE.CylinderGeometry(0.034, 0.038, 0.20, 10);
   const bottleNeckGeo = new THREE.CylinderGeometry(0.012, 0.024, 0.09, 8);
@@ -932,13 +979,13 @@ export function createBarScene(scene) {
   const bottleBodies = new THREE.InstancedMesh(bottleBodyGeo, bottleMat, bottleCount);
   const bottleNecks = new THREE.InstancedMesh(bottleNeckGeo, bottleMat, bottleCount);
   const bottlePalette = [
-    new THREE.Color(0xc86b1a), // Amber whiskey
-    new THREE.Color(0x1f6b3a), // Emerald gin / chartreuse
-    new THREE.Color(0x8c1922), // Ruby campari / vermouth
-    new THREE.Color(0xdca030), // Golden tequila / cognac
-    new THREE.Color(0x28568c), // Cobalt liqueur
-    new THREE.Color(0xd6d9dc), // Frosted vodka
-    new THREE.Color(0x4b2416), // Dark rum / stout
+    new THREE.Color(0xc86b1a),
+    new THREE.Color(0x1f6b3a),
+    new THREE.Color(0x8c1922),
+    new THREE.Color(0xdca030),
+    new THREE.Color(0x28568c),
+    new THREE.Color(0xd6d9dc),
+    new THREE.Color(0x4b2416),
   ];
   const dummy = new THREE.Object3D();
   let bIdx = 0;
@@ -946,8 +993,8 @@ export function createBarScene(scene) {
     const sy = shelfYs[tier] + 0.028;
     const perTier = 16;
     for (let i = 0; i < perTier; i++) {
-      const bx = -2.18 + (i / (perTier - 1)) * 4.36 + (hash2(i, tier) - 0.5) * 0.05;
-      const bz = -0.84 + (hash2(tier, i * 3.1) - 0.5) * 0.05;
+      const bx = -2.40 + (i / (perTier - 1)) * 4.80 + (hash2(i, tier) - 0.5) * 0.05;
+      const bz = -1.02 + (hash2(tier, i * 3.1) - 0.5) * 0.05;
       const hScale = 0.85 + hash2(i * 2.7, tier * 5.1) * 0.35;
       const rScale = 0.88 + hash2(i * 4.1, tier) * 0.25;
 
@@ -974,8 +1021,10 @@ export function createBarScene(scene) {
   bottleNecks.instanceColor.needsUpdate = true;
   barGroup.add(bottleBodies, bottleNecks);
 
-  // Brass barstools lined neatly along front of bar counter (local z = +0.54 -> world z = -2.68)
-  const stoolXs = [-2.1, -1.05, 0.0, 1.05, 2.1];
+  // Barstools lined neatly along front of bar counter (local z = +0.87 -> world -4.08).
+  // Generous 1.20m spacing and a clear 0.19m gap from the brass foot rail;
+  // backrests end at world z = -3.90, well behind the -3.58 patron lane.
+  const stoolXs = [-2.4, -1.2, 0.0, 1.2, 2.4];
   const stoolSeatGeo = new THREE.CylinderGeometry(0.185, 0.175, 0.065, 18);
   const stoolBackGeo = new THREE.BoxGeometry(0.32, 0.22, 0.045);
   const stoolPostGeo = new THREE.CylinderGeometry(0.028, 0.036, 0.72, 12);
@@ -985,7 +1034,7 @@ export function createBarScene(scene) {
 
   for (const sx of stoolXs) {
     const stool = new THREE.Group();
-    stool.position.set(sx, 0, 0.54);
+    stool.position.set(sx, 0, 0.87);
     const base = new THREE.Mesh(stoolBaseGeo, darkIronMat);
     base.position.y = 0.015;
     const post = new THREE.Mesh(stoolPostGeo, darkIronMat);
@@ -1000,7 +1049,6 @@ export function createBarScene(scene) {
     barGroup.add(stool);
   }
 
-  // Cocktail glasses on top of the bar counter
   const barGlassGeo = new THREE.CylinderGeometry(0.032, 0.024, 0.085, 12);
   const barGlassMat = new THREE.MeshPhysicalMaterial({
     color: 0xeff6ff,
@@ -1008,15 +1056,15 @@ export function createBarScene(scene) {
     transparent: true,
     opacity: 0.5,
   });
-  for (const gx of [-1.75, -0.45, 0.85, 1.92]) {
+  for (const gx of [-2.05, -0.65, 0.75, 2.15]) {
     const gl = new THREE.Mesh(barGlassGeo, barGlassMat);
     gl.position.set(gx, barH + 0.095, 0.14);
     barGroup.add(gl);
   }
 
-  // Stylish Bartender Silhouette behind the bar counter (local z = -0.44 -> world z = -3.66)
+  // Stylish Bartender silhouette behind the counter (local z = -0.55 -> world -5.50)
   const bartender = new THREE.Group();
-  bartender.position.set(-0.35, 0, -0.44);
+  bartender.position.set(-0.4, 0, -0.55);
   const btShirtMat = new THREE.MeshStandardMaterial({ color: 0xebe6dd, roughness: 0.72 });
   const btVestMat = new THREE.MeshStandardMaterial({ color: 0x16171a, roughness: 0.65 });
   const btSkinMat = new THREE.MeshStandardMaterial({ color: 0xd6a686, roughness: 0.62 });
@@ -1030,7 +1078,10 @@ export function createBarScene(scene) {
   btCollar.position.y = 1.44;
   const btHead = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 12), btSkinMat);
   btHead.position.y = 1.62;
-  const btHair = new THREE.Mesh(new THREE.SphereGeometry(0.109, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), btHairMat);
+  const btHair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.109, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    btHairMat
+  );
   btHair.position.set(0, 1.64, -0.01);
 
   const btArmL = new THREE.Group();
@@ -1050,7 +1101,6 @@ export function createBarScene(scene) {
   bartender.add(btLegs, btTorso, btCollar, btHead, btHair, btArmL, btArmR);
   barGroup.add(bartender);
 
-  // Subtle warm hanging bar pendant lamps strictly over the bar counter (never over the billiard table!)
   const pendantShadeGeo = new THREE.ConeGeometry(0.16, 0.14, 16, 1, true);
   const pendantShadeMat = new THREE.MeshStandardMaterial({
     color: 0x1a3826,
@@ -1058,7 +1108,7 @@ export function createBarScene(scene) {
     metalness: 0.35,
     side: THREE.DoubleSide,
   });
-  for (const px of [-1.7, 0.0, 1.7]) {
+  for (const px of [-2.1, 0.0, 2.1]) {
     const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 1.15, 6), darkIronMat);
     cord.position.set(px, 2.95, 0.02);
     const shade = new THREE.Mesh(pendantShadeGeo, pendantShadeMat);
@@ -1072,19 +1122,29 @@ export function createBarScene(scene) {
 
   // 5. Warm Neon Bar Signs
   const neon1Tex = createNeonSignTexture('8-BALL LOUNGE', 'COCKTAILS · BILLIARDS', '#ffb84d', '#ff5e6c');
-  const neon1Mat = new THREE.MeshBasicMaterial({ map: neon1Tex });
-  const neon1 = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 0.68), neon1Mat);
-  neon1.position.set(0, FLOOR_Y + 2.62, -ROOM_HALF_Z + 0.05);
+  const neon1 = new THREE.Mesh(new THREE.PlaneGeometry(2.25, 0.82), new THREE.MeshBasicMaterial({ map: neon1Tex }));
+  neon1.position.set(0, FLOOR_Y + 2.75, -ROOM_HALF_Z + 0.05);
   group.add(neon1);
 
   const neon2Tex = createNeonSignTexture('CLUB', 'EST. 1958', '#ffd166', '#4ade80');
-  const neon2Mat = new THREE.MeshBasicMaterial({ map: neon2Tex });
-  const neon2 = new THREE.Mesh(new THREE.PlaneGeometry(1.20, 0.46), neon2Mat);
+  const neon2 = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.35, 0.52),
+    new THREE.MeshBasicMaterial({ map: neon2Tex })
+  );
   neon2.rotation.y = Math.PI / 2;
-  neon2.position.set(-ROOM_HALF_X + 0.05, FLOOR_Y + 2.32, 0);
+  neon2.position.set(-ROOM_HALF_X + 0.05, FLOOR_Y + 2.45, 0);
   group.add(neon2);
 
-  // 6. Leather Lounge Booths & Candle-Lit Cocktail Tables (South, West & East Perimeters)
+  const neon3Tex = createNeonSignTexture('LIVE STAGE', 'LATE NIGHT GROOVE', '#ff8fa3', '#ffb347');
+  const neon3 = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.35, 0.52),
+    new THREE.MeshBasicMaterial({ map: neon3Tex })
+  );
+  neon3.rotation.y = -Math.PI / 2;
+  neon3.position.set(ROOM_HALF_X - 0.05, FLOOR_Y + 2.45, 5.35);
+  group.add(neon3);
+
+  // 6. Leather Lounge Booths & Candle-Lit Cocktail Tables (South Perimeter)
   const candleFlames = [];
   function createCocktailTable(x, z, height = 0.72, radius = 0.34) {
     const tg = new THREE.Group();
@@ -1100,7 +1160,6 @@ export function createBarScene(scene) {
     trim.rotation.x = Math.PI / 2;
     trim.position.y = height;
 
-    // Glowing amber votive candle holder on table center
     const holder = new THREE.Mesh(
       new THREE.CylinderGeometry(0.032, 0.026, 0.062, 10),
       new THREE.MeshStandardMaterial({
@@ -1117,7 +1176,6 @@ export function createBarScene(scene) {
     flame.position.y = height + 0.095;
     candleFlames.push({ mesh: flame, baseY: height + 0.095, phase: x * 2.1 + z * 1.7 });
 
-    // Cocktail glasses on table
     const g1 = new THREE.Mesh(barGlassGeo, barGlassMat);
     g1.position.set(radius * 0.45, height + 0.062, radius * 0.22);
     const g2 = new THREE.Mesh(barGlassGeo, barGlassMat);
@@ -1128,38 +1186,109 @@ export function createBarScene(scene) {
     return tg;
   }
 
-  // Two Plush Tufted Leather Lounge Booths along South Wall (z = +3.55)
-  for (const bx of [-2.25, 2.25]) {
+  // Two Plush Tufted Leather Lounge Booths along South Wall (z = +5.30)
+  for (const bx of [-2.60, 2.60]) {
     const booth = new THREE.Group();
-    booth.position.set(bx, FLOOR_Y, 3.62);
+    booth.position.set(bx, FLOOR_Y, 5.30);
 
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.42, 0.68), leatherBoothMat);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.40, 0.42, 0.72), leatherBoothMat);
     seat.position.set(0, 0.21, 0);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.68, 0.22), leatherBoothMat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.40, 0.68, 0.22), leatherBoothMat);
     back.position.set(0, 0.72, 0.24);
-    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.62, 1.15), leatherBoothMat);
-    sideL.position.set(-1.02, 0.48, -0.24);
-    const sideR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.62, 1.15), leatherBoothMat);
-    sideR.position.set(1.02, 0.48, -0.24);
-    const woodCap = new THREE.Mesh(new THREE.BoxGeometry(2.28, 0.06, 0.26), darkMahoganyMat);
+    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.62, 0.95), leatherBoothMat);
+    sideL.position.set(-1.12, 0.48, -0.12);
+    const sideR = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.62, 0.95), leatherBoothMat);
+    sideR.position.set(1.12, 0.48, -0.12);
+    const woodCap = new THREE.Mesh(new THREE.BoxGeometry(2.54, 0.06, 0.26), darkMahoganyMat);
     woodCap.position.set(0, 1.08, 0.24);
 
     booth.add(seat, back, sideL, sideR, woodCap);
     group.add(booth);
 
-    createCocktailTable(bx, 2.95, 0.68, 0.38);
+    createCocktailTable(bx, 4.25, 0.68, 0.36);
   }
 
-  // Side high-top candle-lit lounge tables along West & East walls (clear of walking aisles!)
-  createCocktailTable(-4.35, -1.65, 0.96, 0.34);
-  createCocktailTable(-4.35,  1.65, 0.96, 0.34);
-  createCocktailTable( 4.35, -1.75, 0.96, 0.34);
-  createCocktailTable( 4.35,  1.75, 0.96, 0.34);
+  // Side high-top candle-lit lounge tables along West & East walls (clear of walking lanes!)
+  createCocktailTable(-6.10, -1.60, 0.96, 0.34);
+  createCocktailTable(-6.10,  1.60, 0.96, 0.34);
+  createCocktailTable( 6.10, -1.60, 0.96, 0.34);
+  createCocktailTable( 6.10,  1.60, 0.96, 0.34);
 
-  // 7. Wall-Mounted Cue Rack & Vintage Framed Billiard Art Posters
+  // 7. Dedicated Dancefloor & Live Stage (South-East Corner, outside snooker clearance)
+  const dancefloorCenter = { x: 5.85, z: 4.15 };
+  const danceTiles = [];
+  const tileColors = [0xffa63d, 0xff5e7e, 0xffd166, 0x9b6bff, 0xff8c42];
+  const tileGeo = new THREE.BoxGeometry(0.38, 0.022, 0.38);
+  const deckBase = new THREE.Mesh(
+    new THREE.BoxGeometry(1.45, 0.032, 1.45),
+    darkIronMat
+  );
+  deckBase.position.set(dancefloorCenter.x, FLOOR_Y + 0.016, dancefloorCenter.z);
+  group.add(deckBase);
+
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 3; col++) {
+      const colHex = tileColors[(row * 3 + col) % tileColors.length];
+      const mat = new THREE.MeshStandardMaterial({
+        color: colHex,
+        emissive: colHex,
+        emissiveIntensity: 0.45,
+        roughness: 0.28,
+        metalness: 0.1,
+      });
+      const tile = new THREE.Mesh(tileGeo, mat);
+      tile.position.set(
+        dancefloorCenter.x + (col - 1) * 0.44,
+        FLOOR_Y + 0.038,
+        dancefloorCenter.z + (row - 1) * 0.44
+      );
+      group.add(tile);
+      danceTiles.push({ mat, phase: row * 1.3 + col * 0.9 });
+    }
+  }
+
+  const stage = new THREE.Group();
+  stage.position.set(5.85, FLOOR_Y, 5.48);
+  const stageDeck = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.16, 0.72), darkMahoganyMat);
+  stageDeck.position.y = 0.08;
+  const stageTrim = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.025, 0.75), brassMat);
+  stageTrim.position.y = 0.17;
+  const micStand = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.010, 1.25, 8), darkIronMat);
+  micStand.position.set(0, 0.16 + 0.625, -0.10);
+  const micHead = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), brassMat);
+  micHead.position.set(0, 0.16 + 1.25, -0.10);
+  const speakerGeo = new THREE.BoxGeometry(0.22, 0.42, 0.22);
+  const speakerMat = new THREE.MeshStandardMaterial({ color: 0x19191d, roughness: 0.7 });
+  const speakerL = new THREE.Mesh(speakerGeo, speakerMat);
+  speakerL.position.set(-0.56, 0.16 + 0.21, 0.05);
+  const speakerR = new THREE.Mesh(speakerGeo, speakerMat);
+  speakerR.position.set(0.56, 0.16 + 0.21, 0.05);
+  stage.add(stageDeck, stageTrim, micStand, micHead, speakerL, speakerR);
+  group.add(stage);
+
+  // Warm pulsing club beams above the dancefloor
+  const danceBeams = [];
+  const beamGeo = new THREE.ConeGeometry(0.48, 2.20, 18, 1, true);
+  beamGeo.translate(0, -1.10, 0);
+  for (let i = 0; i < 2; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: i === 0 ? 0xffb066 : 0xff6b8b,
+      transparent: true,
+      opacity: 0.045,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beam = new THREE.Mesh(beamGeo, mat);
+    beam.position.set(dancefloorCenter.x + (i === 0 ? -0.22 : 0.22), FLOOR_Y + 2.55, dancefloorCenter.z);
+    group.add(beam);
+    danceBeams.push({ mesh: beam, mat, phase: i * 1.7 });
+  }
+
+  // 8. Wall-Mounted Cue Rack & Vintage Framed Billiard Art Posters
   const cueRack = new THREE.Group();
-  cueRack.position.set(ROOM_HALF_X - 0.08, FLOOR_Y + 0.12, 0);
-  cueRack.rotation.y = -Math.PI / 2;
+  cueRack.position.set(-ROOM_HALF_X + 0.08, FLOOR_Y + 0.12, 0);
+  cueRack.rotation.y = Math.PI / 2;
 
   const rackBack = new THREE.Mesh(new THREE.BoxGeometry(1.12, 1.72, 0.04), darkMahoganyMat);
   rackBack.position.y = 1.06;
@@ -1169,7 +1298,6 @@ export function createBarScene(scene) {
   rackBotBar.position.set(0, 0.26, 0.06);
   cueRack.add(rackBack, rackTopBar, rackBotBar);
 
-  // 6 vertical wall cues in rack
   const wallCueShaftGeo = new THREE.CylinderGeometry(0.006, 0.014, 1.44, 8);
   const wallCueMat = new THREE.MeshStandardMaterial({ color: 0xe6d0a6, roughness: 0.35 });
   const wallButtMat = new THREE.MeshStandardMaterial({ color: 0x24140e, roughness: 0.32 });
@@ -1183,13 +1311,12 @@ export function createBarScene(scene) {
   }
   group.add(cueRack);
 
-  // Framed Vintage Billiard Posters on West & East & South walls
   const posterSpecs = [
-    { pos: [-ROOM_HALF_X + 0.05, FLOOR_Y + 1.92, -1.65], rotY: Math.PI / 2,  h: 'GRAND CLUB', sub: '8-BALL CHAMPIONSHIP', c: '#0d0e10', n: '8' },
-    { pos: [-ROOM_HALF_X + 0.05, FLOOR_Y + 1.92,  1.65], rotY: Math.PI / 2,  h: 'ROYAL SNOOKER', sub: 'LONDON · EST 1958', c: '#b8141e', n: '147' },
-    { pos: [ ROOM_HALF_X - 0.05, FLOOR_Y + 1.92, -1.75], rotY: -Math.PI / 2, h: 'MIDNIGHT CUE', sub: 'BOURBON & BREAKS', c: '#d9a514', n: '9' },
-    { pos: [ ROOM_HALF_X - 0.05, FLOOR_Y + 1.92,  1.75], rotY: -Math.PI / 2, h: 'VELVET BAIZE', sub: 'TOURNAMENT HALL', c: '#1648b8', n: '2' },
-    { pos: [ 0,                  FLOOR_Y + 1.95,  ROOM_HALF_Z - 0.05], rotY: Math.PI, h: 'THE LOUNGE', sub: 'FINE SPIRITS & POOL', c: '#cc2020', n: '3' },
+    { pos: [-ROOM_HALF_X + 0.05, FLOOR_Y + 2.0, -3.2], rotY: Math.PI / 2,  h: 'GRAND CLUB', sub: '8-BALL CHAMPIONSHIP', c: '#0d0e10', n: '8' },
+    { pos: [-ROOM_HALF_X + 0.05, FLOOR_Y + 2.0,  3.2], rotY: Math.PI / 2,  h: 'ROYAL SNOOKER', sub: 'LONDON · EST 1958', c: '#b8141e', n: '147' },
+    { pos: [ ROOM_HALF_X - 0.05, FLOOR_Y + 2.0, -3.2], rotY: -Math.PI / 2, h: 'MIDNIGHT CUE', sub: 'BOURBON & BREAKS', c: '#d9a514', n: '9' },
+    { pos: [ ROOM_HALF_X - 0.05, FLOOR_Y + 2.0,  3.2], rotY: -Math.PI / 2, h: 'VELVET BAIZE', sub: 'TOURNAMENT HALL', c: '#1648b8', n: '2' },
+    { pos: [ 0,                  FLOOR_Y + 2.0,  ROOM_HALF_Z - 0.05], rotY: Math.PI, h: 'THE LOUNGE', sub: 'FINE SPIRITS & POOL', c: '#cc2020', n: '3' },
   ];
   const frameGeo = new THREE.BoxGeometry(0.76, 1.04, 0.035);
   const artGeo = new THREE.PlaneGeometry(0.68, 0.96);
@@ -1210,32 +1337,41 @@ export function createBarScene(scene) {
     group.add(pg);
   }
 
-  // 8. Warm Atmospheric Bar Lights (3 lightweight non-shadow PointLights for warm lounge glow)
-  const barLight = new THREE.PointLight(0xff9c42, 4.2, 8.5, 1.6);
-  barLight.position.set(0, FLOOR_Y + 2.15, -3.15);
+  // 9. Warm Atmospheric Bar & Pulsing Club Lights (lightweight non-shadow PointLights)
+  const barLight = new THREE.PointLight(0xff9c42, 4.2, 10.0, 1.6);
+  barLight.position.set(0, FLOOR_Y + 2.15, -4.85);
   group.add(barLight);
 
-  const southLoungeLight = new THREE.PointLight(0xffa858, 2.8, 8.2, 1.7);
-  southLoungeLight.position.set(0, FLOOR_Y + 2.05, 3.05);
+  const southLoungeLight = new THREE.PointLight(0xffa858, 2.7, 9.0, 1.7);
+  southLoungeLight.position.set(0, FLOOR_Y + 2.1, 4.70);
   group.add(southLoungeLight);
 
-  const westLoungeLight = new THREE.PointLight(0xff9e4a, 2.1, 7.0, 1.8);
-  westLoungeLight.position.set(-3.9, FLOOR_Y + 2.0, 0);
+  const westLoungeLight = new THREE.PointLight(0xff9e4a, 2.0, 7.6, 1.8);
+  westLoungeLight.position.set(-5.7, FLOOR_Y + 2.05, 0);
   group.add(westLoungeLight);
 
-  const eastLoungeLight = new THREE.PointLight(0xffa452, 2.1, 7.0, 1.8);
-  eastLoungeLight.position.set(3.9, FLOOR_Y + 2.0, 0);
+  const eastLoungeLight = new THREE.PointLight(0xffa452, 2.0, 7.6, 1.8);
+  eastLoungeLight.position.set(5.7, FLOOR_Y + 2.05, 0);
   group.add(eastLoungeLight);
 
-  // 9. Shared Geometries for 6 Animated Bar Patrons (4 Chic Women + 2 Casual Men)
+  const danceLightWarm = new THREE.PointLight(0xffa33c, 2.4, 5.2, 1.5);
+  danceLightWarm.position.set(dancefloorCenter.x, FLOOR_Y + 2.15, dancefloorCenter.z);
+  group.add(danceLightWarm);
+
+  const danceLightPink = new THREE.PointLight(0xff5f8f, 1.8, 5.0, 1.5);
+  danceLightPink.position.set(dancefloorCenter.x - 0.2, FLOOR_Y + 1.75, dancefloorCenter.z + 0.3);
+  group.add(danceLightPink);
+
+  // 10. Shared Geometries for 7 Animated Patrons (4 Women + 2 Men + 1 AI Opponent)
   const sharedGeo = {
     shadowDisc:    new THREE.CircleGeometry(0.28, 16).rotateX(-Math.PI / 2),
-    femThigh:      new THREE.CylinderGeometry(0.062, 0.048, 0.41, 10),
-    femCalf:       new THREE.CylinderGeometry(0.044, 0.028, 0.41, 10),
+    femThigh:      new THREE.CylinderGeometry(0.062, 0.048, 0.42, 10),
+    femCalf:       new THREE.CylinderGeometry(0.044, 0.028, 0.42, 10),
     maleThigh:     new THREE.CylinderGeometry(0.080, 0.068, 0.44, 10),
     maleCalf:      new THREE.CylinderGeometry(0.064, 0.048, 0.44, 10),
     heelVamp:      new THREE.BoxGeometry(0.064, 0.036, 0.13),
     stiletto:      new THREE.CylinderGeometry(0.008, 0.006, 0.075, 6),
+    ankleStrap:    new THREE.TorusGeometry(0.034, 0.006, 6, 12).rotateX(Math.PI / 2),
     maleShoe:      new THREE.BoxGeometry(0.086, 0.062, 0.19),
     dressSkirt:    new THREE.CylinderGeometry(0.135, 0.225, 0.44, 16),
     malePelvis:    new THREE.CylinderGeometry(0.165, 0.155, 0.15, 12),
@@ -1244,11 +1380,18 @@ export function createBarScene(scene) {
     femShoulders:  new THREE.CylinderGeometry(0.145, 0.152, 0.07, 14),
     beltRing:      new THREE.TorusGeometry(0.125, 0.012, 8, 20).rotateX(Math.PI / 2),
     necklace:      new THREE.TorusGeometry(0.064, 0.006, 6, 16),
+    pendant:       new THREE.OctahedronGeometry(0.013, 0),
     maleTorso:     new THREE.CylinderGeometry(0.205, 0.162, 0.48, 14),
     shirtV:        new THREE.ConeGeometry(0.085, 0.20, 4).rotateZ(Math.PI),
+    tie:           new THREE.BoxGeometry(0.036, 0.21, 0.012),
+    lapel:         new THREE.BoxGeometry(0.055, 0.19, 0.012),
+    pocketSquare:  new THREE.BoxGeometry(0.045, 0.018, 0.012),
     maleBelt:      new THREE.CylinderGeometry(0.166, 0.166, 0.036, 14),
     neck:          new THREE.CylinderGeometry(0.042, 0.048, 0.09, 10),
     head:          new THREE.SphereGeometry(0.098, 14, 12),
+    eye:           new THREE.SphereGeometry(0.009, 6, 6),
+    nose:          new THREE.ConeGeometry(0.010, 0.024, 6).rotateX(Math.PI / 2),
+    lips:          new THREE.SphereGeometry(0.018, 8, 6).scale(1.5, 0.45, 0.4),
     hairCrown:     new THREE.SphereGeometry(0.104, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
     longWaves:     new THREE.CylinderGeometry(0.096, 0.118, 0.28, 12),
     hairSideLock:  new THREE.CylinderGeometry(0.026, 0.022, 0.22, 8),
@@ -1262,6 +1405,10 @@ export function createBarScene(scene) {
     maleArm:       new THREE.CylinderGeometry(0.048, 0.040, 0.27, 8),
     maleForearm:   new THREE.CylinderGeometry(0.038, 0.030, 0.25, 8),
     hand:          new THREE.SphereGeometry(0.028, 8, 6),
+    bracelet:      new THREE.TorusGeometry(0.026, 0.005, 6, 12).rotateX(Math.PI / 2),
+    clutch:        new THREE.BoxGeometry(0.105, 0.055, 0.028),
+    phone:         new THREE.BoxGeometry(0.046, 0.088, 0.008),
+    phoneScreen:   new THREE.PlaneGeometry(0.038, 0.074),
     glassBase:     new THREE.CylinderGeometry(0.028, 0.028, 0.006, 10),
     glassStem:     new THREE.CylinderGeometry(0.004, 0.004, 0.08, 6),
     martiniBowl:   new THREE.ConeGeometry(0.042, 0.056, 12, 1, true).rotateX(Math.PI),
@@ -1270,8 +1417,9 @@ export function createBarScene(scene) {
     rocksLiquid:   new THREE.CylinderGeometry(0.029, 0.027, 0.046, 10),
   };
 
-  // 6 Distinct Stylish Patrons (4 Chic Women + 2 Casual Men) with Staggered Safe Patrol Loops
-  // ALL waypoints strictly outside |x| < 1.92 && |z| < 1.42 AND radial distance >= 2.25m!
+  // 7 Distinct Stylish Patrons on staggered perimeter patrol loops.
+  // Every waypoint is outside the 12ft snooker clearance envelope and clear of furniture.
+  // North lane z = -3.58 (between barstools), south lane z = +3.55, side lanes x = +/-5.40.
   const patronConfigs = [
     {
       name: 'Elena',
@@ -1279,7 +1427,7 @@ export function createBarScene(scene) {
       skinColor: 0xe2b494,
       hairColor: 0x221612,
       hairStyle: 'waves',
-      outfitColor: 0xa6192e, // Scarlet velvet cocktail dress
+      outfitColor: 0xa6192e,
       accentColor: 0xff6b81,
       shoeColor: 0x161214,
       drinkColor: 0xff6b8b,
@@ -1288,23 +1436,28 @@ export function createBarScene(scene) {
       speed: 0.56,
       phase: 0.0,
       waypoints: [
-        { x: -2.95, z: -2.28, pause: 3.4, lookAtTable: false },
-        { x: -0.95, z: -2.26, pause: 4.2, lookAtTable: false }, // Near bar
-        { x:  1.45, z: -2.26, pause: 2.8, lookAtTable: true },
-        { x:  3.05, z: -1.65, pause: 2.5, lookAtTable: true },
-        { x:  3.05, z:  1.35, pause: 3.6, lookAtTable: true },
-        { x:  1.50, z:  2.28, pause: 3.2, lookAtTable: true },
-        { x: -1.55, z:  2.28, pause: 2.8, lookAtTable: true },
-        { x: -3.05, z:  1.35, pause: 3.0, lookAtTable: true },
+        { x: -5.40, z: -3.58, pause: 3.2, lookAtTable: true },
+        { x: -3.40, z: -3.58, pause: 3.4, lookAtTable: true },
+        { x: -1.80, z: -3.58, pause: 4.2, lookAtTable: false },
+        { x:  0.60, z: -3.58, pause: 3.0, lookAtTable: false },
+        { x:  3.40, z: -3.58, pause: 2.6, lookAtTable: true },
+        { x:  5.40, z: -3.58, pause: 3.0, lookAtTable: true },
+        { x:  5.40, z: -1.60, pause: 2.8, lookAtTable: true },
+        { x:  5.40, z:  1.60, pause: 3.4, lookAtTable: true },
+        { x:  4.40, z:  3.55, pause: 3.0, lookAtTable: true },
+        { x:  0.00, z:  3.55, pause: 3.2, lookAtTable: true },
+        { x: -4.40, z:  3.55, pause: 2.8, lookAtTable: true },
+        { x: -5.40, z:  1.60, pause: 3.0, lookAtTable: true },
+        { x: -5.40, z: -1.60, pause: 2.8, lookAtTable: true },
       ],
     },
     {
       name: 'Chloe',
       isFemale: true,
       skinColor: 0xebc2a4,
-      hairColor: 0xc99c58, // Honey blonde
+      hairColor: 0xc99c58,
       hairStyle: 'ponytail',
-      outfitColor: 0x0f5f4c, // Emerald satin evening dress
+      outfitColor: 0x0f5f4c,
       accentColor: 0x4ade80,
       shoeColor: 0xc8a46e,
       drinkColor: 0xfde047,
@@ -1313,23 +1466,28 @@ export function createBarScene(scene) {
       speed: 0.62,
       phase: 1.4,
       waypoints: [
-        { x:  2.65, z: -2.30, pause: 3.8, lookAtTable: false },
-        { x:  0.40, z: -2.32, pause: 4.5, lookAtTable: false }, // Bar chat
-        { x: -2.15, z: -2.30, pause: 2.2, lookAtTable: true },
-        { x: -3.28, z: -1.10, pause: 3.5, lookAtTable: true },
-        { x: -3.28, z:  1.55, pause: 4.0, lookAtTable: false },
-        { x: -0.75, z:  2.32, pause: 3.0, lookAtTable: true },
-        { x:  2.65, z:  2.28, pause: 3.2, lookAtTable: false },
-        { x:  3.32, z:  0.15, pause: 2.8, lookAtTable: true },
+        { x:  1.80, z: -3.58, pause: 3.8, lookAtTable: false },
+        { x: -0.60, z: -3.58, pause: 4.5, lookAtTable: false },
+        { x: -3.40, z: -3.58, pause: 2.4, lookAtTable: true },
+        { x: -5.40, z: -3.58, pause: 3.4, lookAtTable: true },
+        { x: -5.40, z: -1.60, pause: 3.2, lookAtTable: true },
+        { x: -5.40, z:  1.60, pause: 4.0, lookAtTable: true },
+        { x: -4.40, z:  3.55, pause: 3.0, lookAtTable: true },
+        { x: -2.60, z:  3.55, pause: 3.2, lookAtTable: false },
+        { x:  0.00, z:  3.55, pause: 3.0, lookAtTable: true },
+        { x:  2.60, z:  3.55, pause: 3.2, lookAtTable: false },
+        { x:  4.40, z:  3.55, pause: 2.6, lookAtTable: true },
+        { x:  5.40, z:  1.60, pause: 2.8, lookAtTable: true },
+        { x:  5.40, z: -1.60, pause: 3.0, lookAtTable: true },
       ],
     },
     {
       name: 'Sophia',
       isFemale: true,
       skinColor: 0xd9a482,
-      hairColor: 0x5c2c1d, // Auburn chic bob
+      hairColor: 0x5c2c1d,
       hairStyle: 'bob',
-      outfitColor: 0x16171d, // Classic Little Black Dress
+      outfitColor: 0x16171d,
       accentColor: 0xd4af37,
       shoeColor: 0x6b1420,
       drinkColor: 0xfb7185,
@@ -1338,23 +1496,28 @@ export function createBarScene(scene) {
       speed: 0.54,
       phase: 2.9,
       waypoints: [
-        { x:  3.18, z:  1.88, pause: 3.6, lookAtTable: true },
-        { x:  0.85, z:  2.36, pause: 4.1, lookAtTable: true }, // Lounge promenade
-        { x: -1.85, z:  2.36, pause: 3.5, lookAtTable: false },
-        { x: -3.40, z:  0.45, pause: 3.2, lookAtTable: true },
-        { x: -3.35, z: -1.85, pause: 2.8, lookAtTable: true },
-        { x: -1.25, z: -2.34, pause: 4.4, lookAtTable: false }, // Bar order
-        { x:  2.20, z: -2.32, pause: 2.6, lookAtTable: true },
-        { x:  3.25, z: -0.55, pause: 3.0, lookAtTable: true },
+        { x:  4.40, z:  3.55, pause: 3.6, lookAtTable: true },
+        { x:  2.60, z:  3.55, pause: 4.1, lookAtTable: true },
+        { x:  0.00, z:  3.55, pause: 3.5, lookAtTable: false },
+        { x: -2.60, z:  3.55, pause: 3.2, lookAtTable: true },
+        { x: -5.40, z:  3.55, pause: 2.8, lookAtTable: true },
+        { x: -5.40, z:  1.60, pause: 3.4, lookAtTable: true },
+        { x: -5.40, z: -1.60, pause: 3.0, lookAtTable: true },
+        { x: -5.40, z: -3.58, pause: 2.8, lookAtTable: true },
+        { x: -1.80, z: -3.58, pause: 4.4, lookAtTable: false },
+        { x:  1.80, z: -3.58, pause: 2.6, lookAtTable: false },
+        { x:  5.40, z: -3.58, pause: 3.0, lookAtTable: true },
+        { x:  5.40, z: -1.60, pause: 3.0, lookAtTable: true },
+        { x:  5.40, z:  1.60, pause: 3.2, lookAtTable: true },
       ],
     },
     {
       name: 'Maya',
       isFemale: true,
       skinColor: 0xb98262,
-      hairColor: 0x141214, // Raven black high ponytail
+      hairColor: 0x141214,
       hairStyle: 'ponytail',
-      outfitColor: 0x5c234d, // Deep plum-burgundy cocktail dress
+      outfitColor: 0x5c234d,
       accentColor: 0xe879f9,
       shoeColor: 0x141216,
       drinkColor: 0xf59e0b,
@@ -1363,14 +1526,17 @@ export function createBarScene(scene) {
       speed: 0.59,
       phase: 4.1,
       waypoints: [
-        { x: -3.12, z:  1.92, pause: 3.8, lookAtTable: true },
-        { x: -3.18, z: -0.35, pause: 3.4, lookAtTable: true },
-        { x: -2.45, z: -2.26, pause: 4.2, lookAtTable: false },
-        { x:  0.95, z: -2.28, pause: 3.5, lookAtTable: false },
-        { x:  3.38, z: -1.35, pause: 2.9, lookAtTable: true },
-        { x:  3.38, z:  0.95, pause: 3.7, lookAtTable: true },
-        { x:  1.75, z:  2.25, pause: 3.3, lookAtTable: false },
-        { x: -0.95, z:  2.26, pause: 3.0, lookAtTable: true },
+        { x: -5.40, z:  3.55, pause: 3.8, lookAtTable: true },
+        { x: -5.40, z:  1.60, pause: 3.4, lookAtTable: true },
+        { x: -5.40, z: -1.60, pause: 4.2, lookAtTable: true },
+        { x: -5.40, z: -3.58, pause: 3.5, lookAtTable: true },
+        { x: -0.60, z: -3.58, pause: 3.2, lookAtTable: false },
+        { x:  3.40, z: -3.58, pause: 2.9, lookAtTable: true },
+        { x:  5.40, z: -3.58, pause: 3.7, lookAtTable: true },
+        { x:  5.40, z: -1.60, pause: 3.3, lookAtTable: true },
+        { x:  5.40, z:  1.60, pause: 3.4, lookAtTable: true },
+        { x:  4.40, z:  3.55, pause: 3.0, lookAtTable: false },
+        { x:  2.60, z:  3.55, pause: 3.0, lookAtTable: true },
       ],
     },
     {
@@ -1379,22 +1545,25 @@ export function createBarScene(scene) {
       skinColor: 0xdda886,
       hairColor: 0x2a1d16,
       hairStyle: 'short',
-      outfitColor: 0x262930, // Charcoal casual blazer
+      outfitColor: 0x262930,
       secondaryColor: 0x181a1f,
       shirtColor: 0xf4f0e8,
+      tieColor: 0x5d2330,
       shoeColor: 0x281a12,
-      drinkColor: 0xd97706, // Amber whiskey
+      drinkColor: 0xd97706,
       scale: 1.02,
       speed: 0.52,
       phase: 0.8,
       waypoints: [
-        { x: -1.85, z: -2.35, pause: 4.6, lookAtTable: false },
-        { x:  1.85, z: -2.35, pause: 3.2, lookAtTable: true },
-        { x:  3.48, z: -0.85, pause: 4.0, lookAtTable: true }, // Watches table near cue rack
-        { x:  3.42, z:  1.65, pause: 3.5, lookAtTable: true },
-        { x:  0.15, z:  2.38, pause: 4.2, lookAtTable: true },
-        { x: -2.85, z:  2.22, pause: 3.1, lookAtTable: true },
-        { x: -3.45, z: -0.95, pause: 3.6, lookAtTable: true },
+        { x: -1.80, z: -3.58, pause: 4.6, lookAtTable: false },
+        { x:  1.80, z: -3.58, pause: 3.2, lookAtTable: true },
+        { x:  5.40, z: -3.58, pause: 4.0, lookAtTable: true },
+        { x:  5.40, z: -1.60, pause: 3.5, lookAtTable: true },
+        { x:  5.40, z:  1.60, pause: 4.2, lookAtTable: true },
+        { x:  4.40, z:  3.55, pause: 3.1, lookAtTable: true },
+        { x:  0.00, z:  3.55, pause: 3.6, lookAtTable: true },
+        { x: -4.40, z:  3.55, pause: 3.4, lookAtTable: true },
+        { x: -5.40, z: -1.60, pause: 3.6, lookAtTable: true },
       ],
     },
     {
@@ -1403,22 +1572,49 @@ export function createBarScene(scene) {
       skinColor: 0xc28a68,
       hairColor: 0x171413,
       hairStyle: 'short',
-      outfitColor: 0x1d2d44, // Navy smart-casual shirt
-      secondaryColor: 0x7c6a56, // Tan chinos
+      outfitColor: 0x1d2d44,
+      secondaryColor: 0x7c6a56,
       shirtColor: 0x2b3e58,
+      tieColor: 0x8a5a30,
       shoeColor: 0x3a2216,
       drinkColor: 0xeab308,
       scale: 1.03,
       speed: 0.55,
       phase: 3.5,
       waypoints: [
-        { x:  2.95, z:  2.25, pause: 3.9, lookAtTable: true },
-        { x: -0.35, z:  2.30, pause: 3.4, lookAtTable: true },
-        { x: -3.35, z:  1.45, pause: 4.0, lookAtTable: true },
-        { x: -3.35, z: -1.65, pause: 3.1, lookAtTable: true },
-        { x: -0.25, z: -2.35, pause: 4.8, lookAtTable: false }, // Bar drink pause
-        { x:  2.85, z: -2.26, pause: 3.2, lookAtTable: true },
-        { x:  3.45, z:  0.45, pause: 3.6, lookAtTable: true },
+        { x:  2.60, z:  3.55, pause: 3.9, lookAtTable: true },
+        { x:  0.00, z:  3.55, pause: 3.4, lookAtTable: true },
+        { x: -4.40, z:  3.55, pause: 4.0, lookAtTable: true },
+        { x: -5.40, z:  1.60, pause: 3.1, lookAtTable: true },
+        { x: -5.40, z: -1.60, pause: 3.8, lookAtTable: true },
+        { x: -5.40, z: -3.58, pause: 4.8, lookAtTable: false },
+        { x:  0.60, z: -3.58, pause: 3.2, lookAtTable: false },
+        { x:  3.40, z: -3.58, pause: 3.6, lookAtTable: true },
+      ],
+    },
+    {
+      // Dedicated AI Opponent NPC: sharp tailored suit, red pocket square, smartphone
+      name: 'Victor',
+      isFemale: false,
+      isOpponent: true,
+      skinColor: 0xd9a785,
+      hairColor: 0x161210,
+      hairStyle: 'short',
+      outfitColor: 0x15171e,
+      secondaryColor: 0x101116,
+      shirtColor: 0xf7f3ec,
+      tieColor: 0xa01f32,
+      shoeColor: 0x0d0c0f,
+      drinkColor: 0xc2410c,
+      scale: 1.04,
+      speed: 0.66,
+      phase: 2.1,
+      waypoints: [
+        { x: -5.40, z: -1.60, pause: 5.2, lookAtTable: true },
+        { x: -5.40, z:  1.60, pause: 4.0, lookAtTable: true },
+        { x: -4.40, z:  3.55, pause: 4.4, lookAtTable: true },
+        { x: -2.60, z:  3.55, pause: 3.5, lookAtTable: true },
+        { x: -5.40, z:  1.60, pause: 3.2, lookAtTable: true },
       ],
     },
   ];
@@ -1427,15 +1623,24 @@ export function createBarScene(scene) {
     const rig = buildPatronMesh(cfg, sharedGeo, patronShadowMat);
     const startWp = cfg.waypoints[0];
     const nextWp = cfg.waypoints[1 % cfg.waypoints.length];
-    const safeStart = enforceTableClearance(startWp.x, startWp.z);
+    const safeStart = clampSafePosition(startWp.x, startWp.z);
     rig.root.position.set(safeStart.x, FLOOR_Y, safeStart.z);
     const initAngle = Math.atan2(nextWp.x - safeStart.x, nextWp.z - safeStart.z);
     rig.root.rotation.y = initAngle;
     group.add(rig.root);
 
+    // Clamp all waypoints to the safe perimeter zone on creation
+    for (const wp of cfg.waypoints) {
+      const safe = clampSafePosition(wp.x, wp.z);
+      wp.x = safe.x;
+      wp.z = safe.z;
+    }
+
     return {
+      name: cfg.name,
       cfg,
       rig,
+      root: rig.root,
       x: safeStart.x,
       z: safeStart.z,
       facing: initAngle,
@@ -1445,144 +1650,479 @@ export function createBarScene(scene) {
       walkCycle: cfg.phase,
       sipPhase: cfg.phase * 0.7,
       idleBlend: idx % 2 === 0 ? 0 : 1,
+      mood: 'idle',
+      lookTarget: null,
+      moodTimer: 0,
+      isFemale: !!cfg.isFemale,
+      isOpponent: !!cfg.isOpponent,
+      actionPhase: 0,
+      actionTag: '',
+      homeX: safeStart.x,
+      homeZ: safeStart.z,
     };
   });
+
+  const opponent = patrons.find(p => p.isOpponent) || patrons[patrons.length - 1];
 
   scene.add(group);
 
   // -------------------------------------------------------------------------
-  // Animation Update Loop (Patrons Patrol + Sipping + Candle/Neon Shimmer)
+  // Dynamic State & Public API
   // -------------------------------------------------------------------------
   let elapsed = 0;
+  let hypeLevel = 0;
+  let spotlightDim = 0;
+  let dancePulse = 0;
+  let topViewBlend = 0;
 
-  function wrapAngle(a) {
-    return Math.atan2(Math.sin(a), Math.cos(a));
+  function setTableBounds(halfW, halfH) {
+    if (!Number.isFinite(halfW) || !Number.isFinite(halfH) || halfW <= 0 || halfH <= 0) return;
+    bounds = { halfW, halfH };
+    exclX = halfW + CLEAR_X;
+    exclZ = halfH + CLEAR_Z;
+    const rugScaleX = (halfW + 0.28) / 2.075;
+    const rugScaleZ = (halfH + 0.44) / 1.325;
+    rugOuter.scale.set(rugScaleX, rugScaleZ, 1);
+    rugBorder.scale.set(2.78 * rugScaleX, 1.78 * rugScaleZ, 1);
+    for (const p of patrons) {
+      for (const wp of p.cfg.waypoints) {
+        const safe = clampSafePosition(wp.x, wp.z);
+        wp.x = safe.x;
+        wp.z = safe.z;
+      }
+      const safe = clampSafePosition(p.x, p.z);
+      p.x = safe.x;
+      p.z = safe.z;
+      p.rig.root.position.set(p.x, FLOOR_Y, p.z);
+    }
   }
 
-  function update(dt) {
-    const safeDt = Math.min(Math.max(dt || 0, 0), 0.05);
-    elapsed += safeDt;
+  function setHypeLevel(level01) {
+    hypeLevel = clamp(Number(level01) || 0, 0, 1);
+  }
 
-    // 1. Gentle bartender idle glass-polishing sway
-    btArmL.rotation.z = 0.10 + Math.sin(elapsed * 2.2) * 0.08;
-    btArmR.rotation.z = -0.10 + Math.cos(elapsed * 2.2) * 0.09;
-    bartender.position.x = -0.35 + Math.sin(elapsed * 0.42) * 0.45;
-    bartender.rotation.y = Math.sin(elapsed * 0.42) * 0.16;
+  function setSpotlightDim(dim01) {
+    spotlightDim = clamp(Number(dim01) || 0, 0, 1);
+  }
 
-    // 2. Soft candle flame flicker & warm bar light shimmer
-    for (let i = 0; i < candleFlames.length; i++) {
-      const cf = candleFlames[i];
-      const f = Math.sin(elapsed * 7.5 + cf.phase) * 0.12 + Math.sin(elapsed * 13.1 + cf.phase * 2.3) * 0.07;
-      cf.mesh.scale.set(1 - f * 0.4, 1 + f, 1 - f * 0.4);
-      cf.mesh.position.y = cf.baseY + f * 0.004;
-    }
-    barLight.intensity = 4.15 + Math.sin(elapsed * 3.1) * 0.14;
-    southLoungeLight.intensity = 2.75 + Math.sin(elapsed * 2.4 + 1.3) * 0.12;
-    amberGlowMat.emissiveIntensity = 1.50 + Math.sin(elapsed * 1.9) * 0.08;
-
-    // 3. Smooth Animated Walking & Lounge Idling for all 6 Patrons
-    for (let i = 0; i < patrons.length; i++) {
-      const p = patrons[i];
-      const { rig, cfg } = p;
-      const targetWp = cfg.waypoints[p.wpIndex];
-
-      if (p.state === 'walk') {
-        const dx = targetWp.x - p.x;
-        const dz = targetWp.z - p.z;
-        const dist = Math.hypot(dx, dz);
-
-        if (dist < 0.12) {
-          p.state = 'pause';
-          p.pauseTimer = targetWp.pause * (0.82 + 0.35 * hash2(i, elapsed * 0.1));
-          p.sipPhase = 0;
-        } else {
-          const desiredAngle = Math.atan2(dx, dz);
-          p.facing = wrapAngle(p.facing + wrapAngle(desiredAngle - p.facing) * Math.min(1, safeDt * 4.5));
-
-          const step = Math.min(dist, cfg.speed * safeDt);
-          const nextPos = enforceTableClearance(
-            p.x + (dx / dist) * step,
-            p.z + (dz / dist) * step
-          );
-          p.x = nextPos.x;
-          p.z = nextPos.z;
-          p.walkCycle += safeDt * (cfg.isFemale ? 5.6 : 5.0);
-        }
-        p.idleBlend = Math.max(0, p.idleBlend - safeDt * 3.2);
-      } else {
-        // Paused near bar/lounge: face table or bar, glance around & sip cocktail
-        p.pauseTimer -= safeDt;
-        p.sipPhase += safeDt;
-        const lookAngle = targetWp.lookAtTable
-          ? Math.atan2(-p.x, -p.z) // Look casually toward the billiard table
-          : Math.atan2(0 - p.x, -3.6 - p.z); // Look toward the bar/lounge
-        p.facing = wrapAngle(p.facing + wrapAngle(lookAngle - p.facing) * Math.min(1, safeDt * 2.4));
-        p.idleBlend = Math.min(1, p.idleBlend + safeDt * 2.6);
-
-        if (p.pauseTimer <= 0) {
-          p.wpIndex = (p.wpIndex + 1) % cfg.waypoints.length;
-          p.state = 'walk';
-        }
-      }
-
-      const walkAmp = 1 - p.idleBlend;
-      const w = p.walkCycle;
-      const stride = Math.sin(w) * walkAmp;
-      const strideOpp = Math.sin(w + Math.PI) * walkAmp;
-
-      // Root transform
-      rig.root.position.set(p.x, FLOOR_Y, p.z);
-      rig.root.rotation.y = p.facing;
-
-      // Natural vertical step bob + chic hip sway for female patrons
-      const bob = Math.abs(Math.sin(w)) * (cfg.isFemale ? 0.022 : 0.018) * walkAmp;
-      rig.pelvis.position.y = rig.hipY + bob;
-      rig.pelvis.rotation.z = Math.sin(w) * (cfg.isFemale ? 0.068 : 0.026) * walkAmp;
-      rig.pelvis.rotation.y = Math.cos(w) * (cfg.isFemale ? 0.095 : 0.045) * walkAmp;
-
-      // Counter-sway torso + subtle idle breathing
-      rig.torso.rotation.z = -rig.pelvis.rotation.z * 0.72;
-      rig.torso.rotation.y = -rig.pelvis.rotation.y * 0.65;
-      rig.torso.rotation.x = Math.sin(elapsed * 1.6 + i) * 0.015 * p.idleBlend;
-
-      if (rig.skirtMesh) {
-        rig.skirtMesh.rotation.z = Math.sin(w - 0.35) * 0.06 * walkAmp;
-        rig.skirtMesh.rotation.x = Math.cos(w * 2) * 0.025 * walkAmp;
-      }
-
-      // Articulated legs (hip swing + natural trailing knee bend)
-      const legMax = cfg.isFemale ? 0.36 : 0.40;
-      rig.leftLeg.hipPivot.rotation.x = stride * legMax;
-      rig.rightLeg.hipPivot.rotation.x = strideOpp * legMax;
-      rig.leftLeg.kneePivot.rotation.x = Math.max(0, -Math.cos(w)) * 0.42 * walkAmp;
-      rig.rightLeg.kneePivot.rotation.x = Math.max(0, Math.cos(w)) * 0.42 * walkAmp;
-
-      // Left arm natural swing (opposite right leg)
-      rig.leftShoulder.rotation.x = strideOpp * 0.34;
-      rig.leftShoulder.rotation.z = cfg.isFemale ? -0.10 : -0.06;
-      rig.leftElbow.rotation.x = -0.14 - Math.max(0, -strideOpp) * 0.18;
-
-      // Right arm holds cocktail glass smoothly; lifts gracefully for a sip while paused!
-      const sipPulse = p.idleBlend * Math.pow(Math.max(0, Math.sin(p.sipPhase * 1.15 - 0.5)), 4);
-      rig.rightShoulder.rotation.x = -0.46 - sipPulse * 0.46 + stride * 0.06;
-      rig.rightShoulder.rotation.z = (cfg.isFemale ? 0.12 : 0.08) - sipPulse * 0.14;
-      rig.rightElbow.rotation.x = -0.92 - sipPulse * 0.58;
-
-      // Subtle head turn (glancing around lounge / nodding during pause)
-      rig.headPivot.rotation.y =
-        Math.sin(elapsed * 0.65 + i * 1.9) * (0.28 * p.idleBlend + 0.08 * walkAmp);
-      rig.headPivot.rotation.x =
-        Math.sin(elapsed * 0.9 + i) * 0.045 * p.idleBlend - sipPulse * 0.10;
-    }
+  function pulseClubLights(strength = 1) {
+    dancePulse = Math.max(dancePulse, clamp(Number(strength) || 0, 0, 2.5));
   }
 
   function getPatronCount() {
     return patrons.length;
   }
 
+  function getPatrons() {
+    return patrons;
+  }
+
+  function getOpponent() {
+    return opponent;
+  }
+
+  function getDancefloorCenter() {
+    return dancefloorCenter;
+  }
+
+  function getBounds() {
+    return { ...bounds, exclX, exclZ, roomHalfX: ROOM_HALF_X, roomHalfZ: ROOM_HALF_Z, floorY: FLOOR_Y };
+  }
+
+  function isSpecialMood(mood) {
+    return mood === 'cheer' || mood === 'clap' || mood === 'groan' || mood === 'dance' ||
+      mood === 'distract' || mood === 'beer' || mood === 'fire' || mood === 'tease';
+  }
+
+  function setPatronMood(patron, mood, duration = 2.5, lookTarget = null, actionTag = '') {
+    if (!patron) return;
+    patron.mood = mood || 'idle';
+    patron.moodTimer = Math.max(0, Number(duration) || 0);
+    patron.lookTarget = lookTarget || null;
+    patron.actionTag = actionTag || '';
+    patron.actionPhase = 0;
+  }
+
+  function setCrowdMood(mood, duration = 2.6, lookTarget = null, excludeOpponent = false) {
+    for (const p of patrons) {
+      const skip = excludeOpponent && p.isOpponent;
+      const protectedMood = isSpecialMood(p.mood) && p.moodTimer > 0 &&
+        (p.mood === 'dance' || p.mood === 'distract');
+      if (skip || protectedMood) continue;
+      setPatronMood(p, mood, duration * (0.85 + hash2(p.walkCycle, elapsed) * 0.3), lookTarget);
+    }
+  }
+
+  function clearCrowdMood() {
+    for (const p of patrons) {
+      if (p.mood !== 'dance' && p.mood !== 'distract') {
+        p.mood = 'idle';
+        p.moodTimer = 0;
+        p.lookTarget = null;
+        p.actionTag = '';
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Animation Update Loop (Patrol, Expressive Moods, Candle/Club Light Pulse)
+  // -------------------------------------------------------------------------
+  function update(dt, cameraPos) {
+    const safeDt = Math.min(Math.max(dt || 0, 0), 0.05);
+    elapsed += safeDt;
+    dancePulse = Math.max(0, dancePulse - safeDt * 0.55);
+    const dimFactor = 1 - spotlightDim * 0.58;
+    const energy = 1 + hypeLevel * 0.75 + dancePulse * 1.15;
+
+    // Top-down camera softens the club beams so the table stays legible
+    const topTarget = cameraPos && Number.isFinite(cameraPos.y) && cameraPos.y > 2.4 ? 1 : 0;
+    topViewBlend += (topTarget - topViewBlend) * Math.min(1, safeDt * 5);
+
+    // 1. Gentle bartender idle glass-polishing sway
+    btArmL.rotation.z = 0.10 + Math.sin(elapsed * 2.2) * 0.08;
+    btArmR.rotation.z = -0.10 + Math.cos(elapsed * 2.2) * 0.09;
+    bartender.position.x = -0.4 + Math.sin(elapsed * 0.42) * 0.45;
+    bartender.rotation.y = Math.sin(elapsed * 0.42) * 0.16;
+
+    // 2. Soft candle flame flicker & warm pulsing club / dancefloor lights
+    for (let i = 0; i < candleFlames.length; i++) {
+      const cf = candleFlames[i];
+      const f = Math.sin(elapsed * 7.5 + cf.phase) * 0.12 + Math.sin(elapsed * 13.1 + cf.phase * 2.3) * 0.07;
+      cf.mesh.scale.set(1 - f * 0.4, 1 + f, 1 - f * 0.4);
+      cf.mesh.position.y = cf.baseY + f * 0.004;
+    }
+
+    const clubBeat = Math.sin(elapsed * (3.1 + hypeLevel * 2.4 + dancePulse * 2.0));
+    barLight.intensity = (4.15 + Math.sin(elapsed * 3.1) * 0.14) * dimFactor * (1 + hypeLevel * 0.16);
+    southLoungeLight.intensity = (2.75 + Math.sin(elapsed * 2.4 + 1.3) * 0.12) * dimFactor;
+    westLoungeLight.intensity = 2.0 * dimFactor;
+    eastLoungeLight.intensity = 2.0 * dimFactor;
+    danceLightWarm.intensity = (1.9 + 0.75 * (0.5 + 0.5 * clubBeat)) * energy * dimFactor;
+    danceLightPink.intensity = (1.2 + 0.9 * (0.5 + 0.5 * Math.sin(elapsed * 4.2 + 2.1))) * energy * dimFactor;
+    amberGlowMat.emissiveIntensity = (1.50 + Math.sin(elapsed * 1.9) * 0.08 + dancePulse * 0.35) * dimFactor;
+
+    for (const dtile of danceTiles) {
+      const wave = 0.5 + 0.5 * Math.sin(elapsed * (3.4 + hypeLevel * 3.0 + dancePulse * 3.2) + dtile.phase);
+      dtile.mat.emissiveIntensity = (0.30 + wave * 0.85) * energy * dimFactor;
+    }
+    for (const beam of danceBeams) {
+      const sway = Math.sin(elapsed * 1.15 + beam.phase) * 0.28;
+      beam.mesh.rotation.z = sway;
+      beam.mesh.rotation.x = Math.cos(elapsed * 0.95 + beam.phase) * 0.18;
+      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 3.6 + beam.phase);
+      beam.mat.opacity = (0.025 + pulse * 0.045) * (0.5 + dancePulse * 0.75 + hypeLevel * 0.45) *
+        dimFactor * (1 - topViewBlend * 0.8);
+    }
+
+    // 3. Smooth Animated Walking, Lounge Idling & Expressive Crowd Moods
+    for (let i = 0; i < patrons.length; i++) {
+      const p = patrons[i];
+      const { rig, cfg } = p;
+      const special = isSpecialMood(p.mood) && p.moodTimer > 0;
+      const mood = special ? p.mood : (p.mood === 'watch' && p.moodTimer > 0 ? 'watch' : 'idle');
+      if (special || mood === 'watch') {
+        p.moodTimer = Math.max(0, p.moodTimer - safeDt);
+        p.actionPhase += safeDt;
+        if (p.moodTimer <= 0) {
+          p.mood = 'idle';
+          p.lookTarget = null;
+          p.actionTag = '';
+        }
+      }
+
+      const targetWp = cfg.waypoints[p.wpIndex];
+      let walking = false;
+
+      if (!special) {
+        if (p.state === 'walk') {
+          const dx = targetWp.x - p.x;
+          const dz = targetWp.z - p.z;
+          const dist = Math.hypot(dx, dz);
+
+          if (dist < 0.12) {
+            p.state = 'pause';
+            p.pauseTimer = targetWp.pause * (0.82 + 0.35 * hash2(i, elapsed * 0.1));
+            p.sipPhase = 0;
+          } else {
+            walking = true;
+            const desiredAngle = Math.atan2(dx, dz);
+            p.facing = wrapAngle(p.facing + wrapAngle(desiredAngle - p.facing) * Math.min(1, safeDt * 4.5));
+
+            const step = Math.min(dist, cfg.speed * safeDt);
+            const nextPos = clampSafePosition(
+              p.x + (dx / dist) * step,
+              p.z + (dz / dist) * step
+            );
+            p.x = nextPos.x;
+            p.z = nextPos.z;
+            p.walkCycle += safeDt * (cfg.isFemale ? 5.6 : 5.0);
+          }
+          p.idleBlend = Math.max(0, p.idleBlend - safeDt * 3.2);
+        } else {
+          p.pauseTimer -= safeDt;
+          p.sipPhase += safeDt;
+          const lookAngle = targetWp.lookAtTable
+            ? Math.atan2(-p.x, -p.z)
+            : Math.atan2(0 - p.x, -4.6 - p.z);
+          p.facing = wrapAngle(p.facing + wrapAngle(lookAngle - p.facing) * Math.min(1, safeDt * 2.4));
+          p.idleBlend = Math.min(1, p.idleBlend + safeDt * 2.6);
+
+          if (p.pauseTimer <= 0) {
+            p.wpIndex = (p.wpIndex + 1) % cfg.waypoints.length;
+            p.state = 'walk';
+          }
+        }
+      } else {
+        // Special event mood: events.js may drive p.x/p.z/p.facing (distraction walk, dance)
+        p.idleBlend = Math.min(1, p.idleBlend + safeDt * 2.5);
+      }
+
+      const walkAmp = walking ? (1 - p.idleBlend) : 0;
+      const w = p.walkCycle;
+      const stride = Math.sin(w) * walkAmp;
+      const strideOpp = Math.sin(w + Math.PI) * walkAmp;
+      const t = p.actionPhase;
+      const moodAmp = mood === 'idle' ? 0 : Math.min(1, p.moodTimer * 2.5);
+
+      // Root transform
+      rig.root.position.set(p.x, FLOOR_Y, p.z);
+      rig.root.rotation.y = p.facing;
+
+      // Natural vertical step bob + chic hip sway / contrapposto
+      let bob = Math.abs(Math.sin(w)) * (cfg.isFemale ? 0.022 : 0.018) * walkAmp;
+      let hipRoll = Math.sin(w) * (cfg.isFemale ? 0.068 : 0.026) * walkAmp;
+      let hipYaw = Math.cos(w) * (cfg.isFemale ? 0.095 : 0.045) * walkAmp;
+      let torsoRoll = -hipRoll * 0.72;
+      let torsoYaw = -hipYaw * 0.65;
+      let torsoPitch = Math.sin(elapsed * 1.6 + i) * 0.015 * p.idleBlend;
+      let pelvisLift = 0;
+
+      // Default arm pose (relaxed with cocktail glass)
+      let lShoulderX = strideOpp * 0.34;
+      let lShoulderZ = cfg.isFemale ? -0.10 : -0.06;
+      let lElbowX = -0.14 - Math.max(0, -strideOpp) * 0.18;
+      let rShoulderX = -0.46 + stride * 0.06;
+      let rShoulderZ = cfg.isFemale ? 0.12 : 0.08;
+      let rElbowX = -0.92;
+      let lLegHipX = stride * (cfg.isFemale ? 0.36 : 0.40);
+      let rLegHipX = strideOpp * (cfg.isFemale ? 0.36 : 0.40);
+      let lKneeX = Math.max(0, -Math.cos(w)) * 0.42 * walkAmp;
+      let rKneeX = Math.max(0, Math.cos(w)) * 0.42 * walkAmp;
+      let headYaw = Math.sin(elapsed * 0.65 + i * 1.9) * (0.28 * p.idleBlend + 0.08 * walkAmp);
+      let headPitch = Math.sin(elapsed * 0.9 + i) * 0.045 * p.idleBlend;
+      let headRoll = 0;
+
+      // Idle contrapposto: weight on one leg, subtle shoulder counter-tilt
+      if (p.idleBlend > 0.05 && mood === 'idle') {
+        const shift = Math.sin(elapsed * 0.55 + i * 1.7);
+        hipRoll += shift * (cfg.isFemale ? 0.045 : 0.022) * p.idleBlend;
+        torsoRoll -= shift * 0.032 * p.idleBlend;
+        lLegHipX += Math.max(0, shift) * 0.06 * p.idleBlend;
+        rKneeX += Math.max(0, shift) * 0.07 * p.idleBlend;
+        torsoPitch += Math.sin(elapsed * 1.3 + i) * 0.012;
+      }
+
+      // Sipping cocktail while paused
+      const sipPulse = p.idleBlend * Math.pow(Math.max(0, Math.sin(p.sipPhase * 1.15 - 0.5)), 4) *
+        (mood === 'idle' ? 1 : 0.15);
+      rShoulderX -= sipPulse * 0.46;
+      rShoulderZ -= sipPulse * 0.14;
+      rElbowX -= sipPulse * 0.58;
+      headPitch -= sipPulse * 0.10;
+
+      // --- Expressive Crowd Reaction Overrides ---
+      if (mood === 'watch') {
+        torsoPitch += 0.05 * moodAmp;
+        headPitch += 0.04 * moodAmp;
+        lShoulderX = -0.06;
+        rShoulderX = -0.14;
+        lElbowX = -0.32;
+        rElbowX = -0.52;
+      } else if (mood === 'cheer' || mood === 'fire') {
+        const bounce = Math.abs(Math.sin(t * 8.5)) * (mood === 'fire' ? 0.085 : 0.060);
+        pelvisLift = bounce * moodAmp;
+        hipRoll = Math.sin(t * 8.5) * 0.09 * moodAmp;
+        torsoPitch = -0.10 * moodAmp;
+        headPitch = -0.14 * moodAmp;
+        lShoulderX = -2.35 + Math.sin(t * 8.5) * 0.24;
+        rShoulderX = -2.45 - Math.sin(t * 8.5) * 0.24;
+        lShoulderZ = -0.38;
+        rShoulderZ = 0.38;
+        lElbowX = -0.45 - Math.max(0, Math.sin(t * 8.5)) * 0.4;
+        rElbowX = -0.45 - Math.max(0, -Math.sin(t * 8.5)) * 0.4;
+        headYaw = Math.sin(t * 3.4 + i) * 0.24;
+      } else if (mood === 'clap') {
+        const clap = Math.sin(t * 13);
+        torsoPitch = 0.09 * moodAmp;
+        headPitch = 0.06 * moodAmp;
+        lShoulderX = -1.05;
+        rShoulderX = -1.05;
+        lShoulderZ = 0.34 + clap * 0.14;
+        rShoulderZ = -0.34 - clap * 0.14;
+        lElbowX = -1.15;
+        rElbowX = -1.15;
+        pelvisLift = Math.abs(Math.sin(t * 6.5)) * 0.022 * moodAmp;
+      } else if (mood === 'groan') {
+        const shake = Math.sin(t * 10.5) * 0.34 * moodAmp;
+        torsoPitch = 0.18 * moodAmp;
+        torsoRoll = 0.04 * Math.sin(t * 3.1);
+        headYaw = shake;
+        headPitch = 0.22 * moodAmp;
+        lShoulderX = 0.22 * moodAmp;
+        rShoulderX = 0.22 * moodAmp;
+        lShoulderZ = -0.24;
+        rShoulderZ = 0.24;
+        lElbowX = -0.12;
+        rElbowX = -0.18;
+        lLegHipX = -0.08 * moodAmp;
+        rKneeX = 0.12 * moodAmp;
+      } else if (mood === 'beer') {
+        const sway = Math.sin(t * 3.4);
+        hipRoll = sway * 0.06 * moodAmp;
+        torsoRoll = -sway * 0.05 * moodAmp;
+        headPitch = -0.08 * moodAmp;
+        rShoulderX = -2.20 + sway * 0.12;
+        rShoulderZ = 0.30;
+        rElbowX = -0.55;
+        lShoulderX = -0.55 - sway * 0.10;
+        lShoulderZ = -0.22;
+        lElbowX = -1.05;
+        pelvisLift = Math.abs(Math.sin(t * 5.2)) * 0.025 * moodAmp;
+      } else if (mood === 'tease') {
+        const wag = Math.sin(t * 7.0);
+        hipYaw = 0.14 * moodAmp;
+        torsoPitch = 0.08 * moodAmp;
+        headRoll = 0.16 * moodAmp;
+        headYaw = wag * 0.10 * moodAmp;
+        lShoulderX = 0.06;
+        lShoulderZ = -0.45;
+        lElbowX = -1.25;
+        rShoulderX = -1.32;
+        rShoulderZ = 0.26;
+        rElbowX = -1.05 + wag * 0.22;
+      } else if (mood === 'dance') {
+        // Lively lounge dance: stepping, hip groove, alternating overhead waves & bounce
+        const beat = t * 7.2;
+        const groove = Math.sin(beat);
+        pelvisLift = Math.abs(Math.sin(beat)) * 0.075 * moodAmp;
+        hipRoll = groove * 0.18 * moodAmp;
+        hipYaw = Math.sin(beat * 0.5) * 0.28 * moodAmp;
+        torsoRoll = -groove * 0.14 * moodAmp;
+        torsoYaw = Math.cos(beat * 0.5) * 0.16 * moodAmp;
+        torsoPitch = -0.06 * moodAmp;
+        lLegHipX = Math.max(0, groove) * 0.55 * moodAmp;
+        rLegHipX = Math.max(0, -groove) * 0.55 * moodAmp;
+        lKneeX = Math.max(0, groove) * 0.65 * moodAmp;
+        rKneeX = Math.max(0, -groove) * 0.65 * moodAmp;
+        lShoulderX = -1.85 - groove * 0.65;
+        rShoulderX = -1.85 + groove * 0.65;
+        lShoulderZ = -0.45 - Math.cos(beat * 0.5) * 0.22;
+        rShoulderZ = 0.45 + Math.cos(beat * 0.5) * 0.22;
+        lElbowX = -0.55 - Math.max(0, groove) * 0.65;
+        rElbowX = -0.55 - Math.max(0, -groove) * 0.65;
+        headRoll = groove * 0.10 * moodAmp;
+        headPitch = -0.08 * moodAmp;
+        headYaw = Math.sin(beat * 0.5) * 0.28;
+        rig.root.rotation.y = p.facing + Math.sin(beat * 0.25) * 0.32 * moodAmp;
+      } else if (mood === 'distract') {
+        // Opponent cheeky distraction: wave / stretch / phone-check cycle
+        const act = p.actionTag || 'wave';
+        const swing = Math.sin(t * 5.6);
+        torsoPitch = (act === 'phone' ? 0.14 : -0.04) * moodAmp;
+        hipRoll = swing * 0.04 * moodAmp;
+        if (act === 'wave') {
+          lShoulderX = -0.20;
+          lElbowX = -0.35;
+          rShoulderX = -2.35;
+          rShoulderZ = 0.42;
+          rElbowX = -0.65 + swing * 0.30;
+        } else if (act === 'stretch') {
+          lShoulderX = -2.75 + swing * 0.08;
+          rShoulderX = -2.75 - swing * 0.08;
+          lShoulderZ = -0.30;
+          rShoulderZ = 0.30;
+          lElbowX = -0.22;
+          rElbowX = -0.22;
+          torsoPitch = -0.12 * moodAmp;
+        } else {
+          // Checking phone with a sly glance back at the player
+          lShoulderX = -1.22;
+          lShoulderZ = -0.18;
+          lElbowX = -1.45;
+          rShoulderX = -0.28;
+          rElbowX = -0.60;
+          headPitch = 0.24 * moodAmp;
+          headYaw = 0.35 * moodAmp;
+        }
+        headRoll = 0.09 * Math.sin(t * 2.2) * moodAmp;
+      }
+
+      // Apply lookTarget (head + subtle upper-body turn toward cue ball / player)
+      if (p.lookTarget) {
+        const lx = p.lookTarget.x - p.x;
+        const lz = p.lookTarget.z - p.z;
+        const targetYaw = Math.atan2(lx, lz);
+        const rel = wrapAngle(targetYaw - p.facing);
+        const limited = clamp(rel, -1.15, 1.15);
+        const blend = Math.min(1, safeDt * 5.5);
+        headYaw += (limited - headYaw) * blend;
+        torsoYaw += (limited * 0.28 - torsoYaw) * blend;
+        const dist = Math.hypot(lx, lz);
+        const ly = (p.lookTarget.y ?? 0.8) - 0.8;
+        headPitch += clamp(-Math.atan2(ly, Math.max(0.8, dist)), -0.28, 0.28) * blend;
+      }
+
+      rig.pelvis.position.y = rig.hipY + bob + pelvisLift;
+      rig.pelvis.rotation.z = hipRoll;
+      rig.pelvis.rotation.y = hipYaw;
+
+      rig.torso.rotation.z = torsoRoll;
+      rig.torso.rotation.y = torsoYaw;
+      rig.torso.rotation.x = torsoPitch;
+
+      if (rig.skirtMesh) {
+        rig.skirtMesh.rotation.z = Math.sin(w - 0.35) * 0.06 * walkAmp + hipRoll * 0.35;
+        rig.skirtMesh.rotation.x = Math.cos(w * 2) * 0.025 * walkAmp;
+      }
+
+      rig.leftLeg.hipPivot.rotation.x = lLegHipX;
+      rig.rightLeg.hipPivot.rotation.x = rLegHipX;
+      rig.leftLeg.kneePivot.rotation.x = lKneeX;
+      rig.rightLeg.kneePivot.rotation.x = rKneeX;
+
+      rig.leftShoulder.rotation.x = lShoulderX;
+      rig.leftShoulder.rotation.z = lShoulderZ;
+      rig.leftElbow.rotation.x = lElbowX;
+      rig.rightShoulder.rotation.x = rShoulderX;
+      rig.rightShoulder.rotation.z = rShoulderZ;
+      rig.rightElbow.rotation.x = rElbowX;
+
+      rig.headPivot.rotation.y = headYaw;
+      rig.headPivot.rotation.x = headPitch;
+      rig.headPivot.rotation.z = headRoll;
+
+      if (rig.phone) {
+        rig.phone.visible = mood === 'distract' && p.actionTag === 'phone';
+      }
+      rig.glassGroup.visible = !(mood === 'distract' || (mood === 'dance' && cfg.isFemale === false));
+    }
+  }
+
   return {
     group,
     update,
     getPatronCount,
+    setTableBounds,
+    getPatrons,
+    setHypeLevel,
+    setSpotlightDim,
+    getBounds,
+    getOpponent,
+    getDancefloorCenter,
+    pulseClubLights,
+    setPatronMood,
+    setCrowdMood,
+    clearCrowdMood,
+    clampSafePosition,
   };
 }

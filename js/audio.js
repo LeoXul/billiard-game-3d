@@ -1,10 +1,11 @@
 // Nothing creates or resumes an AudioContext until a user gesture calls unlock.
 export function createAudioEngine() {
-  let ctx, compressor, output, noise;
+  let ctx, compressor, output, noise, rolling;
+  let lastBeat = -Infinity;
   let muted = false;
   const level = value => Math.max(0, Math.min(1, Number(value) || 0));
   const masterGain = 0.5;
-  const balls = [], rails = [], pockets = [];
+  const balls = [], rails = [], pockets = [], crowds = [], pops = [];
 
   function unlock() {
     if (muted || ctx?.state === 'running' || navigator.userActivation?.isActive === false) return;
@@ -23,10 +24,12 @@ export function createAudioEngine() {
         output.gain.value = masterGain;
         compressor.connect(output);
         output.connect(ctx.destination);
-        noise = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.1), ctx.sampleRate);
+        noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
         const samples = noise.getChannelData(0);
         for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
-        balls.length = rails.length = pockets.length = 0;
+        balls.length = rails.length = pockets.length = crowds.length = pops.length = 0;
+        rolling = null;
+        lastBeat = -Infinity;
       }
       if (ctx.state !== 'running') ctx.resume().catch(() => {});
     } catch {
@@ -36,6 +39,7 @@ export function createAudioEngine() {
 
   function setMuted(value) {
     muted = Boolean(value);
+    if (muted) updateRollingSound(0);
     if (output) output.gain.setTargetAtTime(muted ? 0 : masterGain, ctx.currentTime, 0.004);
   }
 
@@ -73,7 +77,7 @@ export function createAudioEngine() {
     osc.stop(time + duration);
   }
 
-  function tap(time, hz, volume, duration, q = 1.4) {
+  function tap(time, hz, volume, duration, q = 1.4, attack = 0.0002) {
     const source = ctx.createBufferSource();
     source.buffer = noise;
     const filter = ctx.createBiquadFilter();
@@ -81,7 +85,7 @@ export function createAudioEngine() {
     filter.frequency.value = Math.min(hz, ctx.sampleRate * 0.45);
     filter.Q.value = q;
     source.connect(filter);
-    envelope(filter, time, volume, duration, 0.0002);
+    envelope(filter, time, volume, duration, attack);
     source.start(time, Math.random() * (noise.duration - duration), duration);
   }
 
@@ -133,12 +137,98 @@ export function createAudioEngine() {
     }
   }
 
-  function playFocus() {
+  function playJawRattle(intensity) {
+    if (!audible()) return;
+    const t = reserve(rails, 4, 0.075, 0.012);
+    if (t === null) return;
+    const a = Math.sqrt(level(intensity));
+    for (const [delay, gain] of [[0, 1], [0.032, 0.58], [0.085, 0.28]]) {
+      tone(t + delay, 420 + 60 * gain, 260, a * gain * 0.39, 0.055);
+      tap(t + delay, 2400, a * gain * 0.8, 0.015);
+    }
+  }
+
+  // One continuous filtered noise source for all rolling balls. Cross the
+  // nap against its grain for a brighter, slightly louder rumble.
+  function updateRollingSound(speedSum, napDir = 0) {
+    const v = Math.sqrt(level(speedSum / 6));
+    if (!audible() || !v) {
+      if (rolling) {
+        rolling.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.018);
+        rolling.source.stop(ctx.currentTime + 0.1);
+        rolling = null;
+      }
+      return;
+    }
+    if (!rolling) {
+      const source = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), gain = ctx.createGain();
+      source.buffer = noise;
+      source.loop = true;
+      filter.type = 'bandpass';
+      filter.Q.value = 0.7;
+      gain.gain.value = 0;
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(compressor);
+      source.start();
+      rolling = { source, filter, gain };
+    }
+    const grain = 1 - 0.16 * Math.max(-1, Math.min(1, Number(napDir) || 0));
+    rolling.filter.frequency.setTargetAtTime((95 + v * 410) * grain, ctx.currentTime, 0.045);
+    rolling.gain.gain.setTargetAtTime(0.19 * v * grain, ctx.currentTime, 0.035);
+  }
+
+  function playChalkRub() {
+    if (!audible()) return;
+    const t = ctx.currentTime;
+    for (let i = 0; i < 5; i++) {
+      const start = t + 0.11 + i * 0.145;
+      tap(start, i % 2 ? 3300 : 2100, 0.22, 0.18, 0.8, 0.045);
+      tap(start + 0.025, 6150, 0.065, 0.12, 1, 0.035);
+    }
+  }
+
+  function playMiscue() {
+    if (!audible()) return;
+    const t = ctx.currentTime;
+    tap(t, 4900, 0.85, 0.13);
+    tone(t, 2850, 680, 0.25, 0.105);
+    tone(t + 0.018, 320, 130, 0.26, 0.08);
+  }
+
+  function crowd(cheer, intensity) {
+    if (!audible()) return;
+    const t = reserve(crowds, 2, 1.3, 0.18);
+    if (t === null) return;
+    const a = 0.3 + 0.7 * level(intensity);
+    tap(t, cheer ? 1450 : 500, 0.36 * a, 1.45, 0.6, 0.21);
+    for (let i = 0; i < 9; i++) {
+      const start = t + Math.random() * 0.21;
+      const hz = (cheer ? 230 : 150) + Math.random() * 120;
+      tone(start, hz, hz * (cheer ? 1.65 : 0.58), 0.037 * a, 0.85 + Math.random() * 0.45, 0.15);
+      if (cheer) tap(start + i * 0.09, 1600 + Math.random() * 1400, 0.28 * a, 0.058);
+    }
+  }
+
+  function playEmotePop() {
+    if (!audible()) return;
+    const t = reserve(pops, 4, 0.22, 0.045);
+    if (t !== null) tone(t, 460, 1030, 0.18, 0.12, 0.008);
+  }
+
+  function playHeartbeat(bpm = 68) {
     if (!audible()) return;
     const start = ctx.currentTime;
+    if (start - lastBeat < 60 / Math.max(68, Math.min(118, bpm))) return;
+    lastBeat = start;
     tone(start, 90, 52, 0.14, 0.16, 0.015);
     tone(start + 0.18, 78, 48, 0.085, 0.19, 0.015);
   }
 
-  return { playFocus, unlock, setMuted, isMuted: () => muted, playCueStrike, playBallClack, playCushionThud, playPocketDrop };
+  return {
+    unlock, setMuted, isMuted: () => muted, playCueStrike, playBallClack, playCushionThud, playPocketDrop,
+    playJawRattle, updateRollingSound, playChalkRub, playMiscue, playHeartbeat, playFocus: playHeartbeat,
+    playCrowdCheer: (intensity = 1) => crowd(true, intensity), playCrowdGroan: () => crowd(false, 0.8),
+    playEmotePop
+  };
 }

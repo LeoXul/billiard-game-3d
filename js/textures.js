@@ -4,23 +4,51 @@
 import * as THREE from 'three';
 import * as CFG from './config.js';
 
-const TABLE_W = CFG.TABLE_W ?? 2.24;
-const TABLE_H = CFG.TABLE_H ?? 1.12;
-const HALF_W = CFG.HALF_W ?? TABLE_W / 2;
-const HALF_H = CFG.HALF_H ?? TABLE_H / 2;
-const HEAD_STRING_X = CFG.HEAD_STRING_X ?? -0.56;
-const CUE_START = CFG.CUE_START ?? { x: -0.56, z: 0 };
-const FOOT_SPOT = CFG.FOOT_SPOT ?? { x: 0.56, z: 0 };
-const SNOOKER_BAULK_X = CFG.SNOOKER_BAULK_X ?? -0.64;
-const SNOOKER_D_RADIUS = CFG.SNOOKER_D_RADIUS ?? 0.185;
-const SNOOKER_SPOTS = CFG.SNOOKER_SPOTS ?? {
-  yellow: { x: SNOOKER_BAULK_X, z:  SNOOKER_D_RADIUS },
-  green:  { x: SNOOKER_BAULK_X, z: -SNOOKER_D_RADIUS },
-  brown:  { x: SNOOKER_BAULK_X, z:  0 },
-  blue:   { x: 0,               z:  0 },
-  pink:   { x: 0.52,            z:  0 },
-  black:  { x: 0.92,            z:  0 },
-};
+function getFallbackVariantSpec(variant = '8ball') {
+  if (typeof CFG.getVariantSpec === 'function') {
+    const spec = CFG.getVariantSpec(variant);
+    if (spec) return spec;
+  }
+  if (variant === 'snooker') {
+    const halfW = 1.7845;
+    const halfH = 0.889;
+    const baulkX = -halfW + 0.737;
+    const dRadius = 0.292;
+    return {
+      variant: 'snooker',
+      tableW: 3.569,
+      tableH: 1.778,
+      halfW,
+      halfH,
+      headStringX: baulkX,
+      baulkX,
+      dRadius,
+      cueStart: { x: baulkX - 0.12, z: 0.06 },
+      footSpot: { x: halfW * 0.5, z: 0 },
+      spots: {
+        yellow: { x: baulkX, z: -dRadius },
+        brown:  { x: baulkX, z:  0 },
+        green:  { x: baulkX, z:  dRadius },
+        blue:   { x: 0,      z:  0 },
+        pink:   { x: halfW * 0.5, z: 0 },
+        black:  { x: halfW - 0.324, z: 0 },
+      },
+    };
+  }
+  return {
+    variant: '8ball',
+    tableW: CFG.TABLE_W ?? 2.54,
+    tableH: CFG.TABLE_H ?? 1.27,
+    halfW: CFG.HALF_W ?? 1.27,
+    halfH: CFG.HALF_H ?? 0.635,
+    headStringX: CFG.HEAD_STRING_X ?? -0.635,
+    baulkX: null,
+    dRadius: 0,
+    cueStart: CFG.CUE_START ?? { x: -0.635, z: 0 },
+    footSpot: CFG.FOOT_SPOT ?? { x: 0.635, z: 0 },
+    spots: {},
+  };
+}
 
 const DEFAULT_BALL_COLORS = {
   0:  '#f4f1e8',
@@ -490,8 +518,15 @@ function drawChalkedLine(ctx, x0, y0, x1, y1, width, alpha = 0.74) {
 
 export function createClothTextures(variant = '8ball') {
   const isSnooker = variant === 'snooker';
+  const spec = getFallbackVariantSpec(isSnooker ? 'snooker' : '8ball');
+  const tableW = spec.tableW;
+  const tableH = spec.tableH;
+  const halfW = spec.halfW;
+  const halfH = spec.halfH;
 
   // --- A. High-frequency tiled worsted-wool fuzz & twill micro-weave (512x512) ---
+  // '8ball'   = Simonis 860 worsted (tight isotropic diagonal twill, zero directional nap bias)
+  // 'snooker' = Strachan 6811 wool nap (rich directional wool fibers brushed from baulk -X toward black +X)
   const tile = 512;
   const tileColorCanvas = document.createElement('canvas');
   tileColorCanvas.width = tile;
@@ -513,8 +548,6 @@ export function createClothTextures(variant = '8ball') {
   roughCanvas.height = tile;
   const rCtx = roughCanvas.getContext('2d');
 
-  // Pre-build a dense procedural wool-fiber tuft field on a height scratch canvas
-  // so individual curved wool hairs contribute directly to diffuse, normalMap, bumpMap & roughnessMap!
   const fiberCanvas = document.createElement('canvas');
   fiberCanvas.width = tile;
   fiberCanvas.height = tile;
@@ -522,33 +555,37 @@ export function createClothTextures(variant = '8ball') {
   fCtx.fillStyle = '#808080';
   fCtx.fillRect(0, 0, tile, tile);
 
-  // Tileable wrapped wool micro-hairs (oriented mainly along directional X nap with natural curl)
-  const fiberCount = isSnooker ? 3200 : 2800;
+  // Strachan 6811 Snooker baize has longer, denser, strongly +X-aligned brushed wool fibers;
+  // Simonis 860 Pool worsted has shorter, tighter, crisper worsted micro-threads.
+  const fiberCount = isSnooker ? 3800 : 2500;
   for (let i = 0; i < fiberCount; i++) {
     const fx = hash2(i, 1.13) * tile;
     const fy = hash2(i, 2.71) * tile;
-    const len = 3.5 + hash2(i, 4.39) * (isSnooker ? 9.5 : 8.0);
-    // Directional brushed nap with organic fibrous curl
-    const ang = (hash2(i, 6.17) - 0.5) * (isSnooker ? 0.58 : 0.78);
-    const curl = (hash2(i, 8.93) - 0.5) * 3.0;
-    const bright = hash2(i, 11.41) > 0.44;
-    const v = bright ? Math.round(178 + hash2(i, 14.2) * 72) : Math.round(40 + hash2(i, 14.2) * 58);
-    const a = 0.24 + hash2(i, 17.8) * 0.34;
+    const len = isSnooker
+      ? (5.5 + hash2(i, 4.39) * 13.5)
+      : (2.8 + hash2(i, 4.39) * 5.8);
+    // Strachan nap strongly aligned along +X (baulk -> black); Simonis more balanced worsted weave
+    const ang = isSnooker
+      ? (hash2(i, 6.17) - 0.5) * 0.24
+      : (hash2(i, 6.17) - 0.5) * 1.15;
+    const curl = (hash2(i, 8.93) - 0.5) * (isSnooker ? 1.8 : 2.6);
+    const bright = hash2(i, 11.41) > (isSnooker ? 0.42 : 0.47);
+    const v = bright ? Math.round(182 + hash2(i, 14.2) * 70) : Math.round(38 + hash2(i, 14.2) * 56);
+    const a = (isSnooker ? 0.28 : 0.20) + hash2(i, 17.8) * 0.32;
     fCtx.strokeStyle = `rgba(${v}, ${v}, ${v}, ${a.toFixed(3)})`;
-    fCtx.lineWidth = 0.75 + hash2(i, 19.6) * 0.95;
+    fCtx.lineWidth = (isSnooker ? 0.85 : 0.65) + hash2(i, 19.6) * 0.85;
 
     const ex = fx + Math.cos(ang) * len;
     const ey = fy + Math.sin(ang) * len;
     const mx = (fx + ex) * 0.5;
     const my = (fy + ey) * 0.5 + curl;
 
-    // Wrap edges cleanly for seamless repeat tiling
     for (let ox = -1; ox <= 1; ox++) {
-      if (ox === -1 && Math.max(fx, ex) < tile - 14) continue;
-      if (ox === 1 && Math.min(fx, ex) > 14) continue;
+      if (ox === -1 && Math.max(fx, ex) < tile - 20) continue;
+      if (ox === 1 && Math.min(fx, ex) > 20) continue;
       for (let oy = -1; oy <= 1; oy++) {
-        if (oy === -1 && Math.max(fy, ey) < tile - 14) continue;
-        if (oy === 1 && Math.min(fy, ey) > 14) continue;
+        if (oy === -1 && Math.max(fy, ey) < tile - 20) continue;
+        if (oy === 1 && Math.min(fy, ey) > 20) continue;
         fCtx.beginPath();
         fCtx.moveTo(fx + ox * tile, fy + oy * tile);
         fCtx.quadraticCurveTo(mx + ox * tile, my + oy * tile, ex + ox * tile, ey + oy * tile);
@@ -564,64 +601,73 @@ export function createClothTextures(variant = '8ball') {
   const rImg = rCtx.createImageData(tile, tile);
   const heightField = new Float32Array(tile * tile);
 
-  // Base baize color calibration:
-  // '8ball' = classic Simonis 860 tournament green
-  // 'snooker' = rich Strachan West-of-England velvety emerald baize
-  const baseR = isSnooker ? 10 : 12;
-  const baseG = isSnooker ? 94 : 84;
-  const baseB = isSnooker ? 43 : 44;
+  // Authentic tournament cloth palette:
+  // '8ball'   = Simonis 860 Tournament Green (crisp worsted)
+  // 'snooker' = Strachan 6811 West-of-England Tournament Emerald (velvety brushed wool nap)
+  const baseR = isSnooker ? 9 : 13;
+  const baseG = isSnooker ? 98 : 85;
+  const baseB = isSnooker ? 41 : 47;
 
   for (let y = 0; y < tile; y++) {
     for (let x = 0; x < tile; x++) {
       const pIdx = (y * tile + x) * 4;
-      const fiberSignal = (fiberPixels[pIdx] - 128) / 128; // -1..+1 micro-wool hair tuft
+      const fiberSignal = (fiberPixels[pIdx] - 128) / 128;
 
-      // Tight worsted diagonal twill + warp/weft thread structure
       const twillA = Math.sin((x * 1.65 + y * 1.20) * Math.PI * 0.5);
       const twillB = Math.sin((x * 0.90 - y * 1.50) * Math.PI * 0.5);
       const warpX = Math.sin(y * 1.57) * 0.30;
       const weftY = Math.sin(x * 1.57) * 0.22;
-      // High-frequency individual fuzzy wool pore speckle
-      const woolSpeck = (hash2(x * 1.17, y * 1.31) - 0.5) * 1.15;
-      // Anisotropic brushed nap streaks along table length (+X)
-      const napStreak = (hash2(Math.floor(x * 0.18), y) - 0.5) * (isSnooker ? 0.78 : 0.62);
-      // Organic wool velvet clouding (catches grazing sheen)
-      const macroNap = (fbm2D(x * 0.032, y * 0.048, 3) - 0.5) * 0.95;
+      const woolSpeck = (hash2(x * 1.17, y * 1.31) - 0.5) * 1.12;
+      // Strachan directional brushed nap runs strongly along +X; Simonis worsted has tighter twill
+      const napStreak = isSnooker
+        ? (hash2(Math.floor(x * 0.11), y) - 0.5) * 1.05
+        : (hash2(Math.floor(x * 0.24), y) - 0.5) * 0.36;
+      const macroNap = (fbm2D(x * (isSnooker ? 0.022 : 0.036), y * 0.048, 3) - 0.5) * (isSnooker ? 1.08 : 0.72);
 
-      const hVal =
-        fiberSignal * 0.62 +
-        twillA * 0.22 +
-        twillB * 0.12 +
-        warpX * 0.14 +
-        weftY * 0.10 +
-        woolSpeck * 0.34 +
-        napStreak * 0.24 +
-        macroNap * 0.22;
+      const hVal = isSnooker
+        ? (
+          fiberSignal * 0.72 +
+          twillA * 0.14 +
+          twillB * 0.08 +
+          warpX * 0.12 +
+          weftY * 0.06 +
+          woolSpeck * 0.32 +
+          napStreak * 0.36 +
+          macroNap * 0.26
+        )
+        : (
+          fiberSignal * 0.44 +
+          twillA * 0.34 +
+          twillB * 0.22 +
+          warpX * 0.18 +
+          weftY * 0.16 +
+          woolSpeck * 0.28 +
+          napStreak * 0.12 +
+          macroNap * 0.16
+        );
 
       heightField[y * tile + x] = hVal;
 
-      // Rich wool-fiber tonal modulation (warm velvet-green highlighted wool tips vs deep matte pores)
-      const fuzzLight = hVal * (isSnooker ? 21 : 19);
-      const tipSheen = Math.max(0, fiberSignal) * 14;
-      tcImg.data[pIdx]     = Math.max(0, Math.min(255, Math.round(baseR + fuzzLight * 0.34 + tipSheen * 0.42)));
-      tcImg.data[pIdx + 1] = Math.max(0, Math.min(255, Math.round(baseG + fuzzLight * 0.84 + tipSheen * 0.95)));
-      tcImg.data[pIdx + 2] = Math.max(0, Math.min(255, Math.round(baseB + fuzzLight * 0.46 + tipSheen * 0.55)));
+      const fuzzLight = hVal * (isSnooker ? 22 : 17);
+      const tipSheen = Math.max(0, fiberSignal) * (isSnooker ? 16 : 11);
+      tcImg.data[pIdx]     = Math.max(0, Math.min(255, Math.round(baseR + fuzzLight * 0.34 + tipSheen * 0.40)));
+      tcImg.data[pIdx + 1] = Math.max(0, Math.min(255, Math.round(baseG + fuzzLight * 0.86 + tipSheen * 0.96)));
+      tcImg.data[pIdx + 2] = Math.max(0, Math.min(255, Math.round(baseB + fuzzLight * 0.44 + tipSheen * 0.52)));
       tcImg.data[pIdx + 3] = 255;
 
-      // High-contrast bumpMap for tactile micro-fiber tooth
-      const bByte = Math.max(0, Math.min(255, Math.round(128 + hVal * 78)));
+      const bByte = Math.max(0, Math.min(255, Math.round(128 + hVal * (isSnooker ? 84 : 70))));
       bImg.data[pIdx] = bImg.data[pIdx + 1] = bImg.data[pIdx + 2] = bByte;
       bImg.data[pIdx + 3] = 255;
 
-      // Subtle roughnessMap: raised fuzzy wool tips ~0.77, deep inter-fiber pores ~0.97
-      const roughByte = Math.max(194, Math.min(250, Math.round(226 - hVal * 24 - fiberSignal * 10)));
+      const roughByte = Math.max(190, Math.min(250, Math.round((isSnooker ? 222 : 230) - hVal * 24 - fiberSignal * 10)));
       rImg.data[pIdx] = rImg.data[pIdx + 1] = rImg.data[pIdx + 2] = roughByte;
       rImg.data[pIdx + 3] = 255;
     }
   }
 
-  // Sobel tangent-space normalMap for unmistakable crisp wool micro-fiber grazing highlights
-  const strength = isSnooker ? 2.55 : 2.35;
+  // Sobel tangent-space normalMap (with directional nap bias along +X for Strachan 6811)
+  const strength = isSnooker ? 2.75 : 2.15;
+  const napTiltX = isSnooker ? 0.095 : 0.0;
   for (let y = 0; y < tile; y++) {
     const ym = (y - 1 + tile) & (tile - 1);
     const yp = (y + 1) & (tile - 1);
@@ -631,7 +677,7 @@ export function createClothTextures(variant = '8ball') {
       const dx = (
         (heightField[ym * tile + xp] + 2 * heightField[y * tile + xp] + heightField[yp * tile + xp]) -
         (heightField[ym * tile + xm] + 2 * heightField[y * tile + xm] + heightField[yp * tile + xm])
-      ) * 0.25 * strength;
+      ) * 0.25 * strength + napTiltX;
       const dy = (
         (heightField[yp * tile + xm] + 2 * heightField[yp * tile + x] + heightField[yp * tile + xp]) -
         (heightField[ym * tile + xm] + 2 * heightField[ym * tile + x] + heightField[ym * tile + xp])
@@ -651,7 +697,7 @@ export function createClothTextures(variant = '8ball') {
   nCtx.putImageData(nImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
 
-  // --- B. High-Resolution Full-Table Bed Texture (2048x1024, exact 2:1 square pixels) ---
+  // --- B. High-Resolution Full-Table Bed Texture (2048x1024) ---
   const bw = 2048;
   const bh = 1024;
   const bedCanvas = document.createElement('canvas');
@@ -659,28 +705,29 @@ export function createClothTextures(variant = '8ball') {
   bedCanvas.height = bh;
   const bedCtx = bedCanvas.getContext('2d');
 
-  // Tile the crisp fibrous wool base densely (8x4 tiles across the 2.24m x 1.12m playing surface)
+  // Tile denser on 12ft Snooker (3.569m) than 9ft Pool (2.54m) so fiber grain matches real scale
+  const tileScale = isSnooker ? 0.36 : 0.48;
   const pat = bedCtx.createPattern(tileColorCanvas, 'repeat');
   bedCtx.save();
-  bedCtx.scale(0.5, 0.5);
+  bedCtx.scale(tileScale, tileScale);
   bedCtx.fillStyle = pat;
-  bedCtx.fillRect(0, 0, bw * 2, bh * 2);
+  bedCtx.fillRect(0, 0, bw / tileScale, bh / tileScale);
   bedCtx.restore();
 
-  // Organic macro-scale brushed wool-nap velvet patches (prevents sterile tile repetition)
+  // Organic macro-scale brushed wool-nap velvet patches
   bedCtx.save();
   for (let i = 0; i < 42; i++) {
     const px = hash2(i, 31.1) * bw;
     const py = hash2(i, 37.9) * bh;
-    const rx = 90 + hash2(i, 43.3) * 190;
-    const ry = 42 + hash2(i, 47.7) * 95;
+    const rx = (isSnooker ? 130 : 90) + hash2(i, 43.3) * 190;
+    const ry = 40 + hash2(i, 47.7) * 90;
     const bright = hash2(i, 53.2) > 0.48;
     const g = bedCtx.createRadialGradient(px, py, 8, px, py, rx);
     if (bright) {
-      g.addColorStop(0.0, 'rgba(92, 185, 126, 0.042)');
+      g.addColorStop(0.0, isSnooker ? 'rgba(104, 198, 134, 0.048)' : 'rgba(92, 185, 126, 0.036)');
       g.addColorStop(1.0, 'rgba(92, 185, 126, 0.0)');
     } else {
-      g.addColorStop(0.0, 'rgba(2, 22, 10, 0.046)');
+      g.addColorStop(0.0, 'rgba(2, 22, 10, 0.044)');
       g.addColorStop(1.0, 'rgba(2, 22, 10, 0.0)');
     }
     bedCtx.save();
@@ -693,16 +740,36 @@ export function createClothTextures(variant = '8ball') {
     bedCtx.restore();
   }
 
-  // Dense localized worsted-wool directional nap fibers across the full table bed
-  const bedFiberCount = isSnooker ? 2400 : 1800;
+  // Strachan 6811 subtle directional nap brushing bands (baulk -X -> black +X)
+  if (isSnooker) {
+    const napSheen = bedCtx.createLinearGradient(0, 0, bw, 0);
+    napSheen.addColorStop(0.0, 'rgba(140, 232, 168, 0.035)');
+    napSheen.addColorStop(0.5, 'rgba(90, 180, 120, 0.012)');
+    napSheen.addColorStop(1.0, 'rgba(6, 36, 16, 0.045)');
+    bedCtx.fillStyle = napSheen;
+    bedCtx.fillRect(0, 0, bw, bh);
+
+    // Subtle lengthwise brushing lanes characteristic of ironed Strachan tournament baize
+    for (let lane = 0; lane < 12; lane++) {
+      const ly = (lane / 12) * bh;
+      const lh = bh / 12;
+      bedCtx.fillStyle = lane % 2 === 0
+        ? 'rgba(128, 222, 158, 0.018)'
+        : 'rgba(2, 22, 10, 0.016)';
+      bedCtx.fillRect(0, ly, bw, lh);
+    }
+  }
+
+  // Localized directional nap fibers across the full table bed
+  const bedFiberCount = isSnooker ? 3200 : 1500;
   for (let i = 0; i < bedFiberCount; i++) {
     const x = hash2(i, 7.1) * bw;
     const y = hash2(i, 11.3) * bh;
-    const len = 10 + hash2(i, 15.9) * 34;
-    const hLine = 0.8 + hash2(i, 19.7) * 1.1;
-    const alpha = 0.022 + hash2(i, 23.1) * 0.032;
-    bedCtx.fillStyle = hash2(i, 29.4) > 0.46
-      ? `rgba(136, 224, 166, ${alpha.toFixed(3)})`
+    const len = (isSnooker ? 16 : 8) + hash2(i, 15.9) * (isSnooker ? 46 : 24);
+    const hLine = 0.75 + hash2(i, 19.7) * 1.05;
+    const alpha = (isSnooker ? 0.028 : 0.018) + hash2(i, 23.1) * 0.028;
+    bedCtx.fillStyle = hash2(i, 29.4) > 0.45
+      ? `rgba(138, 228, 168, ${alpha.toFixed(3)})`
       : `rgba(2, 24, 11, ${alpha.toFixed(3)})`;
     bedCtx.fillRect(x, y, len, hLine);
   }
@@ -711,10 +778,10 @@ export function createClothTextures(variant = '8ball') {
   // Subtle overhead 3-shade tournament lamp illumination pool
   bedCtx.save();
   bedCtx.globalCompositeOperation = 'screen';
-  const lampCenters = [0.26, 0.50, 0.74];
+  const lampCenters = [0.22, 0.50, 0.78];
   for (const lx of lampCenters) {
-    const lg = bedCtx.createRadialGradient(bw * lx, bh * 0.5, bh * 0.06, bw * lx, bh * 0.5, bw * 0.36);
-    lg.addColorStop(0.0, isSnooker ? 'rgba(28, 62, 36, 0.24)' : 'rgba(30, 56, 38, 0.22)');
+    const lg = bedCtx.createRadialGradient(bw * lx, bh * 0.5, bh * 0.06, bw * lx, bh * 0.5, bw * 0.34);
+    lg.addColorStop(0.0, isSnooker ? 'rgba(28, 66, 36, 0.24)' : 'rgba(30, 56, 38, 0.22)');
     lg.addColorStop(0.55, 'rgba(16, 34, 21, 0.09)');
     lg.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
     bedCtx.fillStyle = lg;
@@ -722,9 +789,9 @@ export function createClothTextures(variant = '8ball') {
   }
   bedCtx.restore();
 
-  // Soft perimeter vignette & K66 cushion-underside ambient occlusion shadow along all 4 rails
+  // Soft perimeter vignette & cushion-underside ambient occlusion shadow along all 4 rails
   bedCtx.save();
-  const edgeW = 44;
+  const edgeW = isSnooker ? 36 : 42;
   const topAO = bedCtx.createLinearGradient(0, 0, 0, edgeW);
   topAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.60)');
   topAO.addColorStop(0.45, 'rgba(2, 14, 7, 0.20)');
@@ -761,14 +828,15 @@ export function createClothTextures(variant = '8ball') {
   bedCtx.fillRect(0, 0, bw, bh);
   bedCtx.restore();
 
-  // Helper: convert world (wx, wz) -> canvas (cx, cy) accounting for Three.js flipY=true!
-  // UV in table.js: u = (wx + HALF_W) / TABLE_W, v = (wz + HALF_H) / TABLE_H
+  // Exact world (wx, wz) -> canvas (cx, cy) mapping matching spec.tableW x spec.tableH!
+  // UV in table.js: u = (wx + spec.halfW) / spec.tableW, v = (wz + spec.halfH) / spec.tableH
   // With flipY=true, v=0 is canvas bottom (bh), v=1 is canvas top (0).
-  const worldToCanvasX = (wx) => ((wx + HALF_W) / TABLE_W) * bw;
-  const worldToCanvasY = (wz) => (1 - (wz + HALF_H) / TABLE_H) * bh;
-  const pxPerMeter = bw / TABLE_W; // exact square pixel scale (914.2857 px/m)
+  const worldToCanvasX = (wx) => ((wx + halfW) / tableW) * bw;
+  const worldToCanvasY = (wz) => (1 - (wz + halfH) / tableH) * bh;
+  const pxPerMeterX = bw / tableW;
+  const pxPerMeterY = bh / tableH;
 
-  // Subtle authentic play wear & chalk smudges
+  // Subtle authentic play wear & blue chalk smudges
   bedCtx.save();
   const chalkSpots = [
     [0.24, 0.49, 28, 0.024],
@@ -795,37 +863,39 @@ export function createClothTextures(variant = '8ball') {
   bedCtx.restore();
 
   if (isSnooker) {
-    // --- SNOOKER BAIZE MARKINGS: Baulk line, semi-circle D-zone & 6 color spot markers ---
-    const baulkX = worldToCanvasX(SNOOKER_BAULK_X);
+    // --- OFFICIAL WPBSA 12FT SNOOKER MARKINGS: Baulk line (737mm), D-zone (R=292mm) & 6 spots ---
+    const baulkX = worldToCanvasX(spec.baulkX);
     const centerY = worldToCanvasY(0);
-    const dRadiusPx = SNOOKER_D_RADIUS * pxPerMeter;
+    const dRadiusPxX = spec.dRadius * pxPerMeterX;
+    const dRadiusPxY = spec.dRadius * pxPerMeterY;
 
-    // 1. Crisp white baulk line spanning full table width
-    drawChalkedLine(bedCtx, baulkX, 10, baulkX, bh - 10, 3.0, 0.78);
+    // 1. Crisp white baulk line spanning full 12ft table width
+    drawChalkedLine(bedCtx, baulkX, 10, baulkX, bh - 10, 2.8, 0.80);
 
-    // 2. Crisp white semi-circle D-zone extending into x <= SNOOKER_BAULK_X (left arc: PI/2 -> 3*PI/2)
+    // 2. Crisp white semi-circle D-zone extending into x <= baulkX (exact millimeter radius)
     bedCtx.save();
     bedCtx.strokeStyle = 'rgba(224, 242, 232, 0.22)';
-    bedCtx.lineWidth = 5.4;
+    bedCtx.lineWidth = 5.0;
     bedCtx.beginPath();
-    bedCtx.arc(baulkX, centerY, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
+    bedCtx.ellipse(baulkX, centerY, dRadiusPxX, dRadiusPxY, 0, Math.PI * 0.5, Math.PI * 1.5, false);
     bedCtx.stroke();
 
-    bedCtx.strokeStyle = 'rgba(240, 250, 244, 0.80)';
-    bedCtx.lineWidth = 2.8;
+    bedCtx.strokeStyle = 'rgba(240, 250, 244, 0.82)';
+    bedCtx.lineWidth = 2.6;
     bedCtx.beginPath();
-    bedCtx.arc(baulkX, centerY, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
+    bedCtx.ellipse(baulkX, centerY, dRadiusPxX, dRadiusPxY, 0, Math.PI * 0.5, Math.PI * 1.5, false);
     bedCtx.stroke();
     bedCtx.restore();
 
-    // 3. Six authentic Snooker color spot markers (Yellow, Green, Brown, Blue, Pink, Black)
+    // 3. Six official WPBSA color spot markers (Yellow, Brown, Green, Blue, Pink, Black)
+    const spots = spec.spots || {};
     const spotEntries = [
-      { key: 'yellow', pos: SNOOKER_SPOTS.yellow, ring: '#f5d24e' },
-      { key: 'green',  pos: SNOOKER_SPOTS.green,  ring: '#3cd070' },
-      { key: 'brown',  pos: SNOOKER_SPOTS.brown,  ring: '#b87243' },
-      { key: 'blue',   pos: SNOOKER_SPOTS.blue,   ring: '#538cff' },
-      { key: 'pink',   pos: SNOOKER_SPOTS.pink,   ring: '#f58bb0' },
-      { key: 'black',  pos: SNOOKER_SPOTS.black,  ring: '#d4dce0' },
+      { key: 'yellow', pos: spots.yellow, ring: '#f5d24e' },
+      { key: 'brown',  pos: spots.brown,  ring: '#b87243' },
+      { key: 'green',  pos: spots.green,  ring: '#3cd070' },
+      { key: 'blue',   pos: spots.blue,   ring: '#538cff' },
+      { key: 'pink',   pos: spots.pink,   ring: '#f58bb0' },
+      { key: 'black',  pos: spots.black,  ring: '#d4dce0' },
     ];
     for (const sp of spotEntries) {
       if (!sp.pos) continue;
@@ -833,48 +903,43 @@ export function createClothTextures(variant = '8ball') {
       const sy = worldToCanvasY(sp.pos.z);
 
       bedCtx.save();
-      // Subtle dark tournament spot wafer
-      bedCtx.fillStyle = 'rgba(8, 16, 11, 0.72)';
+      bedCtx.fillStyle = 'rgba(8, 16, 11, 0.76)';
       bedCtx.beginPath();
-      bedCtx.arc(sx, sy, 7.2, 0, Math.PI * 2);
+      bedCtx.arc(sx, sy, 6.2, 0, Math.PI * 2);
       bedCtx.fill();
 
-      // Crisp chalk-white outer ring
-      bedCtx.strokeStyle = 'rgba(242, 250, 245, 0.86)';
-      bedCtx.lineWidth = 1.8;
+      bedCtx.strokeStyle = 'rgba(242, 250, 245, 0.88)';
+      bedCtx.lineWidth = 1.6;
       bedCtx.beginPath();
-      bedCtx.arc(sx, sy, 7.5, 0, Math.PI * 2);
+      bedCtx.arc(sx, sy, 6.5, 0, Math.PI * 2);
       bedCtx.stroke();
 
-      // Fine cross-hair tick marks (classic tournament baize spot)
-      bedCtx.strokeStyle = 'rgba(242, 250, 245, 0.50)';
-      bedCtx.lineWidth = 1.2;
+      bedCtx.strokeStyle = 'rgba(242, 250, 245, 0.52)';
+      bedCtx.lineWidth = 1.1;
       bedCtx.beginPath();
-      bedCtx.moveTo(sx - 11.5, sy);
-      bedCtx.lineTo(sx - 7.5, sy);
-      bedCtx.moveTo(sx + 7.5, sy);
-      bedCtx.lineTo(sx + 11.5, sy);
-      bedCtx.moveTo(sx, sy - 11.5);
-      bedCtx.lineTo(sx, sy - 7.5);
-      bedCtx.moveTo(sx, sy + 7.5);
-      bedCtx.lineTo(sx, sy + 11.5);
+      bedCtx.moveTo(sx - 10.0, sy);
+      bedCtx.lineTo(sx - 6.5, sy);
+      bedCtx.moveTo(sx + 6.5, sy);
+      bedCtx.lineTo(sx + 10.0, sy);
+      bedCtx.moveTo(sx, sy - 10.0);
+      bedCtx.lineTo(sx, sy - 6.5);
+      bedCtx.moveTo(sx, sy + 6.5);
+      bedCtx.lineTo(sx, sy + 10.0);
       bedCtx.stroke();
 
-      // Subtle center pin tinted gently to its spot color for instant readability
       bedCtx.fillStyle = sp.ring;
-      bedCtx.globalAlpha = 0.85;
+      bedCtx.globalAlpha = 0.88;
       bedCtx.beginPath();
-      bedCtx.arc(sx, sy, 3.0, 0, Math.PI * 2);
+      bedCtx.arc(sx, sy, 2.6, 0, Math.PI * 2);
       bedCtx.fill();
       bedCtx.restore();
     }
   } else {
-    // --- 8-BALL BAIZE MARKINGS: Subtle chalked head string, head spot, foot spot & break wear ---
-    const headX = worldToCanvasX(HEAD_STRING_X);
-    const footX = worldToCanvasX(FOOT_SPOT.x);
+    // --- WPA 9FT 8-BALL MARKINGS: Subtle chalked head string, head spot, foot spot & break wear ---
+    const headX = worldToCanvasX(spec.headStringX);
+    const footX = worldToCanvasX(spec.footSpot.x);
     const midY = worldToCanvasY(0);
 
-    // Subtle break-zone & rack footprint burnishing
     bedCtx.save();
     const headWear = bedCtx.createRadialGradient(headX, midY, 6, headX, midY, 82);
     headWear.addColorStop(0.0, 'rgba(182, 224, 206, 0.036)');
@@ -893,19 +958,16 @@ export function createClothTextures(variant = '8ball') {
     bedCtx.fill();
     bedCtx.restore();
 
-    // Subtle chalked head string line
     drawChalkedLine(bedCtx, headX, 12, headX, bh - 12, 2.2, 0.34);
 
-    // Head spot
     bedCtx.save();
     bedCtx.fillStyle = 'rgba(228, 244, 234, 0.42)';
     bedCtx.beginPath();
-    bedCtx.arc(worldToCanvasX(CUE_START.x), worldToCanvasY(CUE_START.z), 4.2, 0, Math.PI * 2);
+    bedCtx.arc(worldToCanvasX(spec.cueStart.x), worldToCanvasY(spec.cueStart.z), 4.2, 0, Math.PI * 2);
     bedCtx.fill();
 
-    // Tournament foot spot sticker (black disc + ivory center pip)
-    const fx = worldToCanvasX(FOOT_SPOT.x);
-    const fy = worldToCanvasY(FOOT_SPOT.z);
+    const fx = worldToCanvasX(spec.footSpot.x);
+    const fy = worldToCanvasY(spec.footSpot.z);
     bedCtx.fillStyle = 'rgba(10, 14, 12, 0.82)';
     bedCtx.beginPath();
     bedCtx.arc(fx, fy, 10.5, 0, Math.PI * 2);
@@ -926,22 +988,25 @@ export function createClothTextures(variant = '8ball') {
   const map = new THREE.CanvasTexture(tileColorCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(6, 2);
+  map.repeat.set(isSnooker ? 8.5 : 6, isSnooker ? 2.6 : 2);
   map.anisotropy = 8;
+
+  const detailRepeatX = isSnooker ? 25 : 18;
+  const detailRepeatY = isSnooker ? 12.5 : 9;
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(18, 9);
+  bumpMap.repeat.set(detailRepeatX, detailRepeatY);
   bumpMap.anisotropy = 8;
 
   const normalMap = new THREE.CanvasTexture(normalCanvas);
   normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
-  normalMap.repeat.set(18, 9);
+  normalMap.repeat.set(detailRepeatX, detailRepeatY);
   normalMap.anisotropy = 8;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(18, 9);
+  roughnessMap.repeat.set(detailRepeatX, detailRepeatY);
   roughnessMap.anisotropy = 4;
 
   return { map, bedMap, bumpMap, normalMap, roughnessMap, variant: isSnooker ? 'snooker' : '8ball' };
@@ -1520,5 +1585,170 @@ export function createClubBackdropTexture() {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+// 10. Master-Style Blue Billiard Chalk Cube Textures (Side Wrapper + Worn Chalk Top)
+//     & Soft Blue Chalk Dust Powder Mote Texture
+// ---------------------------------------------------------------------------
+export function createChalkCubeTextures() {
+  const size = 256;
+
+  // Side paper wrapper texture (classic tournament cobalt-blue label with cream frame)
+  const sideCanvas = document.createElement('canvas');
+  sideCanvas.width = size;
+  sideCanvas.height = size;
+  const sCtx = sideCanvas.getContext('2d');
+
+  // Deep tournament blue paper label
+  sCtx.fillStyle = '#14448c';
+  sCtx.fillRect(0, 0, size, size);
+
+  // Subtle top exposed chalk lip
+  sCtx.fillStyle = '#3b82d6';
+  sCtx.fillRect(0, 0, size, 24);
+  for (let i = 0; i < 420; i++) {
+    const px = hash2(i, 1.7) * size;
+    const py = hash2(i, 3.1) * 30;
+    sCtx.fillStyle = hash2(i, 5.9) > 0.45 ? 'rgba(190, 224, 255, 0.34)' : 'rgba(20, 62, 128, 0.28)';
+    sCtx.fillRect(px, py, 2.2, 2.2);
+  }
+
+  // Crisp vintage cream label border
+  sCtx.strokeStyle = '#efe7d2';
+  sCtx.lineWidth = 6;
+  sCtx.strokeRect(20, 42, size - 40, size - 64);
+  sCtx.strokeStyle = 'rgba(239, 231, 210, 0.55)';
+  sCtx.lineWidth = 2;
+  sCtx.strokeRect(30, 52, size - 60, size - 84);
+
+  // Center oval emblem
+  sCtx.fillStyle = '#efe7d2';
+  sCtx.beginPath();
+  sCtx.ellipse(size * 0.5, size * 0.56, 72, 34, 0, 0, Math.PI * 2);
+  sCtx.fill();
+
+  sCtx.fillStyle = '#14448c';
+  sCtx.font = '800 32px "Helvetica Neue", Arial, sans-serif';
+  sCtx.textAlign = 'center';
+  sCtx.textBaseline = 'middle';
+  sCtx.fillText('CHALK', size * 0.5, size * 0.565);
+
+  // Powdery blue smudges on paper wrapper
+  for (let i = 0; i < 260; i++) {
+    const px = hash2(i, 11.3) * size;
+    const py = hash2(i, 17.9) * size;
+    const r = 1 + hash2(i, 23.1) * 3.5;
+    sCtx.fillStyle = 'rgba(140, 198, 255, 0.12)';
+    sCtx.beginPath();
+    sCtx.arc(px, py, r, 0, Math.PI * 2);
+    sCtx.fill();
+  }
+
+  // Top worn blue chalk face (concave dimple from cue tips + chalky powder grain)
+  const topCanvas = document.createElement('canvas');
+  topCanvas.width = size;
+  topCanvas.height = size;
+  const tCtx = topCanvas.getContext('2d');
+
+  tCtx.fillStyle = '#2d76cc';
+  tCtx.fillRect(0, 0, size, size);
+
+  // Subtle paper rim along the 4 edges
+  tCtx.strokeStyle = '#d7e6f7';
+  tCtx.lineWidth = 10;
+  tCtx.strokeRect(5, 5, size - 10, size - 10);
+
+  // Concave worn center well from repeatedly twisting cue tips
+  const wellGrad = tCtx.createRadialGradient(size * 0.5, size * 0.5, 6, size * 0.5, size * 0.5, size * 0.38);
+  wellGrad.addColorStop(0.0, '#133d78');
+  wellGrad.addColorStop(0.55, '#1d59a8');
+  wellGrad.addColorStop(0.84, '#4492e8');
+  wellGrad.addColorStop(1.0, '#2f78cf');
+  tCtx.fillStyle = wellGrad;
+  tCtx.beginPath();
+  tCtx.arc(size * 0.5, size * 0.5, size * 0.42, 0, Math.PI * 2);
+  tCtx.fill();
+
+  // Tactile mineral chalk powder grain
+  for (let i = 0; i < 900; i++) {
+    const px = hash2(i, 31.4) * size;
+    const py = hash2(i, 37.2) * size;
+    const bright = hash2(i, 41.8) > 0.48;
+    tCtx.fillStyle = bright ? 'rgba(182, 222, 255, 0.24)' : 'rgba(10, 34, 72, 0.20)';
+    tCtx.fillRect(px, py, 2.0, 2.0);
+  }
+
+  const sideMap = new THREE.CanvasTexture(sideCanvas);
+  sideMap.colorSpace = THREE.SRGBColorSpace;
+  sideMap.anisotropy = 4;
+
+  const topMap = new THREE.CanvasTexture(topCanvas);
+  topMap.colorSpace = THREE.SRGBColorSpace;
+  topMap.anisotropy = 4;
+
+  return { sideMap, topMap };
+}
+
+export function createChalkDustTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size * 0.5;
+
+  const g = ctx.createRadialGradient(c, c, 2, c, c, c - 2);
+  g.addColorStop(0.00, 'rgba(184, 226, 255, 0.96)');
+  g.addColorStop(0.26, 'rgba(116, 186, 248, 0.72)');
+  g.addColorStop(0.58, 'rgba(72, 148, 228, 0.26)');
+  g.addColorStop(1.00, 'rgba(52, 122, 208, 0.00)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle speckled powder grain inside the puff
+  for (let i = 0; i < 65; i++) {
+    const ang = hash2(i, 2.3) * Math.PI * 2;
+    const rad = Math.sqrt(hash2(i, 5.7)) * (c * 0.68);
+    const px = c + Math.cos(ang) * rad;
+    const py = c + Math.sin(ang) * rad;
+    ctx.fillStyle = 'rgba(220, 242, 255, 0.36)';
+    ctx.beginPath();
+    ctx.arc(px, py, 1.0 + hash2(i, 9.1) * 2.0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createChalkSmudgeTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size * 0.5;
+
+  const g = ctx.createRadialGradient(c, c, 4, c, c, c - 4);
+  g.addColorStop(0.00, 'rgba(116, 182, 242, 0.38)');
+  g.addColorStop(0.45, 'rgba(92, 160, 228, 0.16)');
+  g.addColorStop(1.00, 'rgba(80, 148, 220, 0.00)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 120; i++) {
+    const ang = hash2(i, 3.3) * Math.PI * 2;
+    const rad = Math.sqrt(hash2(i, 7.1)) * (c * 0.85);
+    ctx.fillStyle = 'rgba(176, 218, 252, 0.24)';
+    ctx.fillRect(c + Math.cos(ang) * rad, c + Math.sin(ang) * rad, 1.6, 1.6);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
   return tex;
 }

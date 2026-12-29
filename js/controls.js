@@ -1,18 +1,22 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Tween, Easing } from 'tween';
-import { HALF_W, HALF_H, CAMERA_MODES, getCueById } from './config.js';
+import { HALF_W, HALF_H, CAMERA_MODES, getCueById, speedFromPower } from './config.js';
 
 const clamp = THREE.MathUtils.clamp;
 const wrap = a => Math.abs(a) <= Math.PI ? a : Math.atan2(Math.sin(a), Math.cos(a));
 const byId = id => document.getElementById(id);
 
-export function createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot }) {
+export function createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot, onChalkComplete }) {
   const bar = byId('power-bar'), fill = byId('power-fill'), label = byId('power-label');
   const pad = byId('spin-pad'), dot = byId('spin-dot');
   const spinLabel = document.querySelector('.spin-header .widget-label');
   const shoot = byId('btn-shoot'), center = byId('btn-spin-reset');
   const focus = byId('btn-focus'), meter = byId('focus-fill'), sway = byId('sway-indicator');
+  const chalk = byId('btn-chalk');
+  const panels = ['cue-panel', 'help-modal', 'challenge-modal'].map(byId);
+  const panelOpen = () => panels.some(panel => panel && !panel.hidden);
+  const tableSpec = () => physics.getTableSpec?.() ?? { halfW: HALF_W, halfH: HALF_H };
   const listeners = new AbortController();
   const bind = (el, type, fn) => el.addEventListener(type, fn, { signal: listeners.signal });
   const keys = new Set();
@@ -22,37 +26,61 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   let cameraMode = CAMERA_MODES.AIM;
   let activeCue = getCueById('pro_maple'), replayActive = false;
   let focusPointer = null, focus01 = 1, holdingBreath = false, steadiness = 0;
-  let phase = 0, swayYaw = 0, swayPitch = 0, bob = 0;
+  let phase = 0, breathTime = 0, holdTime = 0, hypoxia01 = 0, heartRateBpm = 68;
+  let bpmBoost = 0, swayBoost = 0, swayYaw = 0, swayPitch = 0, bob = 0;
+  let chalkTime = null, hitStop = 0, kick = 0;
+  const baseFov = camera.fov;
   const effectiveAngle = () => angleRad + swayYaw;
   const shiftDown = () => keys.has('ShiftLeft') || keys.has('ShiftRight');
 
   function setCue(id) {
     const cue = getCueById(id);
-    if (cue.id !== id || strike?.cb) return false;
+    if (cue.id !== id || strike?.cb || chalkTime !== null) return false;
     activeCue = cue;
     sceneApi.setCueStyle(id);
     return true;
   }
 
+  function setExternalStress(stress) {
+    const level = Number.isFinite(stress) ? clamp(stress, 0, 1) : 0;
+    bpmBoost = clamp(Number(stress?.bpmBoost) || 28 * level, 0, 50);
+    swayBoost = clamp(Number(stress?.swayBoost) || level, 0, 2);
+  }
+
+  function getBioState() {
+    return { bpm: Math.round(heartRateBpm), breathPhase: breathTime < 1.6 ? 'inhale' : breathTime < 4.2 ? 'exhale' : 'pause',
+      holdTime, hypoxia01, steadiness01: steadiness, holdingBreath };
+  }
+
   function updateBreath(dt, enabled) {
-    const pressed = enabled && (shiftDown() || keys.has('Focus') || focusPointer !== null);
-    focus01 = clamp(focus01 + dt * (pressed ? -1 / 3 : 1 / 4), 0, 1);
-    const steady = pressed && focus01 > 0.05;
-    if (steady && !holdingBreath) audio.playFocus();
-    holdingBreath = steady;
-    steadiness = THREE.MathUtils.damp(steadiness, steady ? 1 : 0, 16, dt);
+    holdingBreath = enabled && (shiftDown() || keys.has('Focus') || focusPointer !== null);
+    holdTime = holdingBreath ? holdTime + dt : 0;
+    hypoxia01 = THREE.MathUtils.smoothstep(holdTime, 2.4, 3.65);
+    focus01 = holdingBreath ? Math.max(0, 1 - holdTime / 2.4) : Math.min(1, focus01 + dt * 0.8);
+    steadiness = THREE.MathUtils.damp(steadiness, holdingBreath ? 1 - hypoxia01 : 0, 22, dt);
+    if (!holdingBreath) breathTime = (breathTime + dt) % 4.8;
     phase += dt;
     const t = phase;
-    const breath = Math.sin(1.65 * t) + 0.26 * Math.sin(2.89 * t + 1);
-    const amplitude = activeCue.swayFactor * (1 - 0.82 * steadiness) *
+    const fill = breathTime < 1.6 ? THREE.MathUtils.smoothstep(breathTime, 0, 1.6) :
+      1 - THREE.MathUtils.smoothstep(breathTime, 1.6, 4.2);
+    const breath = 2 * fill - 1;
+    // Equal energy per octave approximates pink (1/f) drift without
+    // tying the noise spectrum to frame rate or the physics RNG.
+    const drift = (Math.sin(t * 0.27) + Math.sin(t * 0.57 + 2) + Math.sin(t * 1.11 + 4) +
+      Math.sin(t * 2.21 + 1) + Math.sin(t * 4.51 + 5)) * 0.16;
+    const pulse = 68 + 5 * fill + 6 * power01 ** 2 + 2 * Math.sin(0.7 * t) + bpmBoost + 45 * hypoxia01;
+    heartRateBpm = THREE.MathUtils.damp(heartRateBpm, clamp(pulse, 68, 118), hypoxia01 ? 5 : 1.6, dt);
+    if (enabled && (holdingBreath || heartRateBpm > 90)) audio.playHeartbeat?.(heartRateBpm);
+    const scale = 1 - 0.82 * steadiness + 1.4 * hypoxia01;
+    const amplitude = activeCue.swayFactor * scale * (1 + swayBoost) *
       (0.0036 + power01 ** 2 * 0.0052 + Math.hypot(spinX, spinY) * 0.004);
-    swayYaw = enabled ? amplitude * (0.73 * breath + 0.23 * Math.sin(t * 4.8 + 2) +
-      0.09 * Math.sin(t * 43) + 0.06 * Math.sin(t * 63.1 + 1)) : 0;
-    swayPitch = enabled ? amplitude * (0.62 * Math.cos(t * 1.65) +
-      0.23 * Math.sin(t * 3.5) + 0.1 * Math.sin(t * 54)) : 0;
-    bob = enabled ? 0.003 * breath * (1 - 0.82 * steadiness) : 0;
+    const tremor = 0.09 + 0.51 * hypoxia01;
+    swayYaw = enabled ? amplitude * (0.66 * breath + drift +
+      tremor * (Math.sin(t * 43) + 0.6 * Math.sin(t * 63.1 + 1))) : 0;
+    swayPitch = enabled ? amplitude * (0.58 * breath - drift * 0.55 + tremor * Math.sin(t * 54)) : 0;
+    bob = enabled ? 0.003 * breath * scale : 0;
     focus.disabled = !enabled;
-    focus.setAttribute('aria-pressed', String(steady));
+    focus.setAttribute('aria-pressed', String(holdingBreath));
     meter.style.transform = 'scaleX(' + focus01 + ')';
     sway.textContent = Math.abs(THREE.MathUtils.radToDeg(swayYaw)).toFixed(2) + '°';
   }
@@ -72,8 +100,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   orbit.saveState();
 
   function canPlay(state = rules.getState()) {
-    return !replayActive && byId('cue-panel').hidden && !state.gameOver && !(state.mode === 'ai' && state.currentPlayer === 2) &&
-      byId('help-modal').hidden && !strike && !physics.isMoving();
+    return !replayActive && !panelOpen() && !state.gameOver && !(state.mode === 'ai' && state.currentPlayer === 2) &&
+      chalkTime === null && !strike && !physics.isMoving();
   }
 
   function canAim() {
@@ -120,10 +148,19 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (canAim() && charge === null) onShoot(effectiveAngle(), power01, spinX, spinY);
   }
 
+  function triggerChalk() {
+    if (!canAim() || charge !== null) return false;
+    cancelInput();
+    chalkTime = 0;
+    audio.playChalkRub?.();
+    return true;
+  }
+
   function cancelInput() {
     keys.clear();
     focusPointer = null;
     holdingBreath = false;
+    holdTime = hypoxia01 = 0;
     charge = null;
     placement = null;
     const old = drag;
@@ -134,6 +171,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   function syncForNewTurn() {
     cancelInput();
     strike = null;
+    chalkTime = null;
+    hitStop = kick = 0;
+    updateFov(0);
     swayYaw = swayPitch = steadiness = bob = 0;
     const { isBreakShot } = rules.getState();
     if (isBreakShot) focus01 = 1;
@@ -149,7 +189,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   }
 
   function triggerCueStrikeAnim(power, cb, immediate = false) {
-    if (strike?.cb) return;
+    if (strike?.cb || chalkTime !== null) return;
     // Latch the angle shown on the last aiming frame through impact.
     setAimAngle(immediate ? angleRad : effectiveAngle());
     swayYaw = 0;
@@ -158,8 +198,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     showPower();
     const { x, z } = physics.getBall(0);
     const draw = drawLength();
+    const isBreak = rules.getState().isBreakShot && !physics.getBallStates?.().some(b => b.pocketed);
     strike = {
-      x, z, cb, elapsed: 0, duration: 0.145 - 0.04 * power01,
+      x, z, cb, isBreak, elapsed: 0, duration: 0.145 - 0.04 * power01,
       start: pullback, draw, settle: Math.abs(draw - pullback) * 0.3
     };
     if (immediate) return contact();
@@ -174,7 +215,27 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     strike.cb = null;
     strike.elapsed = 0;
     strike.follow = Math.max(0.06, 0.15 / (result?.speed || 2.5));
+    if (result?.speed) {
+      kick = 0.12;
+      if (strike.isBreak && power01 >= 0.78 && !result.miscue) hitStop = 0.045;
+      updateFov(0);
+    }
     return result;
+  }
+
+  // Deduct the same pause from the stroke and the live physics clock.
+  function consumeHitStop(dt) {
+    const paused = Math.min(dt, hitStop);
+    hitStop -= paused;
+    return dt - paused;
+  }
+
+  function updateFov(dt) {
+    kick = Math.max(0, kick - dt);
+    const fov = baseFov + 1.8 * power01 * (kick / 0.12) ** 2;
+    if (camera.fov === fov) return;
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
   }
 
   function updateStroke(dt) {
@@ -202,25 +263,35 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     return 1 - retreat;
   }
 
-  function positionCue(cue, visible, opacity) {
+  function positionCue(cue, visible, opacity, chalkingProgress = 0) {
     const cueX = strike?.x ?? cue.x, cueZ = strike?.z ?? cue.z;
     const angle = effectiveAngle();
-    sceneApi.updateCue({ x: cueX, z: cueZ, spinX, spinY }, angle, pullback, visible, opacity,
+    const { halfW, halfH } = tableSpec();
+    const draw = pullback + 0.09 * Math.sin(Math.PI * chalkingProgress);
+    sceneApi.updateCue({ x: cueX, z: cueZ, spinX, spinY }, angle, draw, visible, opacity,
       { yaw: 0, pitch: swayPitch, handX: swayYaw * 0.055, handY: swayPitch * 0.12 });
-    if (!visible || !sceneApi.cueGroup) return;
+    const group = sceneApi.cueGroup, r = physics.getBallRadius();
+    if (visible && group) alignCue(group, cueX, cueZ, angle, draw, r, halfW, halfH);
+    sceneApi.updateHands?.({
+      cueBallPos: { x: cueX, y: r, z: cueZ }, angleRad, pullback: Math.max(0, draw), thrust: Math.max(0, -draw),
+      swayYaw, swayPitch, elevation: -(group?.rotation.z ?? -0.058), visible, cameraMode,
+      tableHalfW: halfW, tableHalfH: halfH, chalkingProgress
+    });
+  }
+
+  function alignCue(group, cueX, cueZ, angle, draw, r, halfW, halfH) {
     // Preserve the scene's tip offsets, lifting the bridge over a nearby rail
     // and allowing the follow-through to pass the original centre of the ball.
-    const group = sceneApi.cueGroup, r = physics.getBallRadius();
     const dx = Math.cos(angle), dz = Math.sin(angle);
     const side = (group.position.z - cueZ) * dx - (group.position.x - cueX) * dz;
     const height = group.position.y - r;
     const radius = Math.sqrt(Math.max(0, r * r - side * side - height * height));
     const x = cueX - dx * radius - dz * side, z = cueZ - dz * radius + dx * side;
-    const toRail = Math.min((HALF_W + Math.sign(dx) * x) / Math.abs(dx),
-      (HALF_H + Math.sign(dz) * z) / Math.abs(dz));
+    const toRail = Math.min((halfW + Math.sign(dx) * x) / Math.abs(dx),
+      (halfH + Math.sign(dz) * z) / Math.abs(dz));
     const slope = clamp((0.055 - group.position.y) / Math.max(0.06, toRail), -Math.tan(group.rotation.z), 0.48);
     group.rotation.z = -Math.atan(slope);
-    group.position.set(x - dx * pullback, Math.max(0.008, group.position.y + pullback * slope), z - dz * pullback);
+    group.position.set(x - dx * draw, Math.max(0.008, group.position.y + draw * slope), z - dz * draw);
   }
 
   const ray = new THREE.Raycaster(), pointer = new THREE.Vector2();
@@ -315,6 +386,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   bind(canvas, 'pointerleave', () => { if (!drag) placement = null; });
   bind(center, 'click', () => { if (canAim()) setSpin(0, 0); });
   bind(shoot, 'click', fire);
+  bind(chalk, 'click', triggerChalk);
   bind(focus, 'pointerdown', e => {
     if (!canAim() || e.button !== 0 || focusPointer !== null) return;
     e.preventDefault();
@@ -341,6 +413,10 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   bind(window, 'keydown', e => {
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('select,input,textarea,[contenteditable]')) return;
     if (!canAim()) return;
+    if (e.code === 'KeyC') {
+      if (!e.repeat) triggerChalk();
+      return;
+    }
     if ((e.target === pad || e.target === bar) && e.code.startsWith('Arrow')) {
       e.preventDefault();
       const delta = ['ArrowLeft', 'ArrowDown'].includes(e.code) ? -1 : 1;
@@ -377,12 +453,14 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   });
 
   // Half-extents of rails, cabinet and inset feet, with clearance for trim.
-  const tableBounds = [
-    [HALF_W + 0.14, HALF_H + 0.14, 0.065],
-    [HALF_W + 0.14, HALF_H + 0.14, -0.16],
-    [HALF_W + 0.108, HALF_H + 0.108, -0.31],
-    [HALF_W * 0.9 + 0.08, HALF_H * 0.9 + 0.08, -0.81]
-  ];
+  function tableBounds(w, h) {
+    return [
+      [w + 0.14, h + 0.14, 0.065],
+      [w + 0.14, h + 0.14, -0.16],
+      [w + 0.108, h + 0.108, -0.31],
+      [w * 0.9 + 0.08, h * 0.9 + 0.08, -0.81]
+    ];
+  }
   let usableHeight = 1;
   function setViewport(width, height, top, bottom) {
     // Place the optical centre between the HUD edges. Raycaster uses this
@@ -437,7 +515,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       blend = { from: { ...pose }, fraction, tween };
     }
     lastView = view;
-    orbit.enabled = view === 'free' && !blend && !inHand && byId('help-modal').hidden && byId('cue-panel').hidden;
+    orbit.enabled = view === 'free' && !blend && !inHand && !panelOpen();
     if (orbit.enabled) orbit.update(dt);
     if (drag?.fromCue && !blend) return;
 
@@ -461,14 +539,17 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     // space than either endpoint of an aim-to-overhead transition.
     const dx = Math.cos(pose.yaw), dz = Math.sin(pose.yaw);
     const sin = Math.sin(pose.elevation), cos = Math.cos(pose.elevation);
-    const tan = Math.tan(camera.fov * Math.PI / 360);
+    // Fit using the resting FOV so framing doesn't cancel the impact kick.
+    const tan = Math.tan(baseFov * Math.PI / 360);
+    const { halfW, halfH } = tableSpec();
+    const scale = halfW / 1.27;
     const r = physics.getBallRadius();
     const vertical = tan * usableHeight;
     const horizontal = tan * camera.aspect * 0.94;
     // Solve the two vertical frustum constraints separately. Moving the look
     // point toward the near rail leaves room for the feet below the cloth.
     let upper = -Infinity, lower = -Infinity, side = 0;
-    for (const [w, h, y] of tableBounds) {
+    for (const [w, h, y] of tableBounds(halfW, halfH)) {
       const dy = y - r;
       for (const u of [-w - pose.x, w - pose.x]) for (const v of [-h - pose.z, h - pose.z]) {
         const along = u * dx + v * dz;
@@ -489,8 +570,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (pose.fpv > 0) {
       if (view === CAMERA_MODES.FPV) {
         const fx = Math.cos(angleRad), fz = Math.sin(angleRad);
-        eye.set(cue.x - 0.68 * fx, r + 0.145 + bob, cue.z - 0.68 * fz);
-        target.set(cue.x + fx * 0.31, r + swayPitch * 0.12, cue.z + fz * 0.31);
+        eye.set(cue.x - 0.68 * fx * scale, r + 0.145 * scale + bob, cue.z - 0.68 * fz * scale);
+        target.set(cue.x + fx * 0.31 * scale, r + swayPitch * 0.12, cue.z + fz * 0.31 * scale);
       }
       camera.position.lerp(eye, pose.fpv);
       // Keep a world-space point on the cloth in frame throughout the descent.
@@ -507,17 +588,19 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (!active) return;
     cancelInput();
     orbit.enabled = false;
-    sceneApi.updateCue(physics.getBall(0), 0, 0, false, 0);
+    positionCue(physics.getBall(0), false, 0);
     sceneApi.updateAim(null, false, activeCue);
     sceneApi.updatePlacementRing(0, 0, false, false);
   }
 
   function update(dt) {
-    if (replayActive) return;
+    if (replayActive) return positionCue(physics.getBall(0), false, 0);
+    updateFov(dt);
     const state = rules.getState();
     const enabled = canPlay(state) && !state.ballInHand;
     if (!enabled && (focusPointer !== null || keys.size || charge !== null || (drag && !drag.place))) cancelInput();
     shoot.disabled = !enabled || charge !== null;
+    chalk.disabled = shoot.disabled;
     center.disabled = !enabled;
     if (enabled && keys.size) {
       const fine = shiftDown() || focusPointer !== null;
@@ -534,9 +617,27 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     updateBreath(dt, enabled);
     const opacity = updateStroke(dt);
     const cue = physics.getBall(0), moving = physics.isMoving();
-    const guide = !strike && !moving && !state.gameOver && !state.ballInHand && !cue.pocketed;
-    positionCue(cue, guide || !!strike, opacity);
-    sceneApi.updateAim(guide ? physics.raycastAim(effectiveAngle()) : null, guide, activeCue);
+    const aiming = !strike && !moving && !state.gameOver && !state.ballInHand && !cue.pocketed;
+    const guide = aiming && chalkTime === null;
+    const progress = chalkTime === null ? 0 : Math.min(1, (chalkTime + dt) / 0.95);
+    positionCue(cue, aiming || !!strike, opacity, progress);
+    if (chalkTime !== null) {
+      if (chalkTime < 0.47 && chalkTime + dt >= 0.47) {
+        const tip = sceneApi.cueGroup?.position ?? cue;
+        sceneApi.triggerChalkDust?.(new THREE.Vector3(tip.x, tip.y, tip.z), 1);
+      }
+      chalkTime += dt;
+      if (progress >= 1) {
+        chalkTime = null;
+        onChalkComplete?.();
+      }
+    }
+    let guideAngle = effectiveAngle();
+    if (state.difficulty === 'rookie' || state.difficulty === 'novice') {
+      const speed = speedFromPower(power01, activeCue.maxSpeed);
+      guideAngle -= spinX * (activeCue.squirt ?? 0.02) * Math.min(1, speed / 4.5);
+    }
+    sceneApi.updateAim(guide ? physics.raycastAim(guideAngle) : null, guide, activeCue);
     sceneApi.updatePlacementRing(placement?.x ?? 0, placement?.z ?? 0,
       !!placement?.valid, state.ballInHand && !!placement);
     updateCamera(dt, cue, moving, state.ballInHand);
@@ -557,7 +658,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     update, setViewport, setCameraMode, getCameraMode: () => cameraMode, setAimAngle,
     getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch,
       swayDeg: THREE.MathUtils.radToDeg(swayYaw), focus01, holdingBreath,
-      power01, spinX, spinY, cueId: activeCue.id, striking: !!strike?.cb }),
+      power01, spinX, spinY, cueId: activeCue.id, striking: !!strike?.cb,
+      chalking: chalkTime !== null, chalkingProgress: (chalkTime ?? 0) / 0.95 }),
+    triggerChalk, setExternalStress, getBioState, consumeHitStop,
     triggerCueStrikeAnim, syncForNewTurn, dispose
   };
 }

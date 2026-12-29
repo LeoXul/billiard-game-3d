@@ -67,6 +67,7 @@
         <div class="status" role="status">
           <span id="shot-number"></span><span id="target-badge" hidden></span>
           <strong id="turn-banner">玩家 1 开球</strong>
+          <span id="clutch-badge" hidden>聚光灯决胜时刻</span>
         </div>
         <div id="p2-card" class="player-card">
           <div class="player-meta"><strong id="p2-name">电脑</strong><span id="p2-group"></span></div>
@@ -83,31 +84,57 @@
       <div id="toast-banner" role="status" hidden></div>
     </header>
 
-    <footer class="control-dock glass">
-      <div class="equipment">
-        <button id="btn-cue" title="选择球杆" aria-haspopup="dialog"><svg><use href="#cue"/></svg><span id="cue-label">职业枫木杆</span></button>
-        <button id="btn-camera" title="切换视角"><svg><use href="#camera"/></svg><span id="camera-label">瞄准视角</span></button>
-      </div>
-      <div class="spin-widget">
-        <div class="spin-header"><span class="widget-label">加塞</span><button id="btn-spin-reset" title="重置加塞">居中</button></div>
-        <div id="spin-pad" role="slider" aria-label="母球击打点" tabindex="0">
-          <div class="spin-ring"></div><div id="spin-dot"></div>
+    <div id="lounge-bubbles" aria-live="polite"></div>
+    <div class="play-panel">
+      <aside class="lounge-strip glass" aria-label="酒吧互动">
+        <button id="btn-challenge" aria-haspopup="dialog">残局挑战</button>
+        <div id="hype-meter" aria-label="酒吧热度">
+          <span>热度</span><meter id="hype-gauge" min="0" max="1" value="0" aria-label="酒吧热度"></meter>
+          <strong id="streak-label">×0</strong>
         </div>
-      </div>
-      <div class="power-widget">
-        <div class="power-header">击球力度 <strong id="power-label">80%</strong></div>
-        <div id="power-bar" role="slider" aria-label="击球力度" aria-valuemin="5" aria-valuemax="100" tabindex="0">
-          <div id="power-fill"></div>
+        <div id="emote-bar" role="group" aria-label="Live Lounge">
+          <button data-emote="clap" title="漂亮" aria-label="漂亮">👏<span>漂亮</span></button>
+          <button data-emote="fire" title="炸裂" aria-label="炸裂">🔥<span>炸裂</span></button>
+          <button data-emote="beer" title="干杯" aria-label="干杯">🍺<span>干杯</span></button>
+          <button data-emote="tease" title="别手抖" aria-label="别手抖">😈<span>别手抖</span></button>
         </div>
-        <span class="power-hint">拖动力度条 · 长按空格蓄力</span>
-      </div>
-      <button id="btn-focus" aria-pressed="false" title="按住屏息稳杆 [Shift]">
-        <span><svg><use href="#focus"/></svg>屏息稳杆 <kbd>Shift</kbd></span>
-        <span class="focus-track"><i id="focus-fill"></i></span>
-        <small>偏移 <span id="sway-indicator">0.00°</span></small>
-      </button>
-      <button id="btn-shoot"><svg><use href="#strike"/></svg>击球</button>
-    </footer>
+        <label class="distraction-switch" title="酒吧干扰彩蛋">
+          <input type="checkbox" id="distractions-enabled" checked aria-label="酒吧干扰彩蛋">
+          <span>酒吧干扰彩蛋</span>
+        </label>
+      </aside>
+      <footer class="control-dock glass">
+        <div class="equipment">
+          <button id="btn-cue" title="选择球杆" aria-haspopup="dialog"><svg><use href="#cue"/></svg><span id="cue-label">职业枫木杆</span></button>
+          <button id="btn-camera" title="切换视角"><svg><use href="#camera"/></svg><span id="camera-label">瞄准视角</span></button>
+          <button id="btn-chalk" title="打巧粉 (C)">
+            <span id="chalk-label">100%</span>
+            <meter id="chalk-gauge" min="0" max="100" value="100" aria-label="巧粉余量"></meter>
+            <span>打巧粉 <kbd>C</kbd></span>
+          </button>
+        </div>
+        <div class="spin-widget">
+          <div class="spin-header"><span class="widget-label">加塞</span><button id="btn-spin-reset" title="重置加塞">居中</button></div>
+          <div id="spin-pad" role="slider" aria-label="母球击打点" tabindex="0">
+            <div class="spin-ring"></div><div id="spin-dot"></div>
+          </div>
+        </div>
+        <div class="power-widget">
+          <div class="power-header">击球力度 <strong id="power-label">80%</strong></div>
+          <div id="power-bar" role="slider" aria-label="击球力度" aria-valuemin="5" aria-valuemax="100" tabindex="0">
+            <div id="power-fill"></div>
+          </div>
+          <span class="power-hint">拖动力度条 · 长按空格蓄力</span>
+        </div>
+        <button id="btn-focus" aria-pressed="false" title="按住屏息稳杆 [Shift]">
+          <span><svg><use href="#focus"/></svg>屏息稳杆 <kbd>Shift</kbd></span>
+          <span class="focus-track"><i id="focus-fill"></i></span>
+          <small id="bio-state"><span>♥ <b id="bpm-value">68</b> <span class="bpm-unit">BPM</span></span>
+            <span id="breath-label">吸气</span><span id="sway-indicator">0.00°</span></small>
+        </button>
+        <button id="btn-shoot"><svg><use href="#strike"/></svg>击球</button>
+      </footer>
+    </div>
   </div>
 
   <section id="replay-overlay" aria-label="精彩回放" hidden>
@@ -125,14 +152,26 @@
     </section>
   </div>
 
+  <div id="challenge-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="challenge-title" hidden>
+    <section class="modal-card glass">
+      <header><h2 id="challenge-title">残局挑战</h2><button id="btn-challenge-close" aria-label="关闭">×</button></header>
+      <div id="challenge-list"></div>
+      <button id="btn-copy-challenge">复制当前局面挑战码</button>
+      <input id="challenge-url" aria-label="挑战链接" readonly hidden>
+      <small id="challenge-status" role="status">分享链接后，对方可以从相同的球位开始练习。</small>
+    </section>
+  </div>
+
   <div id="help-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="help-modal-title" hidden>
     <section class="modal-card glass">
       <header><h2 id="help-modal-title">操作与规则</h2><button id="btn-help-close" aria-label="关闭">×</button></header>
       <dl>
         <dt>瞄准</dt><dd>拖动台面旋转瞄准方向，也可用 Q / E、A / D 或左右方向键。第一人称下左右拖动微调。</dd>
         <dt>视角</dt><dd>点击相机切换第一人称、瞄准、俯视和自由环绕。自由环绕下拖动旋转镜头，滚轮或双指缩放。</dd>
-        <dt>稳杆</dt><dd>按住 Shift 或「屏息稳杆」减少晃动，最多持续约 3 秒。松开后恢复体力。</dd>
-        <dt>加塞</dt><dd>拖动白球上的红点选择击打位置。上方跟球，下方缩杆，左右产生侧旋。</dd>
+        <dt>稳杆</dt><dd>按住 Shift 或「屏息稳杆」减少晃动。超过 2.4 秒会缺氧抖动，松开即可恢复呼吸。</dd>
+        <dt>加塞</dt><dd>拖动白球上的红点选择击打位置。上方跟球，下方缩杆，左右产生侧旋。新手瞄准线会显示加塞偏转。</dd>
+        <dt>巧粉</dt><dd>按 C 或点击「打巧粉」补满巧粉。余量不足 25% 时，大力击球或加塞容易呲杆。</dd>
+        <dt>酒吧</dt><dd>连续进球可提升热度，点击表情与观众互动。关闭「酒吧干扰彩蛋」可避免分心。</dd>
         <dt>击球</dt><dd>拖动力度条后点击「击球」，或长按空格蓄力，松开出杆。自由球时点击台面合法位置摆球。</dd>
         <dt>回放</dt><dd>精彩进球会自动慢放。按空格跳过，也可点击回放按钮重看上一杆。</dd>
       </dl>

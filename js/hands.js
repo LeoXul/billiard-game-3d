@@ -1,0 +1,644 @@
+// Articulated 3D Player Hands (Left Bridge Hand + Right Grip Hand)
+// Smooth PBR skin shading, tailored forearm cuffs, felt/rail bridge adaptation,
+// animated cue-tip chalking motion, and zero FPV/AIM sightline obstruction.
+
+import * as THREE from 'three';
+import { createChalkCubeTextures } from './textures.js';
+
+const clamp = THREE.MathUtils.clamp;
+const lerp = THREE.MathUtils.lerp;
+const smoothstep = THREE.MathUtils.smoothstep;
+
+// Subtle procedural skin micro-variation (warm knuckles & palm tint, zero external assets)
+function createSkinTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  const grad = ctx.createLinearGradient(0, 0, 0, size);
+  grad.addColorStop(0.0, '#e3ae8c');
+  grad.addColorStop(0.5, '#d9a07c');
+  grad.addColorStop(1.0, '#cc906c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle organic skin pore & warm subsurface blush speckles
+  for (let i = 0; i < 650; i++) {
+    const x = ((Math.sin(i * 127.1) * 43758.5453) % 1 + 1) % 1 * size;
+    const y = ((Math.sin(i * 311.7) * 43758.5453) % 1 + 1) % 1 * size;
+    const r = 1.0 + (((Math.sin(i * 74.7) * 43758.5453) % 1 + 1) % 1) * 2.5;
+    ctx.fillStyle = i % 2 === 0
+      ? 'rgba(255, 214, 190, 0.065)'
+      : 'rgba(155, 92, 66, 0.055)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+// Build a smooth articulated 3-phalanx finger chain from joint positions (in parent local space)
+function buildArticulatedFinger(points, radii, skinMat, nailMat, geometries) {
+  const fingerGroup = new THREE.Group();
+  const up = new THREE.Vector3(0, 1, 0);
+  const segVec = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    segVec.subVectors(b, a);
+    const len = segVec.length();
+    if (len < 1e-5) continue;
+
+    const rAvg = (radii[i] + radii[i + 1]) * 0.5;
+    const capGeo = new THREE.CapsuleGeometry(rAvg, Math.max(0.001, len - rAvg * 0.35), 8, 14);
+    geometries.push(capGeo);
+    const segMesh = new THREE.Mesh(capGeo, skinMat);
+    mid.addVectors(a, b).multiplyScalar(0.5);
+    segMesh.position.copy(mid);
+    segMesh.quaternion.setFromUnitVectors(up, segVec.clone().normalize());
+    segMesh.castShadow = true;
+    segMesh.receiveShadow = true;
+    fingerGroup.add(segMesh);
+
+    // Rounded knuckle/interphalangeal joint sphere for seamless smooth joints
+    const jGeo = new THREE.SphereGeometry(radii[i] * 1.03, 12, 10);
+    geometries.push(jGeo);
+    const jMesh = new THREE.Mesh(jGeo, skinMat);
+    jMesh.position.copy(a);
+    jMesh.castShadow = true;
+    fingerGroup.add(jMesh);
+  }
+
+  // Smooth rounded fingertip + subtle fingernail
+  const tip = points[points.length - 1];
+  const prev = points[points.length - 2];
+  const tipR = radii[radii.length - 1];
+  const tipGeo = new THREE.SphereGeometry(tipR, 12, 10);
+  geometries.push(tipGeo);
+  const tipMesh = new THREE.Mesh(tipGeo, skinMat);
+  tipMesh.position.copy(tip);
+  fingerGroup.add(tipMesh);
+
+  if (nailMat && prev) {
+    const dir = new THREE.Vector3().subVectors(tip, prev).normalize();
+    const nailGeo = new THREE.BoxGeometry(tipR * 1.25, tipR * 0.28, tipR * 1.45);
+    geometries.push(nailGeo);
+    const nail = new THREE.Mesh(nailGeo, nailMat);
+    nail.position.copy(tip).addScaledVector(dir, -tipR * 0.32);
+    nail.position.y += tipR * 0.72;
+    nail.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+    fingerGroup.add(nail);
+  }
+
+  return fingerGroup;
+}
+
+// Build wrist + forearm + crisp white shirt cuff + tailored dark lounge jacket sleeve + brass cufflink
+function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, brassMat, geometries, isLeft) {
+  const armGroup = new THREE.Group();
+  const dir = new THREE.Vector3().subVectors(endPos, startPos);
+  const totalLen = dir.length();
+  const unit = dir.clone().normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const q = new THREE.Quaternion().setFromUnitVectors(up, unit);
+
+  // 1. Bare skin wrist section (first 24% of forearm length)
+  const wristLen = totalLen * 0.24;
+  const wristGeo = new THREE.CylinderGeometry(0.029, 0.0255, wristLen, 18);
+  geometries.push(wristGeo);
+  const wristMesh = new THREE.Mesh(wristGeo, skinMat);
+  wristMesh.position.copy(startPos).addScaledVector(unit, wristLen * 0.5);
+  wristMesh.quaternion.copy(q);
+  wristMesh.scale.set(1.08, 1, 0.76);
+  wristMesh.castShadow = true;
+  wristMesh.receiveShadow = true;
+  armGroup.add(wristMesh);
+
+  // 2. Crisp white tailored shirt cuff peeking out beneath jacket sleeve
+  const cuffStart = wristLen * 0.88;
+  const cuffLen = 0.028;
+  const cuffGeo = new THREE.CylinderGeometry(0.0345, 0.0325, cuffLen, 20);
+  geometries.push(cuffGeo);
+  const cuffMesh = new THREE.Mesh(cuffGeo, shirtMat);
+  cuffMesh.position.copy(startPos).addScaledVector(unit, cuffStart + cuffLen * 0.5);
+  cuffMesh.quaternion.copy(q);
+  cuffMesh.scale.set(1.08, 1, 0.80);
+  cuffMesh.castShadow = true;
+  armGroup.add(cuffMesh);
+
+  // Subtle brushed brass cufflink on the outer side of the shirt cuff
+  const linkGeo = new THREE.CylinderGeometry(0.0042, 0.0042, 0.004, 12);
+  geometries.push(linkGeo);
+  const linkMesh = new THREE.Mesh(linkGeo, brassMat);
+  const sideOffset = isLeft ? -0.030 : 0.030;
+  linkMesh.position.copy(startPos).addScaledVector(unit, cuffStart + cuffLen * 0.45);
+  linkMesh.position.z += sideOffset;
+  linkMesh.rotation.x = Math.PI * 0.5;
+  armGroup.add(linkMesh);
+
+  // 3. Tailored dark wool jacket sleeve cuff & forearm
+  const sleeveStart = cuffStart + cuffLen * 0.65;
+  const sleeveLen = Math.max(0.10, totalLen - sleeveStart);
+  const sleeveGeo = new THREE.CylinderGeometry(0.046, 0.038, sleeveLen, 20);
+  geometries.push(sleeveGeo);
+  const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
+  sleeveMesh.position.copy(startPos).addScaledVector(unit, sleeveStart + sleeveLen * 0.5);
+  sleeveMesh.quaternion.copy(q);
+  sleeveMesh.scale.set(1.08, 1, 0.84);
+  sleeveMesh.castShadow = true;
+  sleeveMesh.receiveShadow = true;
+  armGroup.add(sleeveMesh);
+
+  // Smooth rounded sleeve end cap (prevents hollow view from any free-cam angle)
+  const capGeo = new THREE.SphereGeometry(0.045, 14, 10);
+  geometries.push(capGeo);
+  const capMesh = new THREE.Mesh(capGeo, sleeveMat);
+  capMesh.position.copy(endPos);
+  capMesh.scale.set(1.06, 0.65, 0.84);
+  armGroup.add(capMesh);
+
+  return armGroup;
+}
+
+export function createPlayerHands() {
+  const group = new THREE.Group();
+  group.name = 'PlayerHands';
+  group.visible = false;
+
+  const geometries = [];
+  const materials = [];
+  const textures = [];
+
+  const skinTex = createSkinTexture();
+  textures.push(skinTex);
+
+  const skinMat = new THREE.MeshPhysicalMaterial({
+    map: skinTex,
+    color: new THREE.Color(0xf2ccb0),
+    roughness: 0.54,
+    metalness: 0.0,
+    sheen: 0.30,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color(0xffd2b8),
+    clearcoat: 0.07,
+    clearcoatRoughness: 0.45,
+    envMapIntensity: 0.55,
+  });
+
+  const nailMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(0xebd2c4),
+    roughness: 0.24,
+    metalness: 0.0,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.16,
+  });
+
+  const shirtMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xede9df),
+    roughness: 0.82,
+    metalness: 0.0,
+  });
+
+  const sleeveMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(0x1b2029),
+    roughness: 0.86,
+    metalness: 0.02,
+    sheen: 0.35,
+    sheenRoughness: 0.82,
+    sheenColor: new THREE.Color(0x465266),
+  });
+
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xd2ad62),
+    roughness: 0.28,
+    metalness: 0.88,
+  });
+
+  // Master-style blue chalk cube textures for chalking animation
+  const chalkTex = createChalkCubeTextures();
+  textures.push(chalkTex.sideMap, chalkTex.topMap);
+
+  const chalkSideMat = new THREE.MeshStandardMaterial({
+    map: chalkTex.sideMap,
+    roughness: 0.82,
+    metalness: 0.0,
+  });
+  const chalkTopMat = new THREE.MeshStandardMaterial({
+    map: chalkTex.topMap,
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  const chalkBottomMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x14448c),
+    roughness: 0.85,
+  });
+
+  materials.push(skinMat, nailMat, shirtMat, sleeveMat, brassMat, chalkSideMat, chalkTopMat, chalkBottomMat);
+
+  // =========================================================================
+  // 1. LEFT BRIDGE HAND (左手架杆手)
+  //    Local frame: +X forward toward cue ball, +Y up, +Z player's right
+  //    Origin (0, 0, 0) = cue shaft cradle center
+  // =========================================================================
+  const bridgeRoot = new THREE.Group();
+  bridgeRoot.name = 'BridgeHandRoot';
+
+  const bridgeHand = new THREE.Group();
+  bridgeHand.name = 'BridgeHandMesh';
+  bridgeRoot.add(bridgeHand);
+
+  // Arched palm / metacarpal bridge body (sculpted smooth rounded dome sitting to the left & below shaft)
+  const palmGeo = new THREE.SphereGeometry(0.036, 18, 14);
+  geometries.push(palmGeo);
+  const palmMesh = new THREE.Mesh(palmGeo, skinMat);
+  palmMesh.position.set(-0.042, -0.020, -0.028);
+  palmMesh.scale.set(1.22, 0.44, 0.96);
+  palmMesh.rotation.set(0.08, 0.16, -0.10);
+  palmMesh.castShadow = true;
+  palmMesh.receiveShadow = true;
+  bridgeHand.add(palmMesh);
+
+  // Thenar (thumb-base) fleshy pad curving under the shaft from left toward right
+  const padGeo = new THREE.SphereGeometry(0.022, 14, 12);
+  geometries.push(padGeo);
+  const padMesh = new THREE.Mesh(padGeo, skinMat);
+  padMesh.position.set(-0.024, -0.021, -0.008);
+  padMesh.scale.set(1.18, 0.62, 0.88);
+  padMesh.castShadow = true;
+  bridgeHand.add(padMesh);
+
+  // Thumb forming the raised inner/right V-groove cradle wall (stays low at y <= +0.004!)
+  const bridgeThumb = buildArticulatedFinger(
+    [
+      new THREE.Vector3(-0.026, -0.022, -0.014),
+      new THREE.Vector3(-0.006, -0.011,  0.004),
+      new THREE.Vector3( 0.016, -0.006,  0.014),
+      new THREE.Vector3( 0.032, -0.012,  0.018),
+    ],
+    [0.0115, 0.0096, 0.0084, 0.0072],
+    skinMat,
+    nailMat,
+    geometries
+  );
+  bridgeHand.add(bridgeThumb);
+
+  // Index finger arching smoothly beside the left side of the cue shaft (classic low-profile pro bridge loop)
+  // Highest point stays below y = +0.008 so it NEVER obscures FPV or AIM sightline!
+  const bridgeIndex = buildArticulatedFinger(
+    [
+      new THREE.Vector3(-0.014, -0.014, -0.022),
+      new THREE.Vector3( 0.008, -0.004, -0.013),
+      new THREE.Vector3( 0.028, -0.015, -0.004),
+      new THREE.Vector3( 0.044, -0.031,  0.003),
+    ],
+    [0.0092, 0.0082, 0.0072, 0.0062],
+    skinMat,
+    nailMat,
+    geometries
+  );
+  bridgeHand.add(bridgeIndex);
+
+  // Middle finger splayed forward-left as primary tripod support onto felt/rail
+  const bridgeMiddle = buildArticulatedFinger(
+    [
+      new THREE.Vector3(-0.016, -0.015, -0.034),
+      new THREE.Vector3( 0.012, -0.012, -0.034),
+      new THREE.Vector3( 0.036, -0.023, -0.030),
+      new THREE.Vector3( 0.052, -0.034, -0.026),
+    ],
+    [0.0090, 0.0080, 0.0070, 0.0060],
+    skinMat,
+    nailMat,
+    geometries
+  );
+  bridgeHand.add(bridgeMiddle);
+
+  // Ring finger splayed gently outward-left resting on felt/rail
+  const bridgeRing = buildArticulatedFinger(
+    [
+      new THREE.Vector3(-0.024, -0.017, -0.044),
+      new THREE.Vector3( 0.002, -0.018, -0.048),
+      new THREE.Vector3( 0.024, -0.027, -0.049),
+      new THREE.Vector3( 0.038, -0.034, -0.048),
+    ],
+    [0.0084, 0.0074, 0.0065, 0.0056],
+    skinMat,
+    nailMat,
+    geometries
+  );
+  bridgeHand.add(bridgeRing);
+
+  // Pinky finger stabilizing outer-left tripod edge on felt/rail
+  const bridgePinky = buildArticulatedFinger(
+    [
+      new THREE.Vector3(-0.034, -0.020, -0.052),
+      new THREE.Vector3(-0.014, -0.024, -0.060),
+      new THREE.Vector3( 0.004, -0.030, -0.065),
+      new THREE.Vector3( 0.016, -0.035, -0.066),
+    ],
+    [0.0074, 0.0064, 0.0056, 0.0048],
+    skinMat,
+    nailMat,
+    geometries
+  );
+  bridgeHand.add(bridgePinky);
+
+  // Left wrist, forearm & tailored cuff angled cleanly back-left (away from centerline!)
+  const bridgeForearm = buildForearmWithCuff(
+    new THREE.Vector3(-0.070, -0.020, -0.034),
+    new THREE.Vector3(-0.300,  0.055, -0.175),
+    skinMat,
+    shirtMat,
+    sleeveMat,
+    brassMat,
+    geometries,
+    true
+  );
+  bridgeHand.add(bridgeForearm);
+
+  // Held Blue Chalk Cube (visible ONLY during chalkingProgress > 0, pinched near thumb/index tips)
+  const chalkCubeGeo = new THREE.BoxGeometry(0.023, 0.023, 0.023);
+  geometries.push(chalkCubeGeo);
+  const heldChalk = new THREE.Mesh(chalkCubeGeo, [
+    chalkSideMat, // +X
+    chalkSideMat, // -X
+    chalkTopMat,  // +Y (worn blue concave face)
+    chalkBottomMat, // -Y
+    chalkSideMat, // +Z
+    chalkSideMat, // -Z
+  ]);
+  heldChalk.name = 'HeldChalkCube';
+  // Oriented so the worn concave chalk face (-X in local chalk twist) meets the cue tip squarely
+  heldChalk.position.set(0.024, -0.004, 0.002);
+  heldChalk.rotation.z = Math.PI * 0.5;
+  heldChalk.castShadow = true;
+  heldChalk.visible = false;
+  bridgeHand.add(heldChalk);
+
+  group.add(bridgeRoot);
+
+  // =========================================================================
+  // 2. RIGHT GRIP HAND (右手握杆手)
+  //    Local frame: +X forward along cue, +Y up, +Z player's right
+  //    Origin (0, 0, 0) = cue butt grip center
+  // =========================================================================
+  const gripRoot = new THREE.Group();
+  gripRoot.name = 'GripHandRoot';
+
+  const gripHand = new THREE.Group();
+  gripHand.name = 'GripHandMesh';
+  gripRoot.add(gripHand);
+
+  // Palm & back of hand wrapped gracefully along the right-upper contour of the cue butt
+  const gripPalmGeo = new THREE.SphereGeometry(0.038, 18, 14);
+  geometries.push(gripPalmGeo);
+  const gripPalm = new THREE.Mesh(gripPalmGeo, skinMat);
+  gripPalm.position.set(-0.006, 0.006, 0.023);
+  gripPalm.scale.set(1.18, 0.88, 0.56);
+  gripPalm.rotation.set(-0.18, 0.06, 0.12);
+  gripPalm.castShadow = true;
+  gripPalm.receiveShadow = true;
+  gripHand.add(gripPalm);
+
+  // Thumb curving over top-left side of cue butt
+  const gripThumb = buildArticulatedFinger(
+    [
+      new THREE.Vector3( 0.014,  0.014,  0.018),
+      new THREE.Vector3( 0.028,  0.020,  0.004),
+      new THREE.Vector3( 0.032,  0.014, -0.012),
+      new THREE.Vector3( 0.026,  0.003, -0.018),
+    ],
+    [0.0115, 0.0098, 0.0085, 0.0074],
+    skinMat,
+    nailMat,
+    geometries
+  );
+  gripHand.add(gripThumb);
+
+  // Four curled fingers gripping naturally around the bottom & left side of the cue butt
+  const gripFingerSpecs = [
+    { x:  0.024, r: [0.0092, 0.0082, 0.0072, 0.0062] }, // Index
+    { x:  0.004, r: [0.0094, 0.0084, 0.0074, 0.0064] }, // Middle
+    { x: -0.016, r: [0.0088, 0.0078, 0.0068, 0.0058] }, // Ring
+    { x: -0.034, r: [0.0076, 0.0068, 0.0058, 0.0050] }, // Pinky
+  ];
+  for (const fs of gripFingerSpecs) {
+    const f = buildArticulatedFinger(
+      [
+        new THREE.Vector3(fs.x, -0.006,  0.024),
+        new THREE.Vector3(fs.x, -0.022,  0.012),
+        new THREE.Vector3(fs.x, -0.020, -0.010),
+        new THREE.Vector3(fs.x, -0.005, -0.018),
+      ],
+      fs.r,
+      skinMat,
+      nailMat,
+      geometries
+    );
+    gripHand.add(f);
+  }
+
+  // Right wrist & vertical pendulum forearm + crisp cuff & dark jacket sleeve
+  const gripForearm = buildForearmWithCuff(
+    new THREE.Vector3(-0.026, 0.026, 0.028),
+    new THREE.Vector3(-0.078, 0.285, 0.088),
+    skinMat,
+    shirtMat,
+    sleeveMat,
+    brassMat,
+    geometries,
+    false
+  );
+  gripHand.add(gripForearm);
+
+  group.add(gripRoot);
+
+  // Reusable scratch objects to keep update() 100% allocation-free at 60fps
+  const basisMat = new THREE.Matrix4();
+  const xAxis = new THREE.Vector3();
+  const yAxis = new THREE.Vector3();
+  const zAxis = new THREE.Vector3();
+  const bridgePos = new THREE.Vector3();
+  const chalkTargetPos = new THREE.Vector3();
+  const gripPos = new THREE.Vector3();
+  const flatDir = new THREE.Vector3();
+  const worldUp = new THREE.Vector3(0, 1, 0);
+
+  function update(params = {}) {
+    const {
+      cueBallPos,
+      angleRad = 0,
+      pullback = 0,
+      thrust = 0,
+      swayYaw = 0,
+      swayPitch = 0,
+      elevation = 0.058,
+      visible = false,
+      cameraMode = 'aim',
+      tableHalfW = 1.27,
+      tableHalfH = 0.635,
+      chalkingProgress = 0,
+    } = params;
+
+    if (
+      !visible ||
+      !cueBallPos ||
+      !Number.isFinite(cueBallPos.x) ||
+      !Number.isFinite(cueBallPos.z) ||
+      !Number.isFinite(angleRad)
+    ) {
+      group.visible = false;
+      return;
+    }
+
+    group.visible = true;
+
+    const isFpv = cameraMode === 'fpv';
+    const ballR = Number.isFinite(cueBallPos.y) && cueBallPos.y > 0.01 ? cueBallPos.y : 0.028575;
+    const effAngle = angleRad + (Number.isFinite(swayYaw) ? swayYaw : 0);
+    const elev = clamp(Number.isFinite(elevation) ? elevation : 0.058, 0.018, 0.48);
+
+    const dirX = Math.cos(effAngle);
+    const dirZ = Math.sin(effAngle);
+    const rightX = -dirZ;
+    const rightZ = dirX;
+
+    // Cue axis unit vectors (xAxis points forward along shaft toward cue ball;
+    // yAxis is perpendicular up; zAxis points to player's right)
+    const cosE = Math.cos(elev);
+    const sinE = Math.sin(elev);
+    xAxis.set(dirX * cosE, -sinE, dirZ * cosE).normalize();
+    zAxis.set(rightX, 0, rightZ).normalize();
+    yAxis.crossVectors(zAxis, xAxis).normalize();
+
+    // Exact cue tip world coordinates matching controls.js + table.js
+    const draw = Math.max(0, pullback || 0) - Math.max(0, thrust || 0);
+    const tipDist = Math.max(ballR * 0.92, ballR + 0.014 + draw);
+    const tipX = cueBallPos.x - dirX * tipDist + rightX * (swayYaw * 0.045);
+    const tipZ = cueBallPos.z - dirZ * tipDist + rightZ * (swayYaw * 0.045);
+    const tipY = Math.max(0.012, ballR + Math.max(0, draw) * Math.tan(elev) * 0.65 + (swayPitch || 0) * 0.08);
+
+    // -----------------------------------------------------------------------
+    // A. Bridge Hand Placement (~0.24..0.27m behind cue ball on felt or rail)
+    // -----------------------------------------------------------------------
+    const bridgeDist = clamp(0.25 + (isFpv ? 0.015 : 0), 0.22, 0.28);
+    const bx = cueBallPos.x - dirX * bridgeDist;
+    const bz = cueBallPos.z - dirZ * bridgeDist;
+
+    // Detect if bridge hand sits over the cushion/rail so it adapts smoothly!
+    const distPastW = Math.abs(bx) - (tableHalfW - 0.025);
+    const distPastH = Math.abs(bz) - (tableHalfH - 0.025);
+    const railBlend = clamp(Math.max(distPastW, distPastH) / 0.045, 0, 1);
+
+    // Natural cue shaft height at bridgeDist behind cue ball
+    const dAlongShaftAtBridge = Math.max(0.08, bridgeDist - tipDist);
+    const shaftYAtBridge = tipY + dAlongShaftAtBridge * Math.sin(elev);
+
+    // Surface height beneath bridge fingers: y=0 on felt, y=0.045 on rail top
+    const surfaceY = lerp(0.002, 0.046, railBlend);
+    // Keep bridge fingers resting cleanly on felt/rail while cradle meets the shaft
+    const cradleY = Math.max(surfaceY + 0.033, shaftYAtBridge - (isFpv ? 0.005 : 0.001));
+
+    // Slight left/down tuck in FPV guarantees the bridge hand NEVER blocks the sightline or cue ball
+    const fpvLateralTuck = isFpv ? -0.004 : 0;
+    bridgePos.set(
+      bx + rightX * fpvLateralTuck,
+      cradleY,
+      bz + rightZ * fpvLateralTuck
+    );
+
+    // Default horizontal bridge orientation aligned to cue yaw (subtle pitch for rail bridge)
+    flatDir.set(dirX, 0, dirZ);
+    basisMat.makeBasis(flatDir, worldUp, zAxis);
+    bridgeRoot.quaternion.setFromRotationMatrix(basisMat);
+    bridgeRoot.position.copy(bridgePos);
+
+    // Reset local chalk animation offsets
+    bridgeHand.position.set(0, 0, 0);
+    bridgeHand.rotation.set(0, 0, -railBlend * 0.14);
+
+    // -----------------------------------------------------------------------
+    // B. Animated Chalking Motion (chalkingProgress: 0 -> 1)
+    //    Bridge hand lifts holding the blue chalk cube and twists/brushes it onto the cue tip!
+    // -----------------------------------------------------------------------
+    const p = clamp(chalkingProgress || 0, 0, 1);
+    if (p > 0.001) {
+      const liftEnv = smoothstep(p, 0.0, 0.22) * (1 - smoothstep(p, 0.78, 1.0));
+      const rubEnv = smoothstep(p, 0.18, 0.30) * (1 - smoothstep(p, 0.72, 0.84));
+
+      // Place chalk cube directly onto the cue tip (slightly offset in FPV so sightline stays clean)
+      const tipForwardOffset = isFpv ? -0.014 : -0.010;
+      const tipSideOffset = isFpv ? -0.012 : 0.0;
+      chalkTargetPos.set(
+        tipX + dirX * tipForwardOffset + rightX * tipSideOffset,
+        tipY + (isFpv ? -0.006 : 0.004),
+        tipZ + dirZ * tipForwardOffset + rightZ * tipSideOffset
+      );
+
+      bridgeRoot.position.lerpVectors(bridgePos, chalkTargetPos, liftEnv);
+
+      // Lively twisting + circular brushing wrist motion across the leather tip
+      const twistPhase = p * Math.PI * 5.0; // 2.5 rhythmic chalk twists
+      const wristRoll = Math.sin(twistPhase) * 0.42 * rubEnv;
+      const scrubY = Math.cos(twistPhase * 2.0) * 0.0055 * rubEnv;
+      const scrubZ = Math.sin(twistPhase) * 0.0065 * rubEnv;
+      const scrubX = Math.sin(twistPhase * 1.5) * 0.004 * rubEnv;
+
+      bridgeHand.position.set(scrubX, scrubY, scrubZ);
+      bridgeHand.rotation.set(
+        -0.55 * liftEnv + wristRoll, // twist wrist around cue shaft axis (+X)
+         0.28 * liftEnv,             // angle palm inward so chalk faces tip
+        -0.18 * liftEnv              // natural ergonomic wrist pitch
+      );
+
+      heldChalk.visible = liftEnv > 0.08;
+      const cubeScale = 0.4 + 0.6 * liftEnv;
+      heldChalk.scale.setScalar(cubeScale);
+      heldChalk.rotation.x = Math.sin(twistPhase) * 0.35 * rubEnv;
+    } else {
+      heldChalk.visible = false;
+    }
+
+    // -----------------------------------------------------------------------
+    // C. Right Grip Hand Placement (synced with pullback, thrust, sway & elevation)
+    //    Hidden in FPV since grip hand sits behind/inside the FPV camera eye!
+    // -----------------------------------------------------------------------
+    gripRoot.visible = !isFpv;
+    if (gripRoot.visible) {
+      // Grip wrap sits ~1.10m behind the cue tip
+      const gripDistAlongCue = 1.10;
+      gripPos.set(tipX, tipY, tipZ).addScaledVector(xAxis, -gripDistAlongCue);
+      gripRoot.position.copy(gripPos);
+
+      basisMat.makeBasis(xAxis, yAxis, zAxis);
+      gripRoot.quaternion.setFromRotationMatrix(basisMat);
+
+      // Subtle natural wrist flex during pullback & forward thrust follow-through
+      const strokePitch = clamp((pullback || 0) * 0.25 - (thrust || 0) * 0.45, -0.18, 0.16);
+      gripHand.rotation.set(0, 0, strokePitch);
+    }
+  }
+
+  function dispose() {
+    for (const g of geometries) g.dispose();
+    for (const m of materials) m.dispose();
+    for (const t of textures) t.dispose();
+    geometries.length = 0;
+    materials.length = 0;
+    textures.length = 0;
+  }
+
+  return {
+    group,
+    update,
+    dispose,
+  };
+}

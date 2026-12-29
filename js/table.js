@@ -1,6 +1,7 @@
-// Photorealistic 3D Billiard Table (American 8-Ball & Snooker), Aramith Phenolic Balls,
-// Plush Tactile Worsted-Wool Baize, Selectable Custom 3D Cues, Sway-Aware Cue Rig,
-// Cue-Scaled Aiming Guide, and Upscale Billiard Bar Lounge with Animated Patrons.
+// Photorealistic 3D Billiard Table (Dynamic WPA 9ft 8-Ball & WPBSA 12ft Snooker Rebuild),
+// Aramith Phenolic Balls, Simonis 860 Worsted vs Strachan 6811 Directional Nap Baize,
+// Physical Blue Chalk Cubes & Dust Motes, Dramatic Clutch Spotlight, Articulated 3D Hands,
+// Selectable Custom 3D Cues, and Upscale Billiard Bar Lounge + Live Events Integration.
 
 import * as THREE from 'three';
 import * as CFG from './config.js';
@@ -18,68 +19,150 @@ import {
   createContactShadowTexture,
   createBilliardStudioEnv,
   createClubBackdropTexture,
+  createChalkCubeTextures,
+  createChalkDustTexture,
+  createChalkSmudgeTexture,
 } from './textures.js';
+import { createPlayerHands } from './hands.js';
 import { createBarScene } from './bar_scene.js';
+import { createBarEvents } from './events.js';
 
-// Safe contract constants with exact CONTRACT.md Section 1 fallbacks
-const BALL_RADIUS = CFG.BALL_RADIUS ?? 0.028575;
-const SNOOKER_BALL_RADIUS = CFG.SNOOKER_BALL_RADIUS ?? 0.02625;
-const TABLE_W = CFG.TABLE_W ?? 2.24;
-const TABLE_H = CFG.TABLE_H ?? 1.12;
-const HALF_W = CFG.HALF_W ?? TABLE_W / 2;
-const HALF_H = CFG.HALF_H ?? TABLE_H / 2;
-const HEAD_STRING_X = CFG.HEAD_STRING_X ?? -0.56;
-const CUE_START = CFG.CUE_START ?? { x: -0.56, z: 0 };
-const FOOT_SPOT = CFG.FOOT_SPOT ?? { x: 0.56, z: 0 };
-const SNOOKER_BAULK_X = CFG.SNOOKER_BAULK_X ?? -0.64;
-const SNOOKER_D_RADIUS = CFG.SNOOKER_D_RADIUS ?? 0.185;
-const SNOOKER_SPOTS = CFG.SNOOKER_SPOTS ?? {
-  yellow: { x: SNOOKER_BAULK_X, z:  SNOOKER_D_RADIUS },
-  green:  { x: SNOOKER_BAULK_X, z: -SNOOKER_D_RADIUS },
-  brown:  { x: SNOOKER_BAULK_X, z:  0 },
-  blue:   { x: 0,               z:  0 },
-  pink:   { x: 0.52,            z:  0 },
-  black:  { x: 0.92,            z:  0 },
-};
+const clamp = THREE.MathUtils.clamp;
+const lerp = THREE.MathUtils.lerp;
 
-const POCKETS = CFG.POCKETS ?? [
-  { id: 0, x: -HALF_W, z: -HALF_H,         corner: true,  captureR: 0.068 },
-  { id: 1, x: 0,       z: -HALF_H - 0.012, corner: false, captureR: 0.060 },
-  { id: 2, x: HALF_W,  z: -HALF_H,         corner: true,  captureR: 0.068 },
-  { id: 3, x: -HALF_W, z: HALF_H,          corner: true,  captureR: 0.068 },
-  { id: 4, x: 0,       z: HALF_H + 0.012,  corner: false, captureR: 0.060 },
-  { id: 5, x: HALF_W,  z: HALF_H,          corner: true,  captureR: 0.068 },
-];
+// Safe contract fallback matching CONTRACT.md Section 1 (WPA 9ft vs WPBSA 12ft)
+function resolveVariantSpec(variant = '8ball') {
+  const key = variant === 'snooker' ? 'snooker' : '8ball';
+  if (typeof CFG.getVariantSpec === 'function') {
+    const spec = CFG.getVariantSpec(key);
+    if (spec) return spec;
+  }
+  const isSnooker = key === 'snooker';
+  const tableW = isSnooker ? 3.569 : 2.54;
+  const tableH = isSnooker ? 1.778 : 1.27;
+  const halfW = tableW / 2;
+  const halfH = tableH / 2;
+  const pocketMouthCorner = isSnooker ? 0.088 : 0.114;
+  const pocketMouthSide = isSnooker ? 0.094 : 0.127;
+  const pocketCaptureCorner = isSnooker ? 0.045 : 0.059;
+  const pocketCaptureSide = isSnooker ? 0.047 : 0.063;
+  const knuckleR = isSnooker ? 0.024 : 0.013;
+  const pockets = Array.from({ length: 6 }, (_, id) => {
+    const sx = (id % 3) - 1;
+    const sz = id < 3 ? -1 : 1;
+    const isSide = sx === 0;
+    const x = sx * halfW;
+    const z = sz * halfH;
+    const shelf = isSnooker ? knuckleR : (isSide ? 0.012 : 0);
+    const offset = isSide ? shelf : shelf / Math.SQRT2;
+    return {
+      id,
+      x,
+      z,
+      isSide,
+      corner: !isSide,
+      mouth: isSide ? pocketMouthSide : pocketMouthCorner,
+      captureR: isSide ? pocketCaptureSide : pocketCaptureCorner,
+      knuckleR,
+      dropX: x + sx * offset,
+      dropZ: z + sz * offset,
+    };
+  });
+  if (isSnooker) {
+    const baulkX = -halfW + 0.737;
+    const dRadius = 0.292;
+    return {
+      variant: 'snooker',
+      tableW,
+      tableH,
+      halfW,
+      halfH,
+      ballCount: 22,
+      ballRadius: 0.02625,
+      ballMass: 0.142,
+      pocketMouthCorner,
+      pocketMouthSide,
+      pocketCaptureCorner,
+      pocketCaptureSide,
+      knuckleR,
+      cornerMouth: pocketMouthCorner / Math.SQRT2,
+      sideMouthHalf: pocketMouthSide / 2,
+      headStringX: baulkX,
+      baulkX,
+      dRadius,
+      spots: {
+        yellow: { x: baulkX, z: -dRadius },
+        brown:  { x: baulkX, z:  0 },
+        green:  { x: baulkX, z:  dRadius },
+        blue:   { x: 0,      z:  0 },
+        pink:   { x: halfW * 0.5, z: 0 },
+        black:  { x: halfW - 0.324, z: 0 },
+      },
+      cueStart: { x: baulkX - 0.12, z: 0.06 },
+      footSpot: { x: halfW * 0.5, z: 0 },
+      pockets,
+    };
+  }
+  return {
+    variant: '8ball',
+    tableW,
+    tableH,
+    halfW,
+    halfH,
+    ballCount: 16,
+    ballRadius: 0.028575,
+    ballMass: 0.170,
+    pocketMouthCorner,
+    pocketMouthSide,
+    pocketCaptureCorner,
+    pocketCaptureSide,
+    knuckleR,
+    cornerMouth: pocketMouthCorner / Math.SQRT2,
+    sideMouthHalf: pocketMouthSide / 2,
+    headStringX: -0.635,
+    baulkX: null,
+    dRadius: 0,
+    spots: {},
+    cueStart: { x: -0.635, z: 0 },
+    footSpot: { x: 0.635, z: 0 },
+    pockets,
+  };
+}
+
+const POOL_SPEC = resolveVariantSpec('8ball');
+const SNOOKER_SPEC = resolveVariantSpec('snooker');
+const POOL_BALL_RADIUS = POOL_SPEC.ballRadius;
+const SNOOKER_BALL_RADIUS = SNOOKER_SPEC.ballRadius;
 
 const FALLBACK_CUE_MAP = {
   house: {
     id: 'house', name: '酒吧公杆', tag: '均衡入门',
     maxSpeed: 5.8, aimLength: 0.75, deflectionLength: 0.22, tangentLength: 0.12,
-    spinControl: 0.72, swayFactor: 1.25,
+    spinControl: 0.72, swayFactor: 1.25, squirt: 0.042, chalkRetention: 0.85,
     style: { buttColor: '#5b341c', shaftColor: '#e7d3ad', wrapColor: '#1d1d22', ringColor: '#c89d54', tipColor: '#3b6aa0', metallic: 0.18 },
   },
   carbon_break: {
     id: 'carbon_break', name: '碳纤维冲球杆', tag: '暴力开球',
     maxSpeed: 7.8, aimLength: 0.95, deflectionLength: 0.26, tangentLength: 0.16,
-    spinControl: 0.80, swayFactor: 1.05,
+    spinControl: 0.80, swayFactor: 1.05, squirt: 0.012, chalkRetention: 0.90,
     style: { buttColor: '#14171d', shaftColor: '#222730', wrapColor: '#0c0e12', ringColor: '#38bdf8', tipColor: '#64748b', metallic: 0.55 },
   },
   pro_maple: {
     id: 'pro_maple', name: '职业枫木杆', tag: '精准加塞',
     maxSpeed: 6.4, aimLength: 1.55, deflectionLength: 0.48, tangentLength: 0.28,
-    spinControl: 1.00, swayFactor: 0.72,
+    spinControl: 1.00, swayFactor: 0.72, squirt: 0.024, chalkRetention: 1.00,
     style: { buttColor: '#2d1810', shaftColor: '#f2dfbc', wrapColor: '#27211d', ringColor: '#e5c158', tipColor: '#2563eb', metallic: 0.32 },
   },
   master_custom: {
     id: 'master_custom', name: '大师定制杆', tag: '超长瞄准',
     maxSpeed: 6.9, aimLength: 2.40, deflectionLength: 0.78, tangentLength: 0.44,
-    spinControl: 1.15, swayFactor: 0.45,
+    spinControl: 1.15, swayFactor: 0.45, squirt: 0.016, chalkRetention: 1.15,
     style: { buttColor: '#1a1118', shaftColor: '#f6e7c8', wrapColor: '#3b1d2a', ringColor: '#f5d061', tipColor: '#0ea5e9', metallic: 0.48 },
   },
   ash_snooker: {
     id: 'ash_snooker', name: '斯诺克白蜡杆', tag: '斯诺克专精',
     maxSpeed: 6.1, aimLength: 2.10, deflectionLength: 0.65, tangentLength: 0.36,
-    spinControl: 1.10, swayFactor: 0.52,
+    spinControl: 1.10, swayFactor: 0.52, squirt: 0.018, chalkRetention: 1.10,
     style: { buttColor: '#181512', shaftColor: '#efe1bf', wrapColor: '#4a2512', ringColor: '#d4af37', tipColor: '#1d4ed8', metallic: 0.38 },
   },
 };
@@ -100,71 +183,46 @@ function getSafeInitialRack(variant = '8ball') {
       return res;
     }
   }
-  if (variant === 'snooker') {
-    const r = SNOOKER_BALL_RADIUS;
-    const positions = [{ id: 0, x: SNOOKER_BAULK_X - 0.08, z: 0.06 }];
-    const spacing = r * 2.012;
-    const dx = spacing * Math.sqrt(3) / 2;
-    const apexX = SNOOKER_SPOTS.pink.x + 2 * r + 0.004;
-    let redId = 1;
-    for (let row = 0; row < 5; row++) {
-      for (let col = 0; col <= row; col++) {
-        positions.push({ id: redId++, x: apexX + row * dx, z: (col - row / 2) * spacing });
-      }
-    }
-    positions.push(
-      { id: 16, x: SNOOKER_SPOTS.yellow.x, z: SNOOKER_SPOTS.yellow.z },
-      { id: 17, x: SNOOKER_SPOTS.green.x,  z: SNOOKER_SPOTS.green.z },
-      { id: 18, x: SNOOKER_SPOTS.brown.x,  z: SNOOKER_SPOTS.brown.z },
-      { id: 19, x: SNOOKER_SPOTS.blue.x,   z: SNOOKER_SPOTS.blue.z },
-      { id: 20, x: SNOOKER_SPOTS.pink.x,   z: SNOOKER_SPOTS.pink.z },
-      { id: 21, x: SNOOKER_SPOTS.black.x,  z: SNOOKER_SPOTS.black.z }
-    );
-    return positions;
-  }
-  return CFG.getInitialRackPositions ? CFG.getInitialRackPositions() : [{ id: 0, x: CUE_START.x, z: CUE_START.z }];
+  const spec = resolveVariantSpec(variant);
+  return [{ id: 0, x: spec.cueStart.x, z: spec.cueStart.z }];
 }
 
-// Exact table & pocket jaw dimensions aligned with physics geometry
-const CORNER_MOUTH = 0.084;
-const SIDE_MOUTH_HALF = 0.066;
-const KNUCKLE_R = 0.012;
-
-const CUSH_H = 0.041;
+// Rail & cushion architectural constants
 const CUSH_D = 0.046;
 const RAIL_W = 0.088;
 const RAIL_TOP_Y = 0.046;
 const RAIL_BOT_Y = -0.016;
+const FLOOR_Y = -0.80;
+const CEILING_Y = 2.75;
+const LAMP_Y = 2.12;
 
-// Visual pocket well centers & radii (aligned to angled jaws & physics drop trajectories)
-const VISUAL_POCKETS = POCKETS.map((pk) => {
-  if (pk.corner) {
-    const sx = Math.sign(pk.x);
+// Derive visual pocket wells millimeter-for-millimeter from spec.pockets
+function computeVisualPockets(spec) {
+  const isSnooker = spec.variant === 'snooker';
+  return spec.pockets.map((pk) => {
+    const isCorner = pk.corner ?? !pk.isSide;
+    if (isCorner) {
+      const sx = Math.sign(pk.x);
+      const sz = Math.sign(pk.z);
+      const vx = isSnooker ? pk.dropX : sx * (spec.halfW + 0.012);
+      const vz = isSnooker ? pk.dropZ : sz * (spec.halfH + 0.012);
+      const holeR = isSnooker ? 0.0455 : 0.0560;
+      const shieldR = isSnooker ? 0.0492 : 0.0588;
+      const castR = isSnooker ? 0.0512 : 0.0608;
+      return { ...pk, corner: true, vx, vz, holeR, shieldR, castR };
+    }
     const sz = Math.sign(pk.z);
-    return {
-      ...pk,
-      vx: sx * (HALF_W + 0.012),
-      vz: sz * (HALF_H + 0.012),
-      holeR: 0.0558,
-      snookerHoleR: 0.0472,
-      shieldR: 0.0582,
-      castR: 0.060,
-    };
-  }
-  const sz = Math.sign(pk.z);
-  return {
-    ...pk,
-    vx: 0,
-    vz: sz * (HALF_H + 0.026),
-    holeR: 0.0522,
-    snookerHoleR: 0.0442,
-    shieldR: 0.0575,
-    castR: 0.0595,
-  };
-});
+    const vx = 0;
+    const vz = sz * (spec.halfH + (isSnooker ? 0.030 : 0.026));
+    const holeR = isSnooker ? 0.0445 : 0.0522;
+    const shieldR = isSnooker ? 0.0482 : 0.0575;
+    const castR = isSnooker ? 0.0502 : 0.0595;
+    return { ...pk, corner: false, vx, vz, holeR, shieldR, castR };
+  });
+}
 
 // ---------------------------------------------------------------------------
-// Geometry Builders
+// Parametric Geometry Builders (Supporting Both WPA 9ft & WPBSA 12ft Specs)
 // ---------------------------------------------------------------------------
 function createChamferedRailGeo(length, width = RAIL_W, topY = RAIL_TOP_Y, botY = RAIL_BOT_Y) {
   const hw = width * 0.5;
@@ -201,7 +259,7 @@ function createChamferedRailGeo(length, width = RAIL_W, topY = RAIL_TOP_Y, botY 
   return geo;
 }
 
-function buildFilletedFrontPolyline(B0, A0, A1, B1, radius = KNUCKLE_R, arcSegs = 10) {
+function buildFilletedFrontPolyline(B0, A0, A1, B1, radius, arcSegs = 12) {
   function filletCorner(Pprev, A, Pnext) {
     const tInX = A[0] - Pprev[0];
     const tInZ = A[1] - Pprev[1];
@@ -221,12 +279,14 @@ function buildFilletedFrontPolyline(B0, A0, A1, B1, radius = KNUCKLE_R, arcSegs 
 
     const dot = Math.max(-0.999, Math.min(0.999, nInX * nOutX + nInZ * nOutZ));
     const phi = Math.acos(dot);
-    const d = radius * Math.tan(phi * 0.5);
+    const maxD = Math.min(lenIn, lenOut) * 0.48;
+    const d = Math.min(radius * Math.tan(phi * 0.5), maxD);
+    const effR = d / Math.max(1e-4, Math.tan(phi * 0.5));
 
     const s1x = A[0] - uxIn * d;
     const s1z = A[1] - uzIn * d;
-    const cx = s1x - nInX * radius;
-    const cz = s1z - nInZ * radius;
+    const cx = s1x - nInX * effR;
+    const cz = s1z - nInZ * effR;
 
     const aStart = Math.atan2(nInZ, nInX);
     const aEnd = Math.atan2(nOutZ, nOutX);
@@ -240,7 +300,7 @@ function buildFilletedFrontPolyline(B0, A0, A1, B1, radius = KNUCKLE_R, arcSegs 
       const ang = aStart + delta * f;
       const nx = Math.cos(ang);
       const nz = Math.sin(ang);
-      arc.push({ x: cx + nx * radius, z: cz + nz * radius, nx, nz });
+      arc.push({ x: cx + nx * effR, z: cz + nz * effR, nx, nz });
     }
     return { arc, nIn: [nInX, nInZ], nOut: [nOutX, nOutZ] };
   }
@@ -256,16 +316,17 @@ function buildFilletedFrontPolyline(B0, A0, A1, B1, radius = KNUCKLE_R, arcSegs 
   return pts;
 }
 
-function createSweptK66CushionMesh(B0, A0, A1, B1, backAxis, backCoord, material) {
-  const curve = buildFilletedFrontPolyline(B0, A0, A1, B1, KNUCKLE_R, 10);
+function createSweptCushionMesh(B0, A0, A1, B1, backAxis, backCoord, knuckleR, cushH, material) {
+  const curve = buildFilletedFrontPolyline(B0, A0, A1, B1, knuckleR, knuckleR > 0.018 ? 14 : 10);
 
+  const noseRatio = cushH / 0.041;
   const profile = [
     [0.0102, 0.0000],
-    [0.0072, 0.0115],
-    [0.0012, 0.0315],
-    [0.0000, 0.0355],
-    [0.0016, 0.0386],
-    [0.0085, CUSH_H],
+    [0.0072, 0.0115 * noseRatio],
+    [0.0012, 0.0315 * noseRatio],
+    [0.0000, 0.0355 * noseRatio],
+    [0.0016, 0.0386 * noseRatio],
+    [0.0085, cushH],
   ];
 
   const nCurve = curve.length;
@@ -339,7 +400,7 @@ function createSweptK66CushionMesh(B0, A0, A1, B1, backAxis, backCoord, material
 
   const topGeo = new THREE.ShapeGeometry(topShape, 1);
   topGeo.rotateX(-Math.PI / 2);
-  topGeo.translate(0, CUSH_H, 0);
+  topGeo.translate(0, cushH, 0);
 
   const tPos = topGeo.attributes.position;
   const tUv = topGeo.attributes.uv;
@@ -362,21 +423,20 @@ function createSweptK66CushionMesh(B0, A0, A1, B1, backAxis, backCoord, material
   return group;
 }
 
-function createJawFacingLiner(A, B, nx, nz, material) {
+function createJawFacingLiner(A, B, nx, nz, cushH, material, startFrac = 0.34) {
   const dx = B[0] - A[0];
   const dz = B[1] - A[1];
   const totalLen = Math.hypot(dx, dz);
   const ux = dx / totalLen;
   const uz = dz / totalLen;
 
-  const startFrac = 0.34;
   const linerLen = totalLen * (1.0 - startFrac) + 0.002;
   const midFrac = (startFrac + 1.0) * 0.5;
   const mx = A[0] + dx * midFrac;
   const mz = A[1] + dz * midFrac;
 
   const thickness = 0.0038;
-  const height = CUSH_H - 0.0015;
+  const height = cushH - 0.0015;
 
   const shape = new THREE.Shape();
   shape.moveTo(-thickness * 0.5, 0.002);
@@ -408,19 +468,19 @@ function createJawFacingLiner(A, B, nx, nz, material) {
   return mesh;
 }
 
-function createCornerCastingMesh(sx, sz, material) {
-  const uIn = HALF_W + CUSH_D;
-  const uOut = HALF_W + CUSH_D + RAIL_W;
-  const vIn = HALF_H + CUSH_D;
-  const vOut = HALF_H + CUSH_D + RAIL_W;
-  const cornerR = 0.042;
+function createCornerCastingMesh(sx, sz, spec, cornerPk, uStart, vStart, material) {
+  const halfW = spec.halfW;
+  const halfH = spec.halfH;
+  const uIn = halfW + CUSH_D;
+  const uOut = halfW + CUSH_D + RAIL_W;
+  const vIn = halfH + CUSH_D;
+  const vOut = halfH + CUSH_D + RAIL_W;
+  const cornerR = spec.variant === 'snooker' ? 0.052 : 0.042;
 
-  const pCx = HALF_W + 0.012;
-  const pCz = HALF_H + 0.012;
-  const cutR = 0.0598;
+  const pCx = Math.abs(cornerPk.vx);
+  const pCz = Math.abs(cornerPk.vz);
+  const cutR = cornerPk.castR;
 
-  const uStart = 1.082;
-  const vStart = 0.522;
   const aLong = Math.atan2(vIn - pCz, uStart - pCx);
   const aShort = Math.atan2(vStart - pCz, uIn - pCx);
 
@@ -429,7 +489,7 @@ function createCornerCastingMesh(sx, sz, material) {
   pts.push([uStart, vOut]);
   pts.push([uOut - cornerR, vOut]);
 
-  const outerSegs = 12;
+  const outerSegs = 14;
   for (let i = 1; i <= outerSegs; i++) {
     const ang = Math.PI * 0.5 - (i / outerSegs) * (Math.PI * 0.5);
     pts.push([
@@ -440,7 +500,7 @@ function createCornerCastingMesh(sx, sz, material) {
   pts.push([uOut, vStart]);
   pts.push([uIn, vStart]);
 
-  const innerSegs = 20;
+  const innerSegs = 22;
   for (let i = 1; i < innerSegs; i++) {
     const ang = aShort + (i / innerSegs) * (aLong - aShort);
     pts.push([pCx + Math.cos(ang) * cutR, pCz + Math.sin(ang) * cutR]);
@@ -480,26 +540,26 @@ function createCornerCastingMesh(sx, sz, material) {
   return mesh;
 }
 
-function createSidePocketIronMesh(sz, material) {
-  const vIn = HALF_H + CUSH_D;
-  const vOut = HALF_H + CUSH_D + RAIL_W;
-  const halfSpan = 0.078;
+function createSidePocketIronMesh(sz, spec, sidePk, sideHalfSpan, material) {
+  const halfH = spec.halfH;
+  const vIn = halfH + CUSH_D;
+  const vOut = halfH + CUSH_D + RAIL_W;
 
-  const pCz = HALF_H + 0.026;
-  const cutR = 0.0595;
+  const pCz = Math.abs(sidePk.vz);
+  const cutR = sidePk.castR;
   const dxHit = Math.sqrt(Math.max(0.0001, cutR * cutR - (vIn - pCz) * (vIn - pCz)));
   const aRight = Math.atan2(vIn - pCz, dxHit);
   const aLeft = Math.atan2(vIn - pCz, -dxHit);
 
   const pts = [
-    [-halfSpan, vIn],
-    [-halfSpan, vOut],
-    [ halfSpan, vOut],
-    [ halfSpan, vIn],
+    [-sideHalfSpan, vIn],
+    [-sideHalfSpan, vOut],
+    [ sideHalfSpan, vOut],
+    [ sideHalfSpan, vIn],
     [ dxHit, vIn],
   ];
 
-  const arcSegs = 20;
+  const arcSegs = 22;
   for (let i = 1; i < arcSegs; i++) {
     const ang = aRight + (i / arcSegs) * (aLeft - aRight);
     pts.push([Math.cos(ang) * cutR, pCz + Math.sin(ang) * cutR]);
@@ -540,10 +600,10 @@ function createSidePocketIronMesh(sz, material) {
   return mesh;
 }
 
-function createFeltBedWithPocketHoles() {
-  const pad = 0.084;
-  const hw = HALF_W + pad;
-  const hh = HALF_H + pad;
+function createFeltBedWithPocketHoles(spec, visualPockets) {
+  const pad = 0.086;
+  const hw = spec.halfW + pad;
+  const hh = spec.halfH + pad;
   const shape = new THREE.Shape();
   shape.moveTo(-hw, -hh);
   shape.lineTo(hw, -hh);
@@ -551,7 +611,7 @@ function createFeltBedWithPocketHoles() {
   shape.lineTo(-hw, hh);
   shape.closePath();
 
-  for (const pk of VISUAL_POCKETS) {
+  for (const pk of visualPockets) {
     const hole = new THREE.Path();
     hole.absarc(pk.vx, -pk.vz, pk.holeR, 0, Math.PI * 2, true);
     shape.holes.push(hole);
@@ -570,7 +630,7 @@ function createFeltBedWithPocketHoles() {
   for (let i = 0; i < pos.count; i++) {
     const wx = pos.getX(i);
     const wz = pos.getZ(i);
-    uv.setXY(i, (wx + HALF_W) / TABLE_W, (wz + HALF_H) / TABLE_H);
+    uv.setXY(i, (wx + spec.halfW) / spec.tableW, (wz + spec.halfH) / spec.tableH);
   }
   uv.needsUpdate = true;
   geo.computeVertexNormals();
@@ -594,11 +654,30 @@ function createDiamondSightGeo(rx = 0.0074, rz = 0.0040, depth = 0.0012) {
   return geo;
 }
 
-function clampRayToTable(ox, oz, dx, dz, maxLen) {
-  const minX = -HALF_W + 0.006;
-  const maxX = HALF_W - 0.006;
-  const minZ = -HALF_H + 0.006;
-  const maxZ = HALF_H - 0.006;
+// Turned mahogany Snooker leg profile (authentic Victorian/WPBSA 12ft tournament leg)
+function createTurnedSnookerLegGeo() {
+  const pts = [
+    new THREE.Vector2(0.044, 0.00),
+    new THREE.Vector2(0.056, 0.025),
+    new THREE.Vector2(0.052, 0.055),
+    new THREE.Vector2(0.042, 0.095),
+    new THREE.Vector2(0.062, 0.195),
+    new THREE.Vector2(0.072, 0.305),
+    new THREE.Vector2(0.060, 0.420),
+    new THREE.Vector2(0.074, 0.495),
+    new THREE.Vector2(0.064, 0.545),
+    new THREE.Vector2(0.078, 0.620),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 20);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function clampRayToTable(ox, oz, dx, dz, maxLen, halfW, halfH) {
+  const minX = -halfW + 0.006;
+  const maxX = halfW - 0.006;
+  const minZ = -halfH + 0.006;
+  const maxZ = halfH - 0.006;
   let tMax = maxLen;
 
   if (Math.abs(dx) > 1e-6) {
@@ -610,6 +689,20 @@ function clampRayToTable(ox, oz, dx, dz, maxLen) {
     if (tz >= 0 && tz < tMax) tMax = tz;
   }
   return Math.max(0.01, tMax);
+}
+
+// Cleanly dispose geometries inside a rebuilt container without touching shared materials
+function disposeGroupGeometries(rootGroup) {
+  const seen = new Set();
+  rootGroup.traverse((obj) => {
+    if (obj.geometry && !seen.has(obj.geometry)) {
+      seen.add(obj.geometry);
+      obj.geometry.dispose();
+    }
+  });
+  while (rootGroup.children.length > 0) {
+    rootGroup.remove(rootGroup.children[0]);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -699,7 +792,6 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
     metalness: 0.0,
   });
 
-  // 1a. Chalked leather tip crown
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.0001, 0.0000),
     new THREE.Vector2(0.0029, 0.0005),
@@ -707,28 +799,20 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
     new THREE.Vector2(0.0060, 0.0036),
     new THREE.Vector2(0.00615, 0.0052),
   ], tipMat));
-
-  // 1b. Layered leather tip base
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.00615, 0.0052),
     new THREE.Vector2(0.00622, 0.0088),
   ], leatherBaseMat));
-
-  // 2. White phenolic / brass ferrule
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.00622, 0.0088),
     new THREE.Vector2(0.00642, 0.032),
   ], ferruleMat));
-
-  // 3. Pro-taper shaft
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.00642, 0.032),
     new THREE.Vector2(0.00685, 0.24),
     new THREE.Vector2(0.0086,  0.52),
     new THREE.Vector2(0.0108,  0.770),
   ], shaftMat));
-
-  // 4. Joint collar & metallic ringwork
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.0108, 0.770),
     new THREE.Vector2(0.01095, 0.784),
@@ -753,26 +837,18 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
     new THREE.Vector2(0.01125, 0.816),
     new THREE.Vector2(0.01130, 0.822),
   ], ivoryRingMat));
-
-  // 5. Inlaid forearm
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.01130, 0.822),
     new THREE.Vector2(0.01275, 1.010),
   ], forearmMat));
-
-  // Upper wrap decorative accent ring
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.01275, 1.010),
     new THREE.Vector2(0.01284, 1.019),
   ], ringMat));
-
-  // 6. Grip wrap
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.01284, 1.019),
     new THREE.Vector2(0.01455, 1.275),
   ], wrapMat));
-
-  // Lower wrap decorative accent rings
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.01455, 1.275),
     new THREE.Vector2(0.01464, 1.284),
@@ -781,14 +857,10 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
     new THREE.Vector2(0.01464, 1.284),
     new THREE.Vector2(0.01470, 1.290),
   ], ivoryRingMat));
-
-  // 7. High-gloss butt sleeve
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.01470, 1.290),
     new THREE.Vector2(0.01545, 1.402),
   ], buttMat));
-
-  // 8. Decorative butt ring + butt cap
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.01545, 1.402),
     new THREE.Vector2(0.01552, 1.410),
@@ -797,8 +869,6 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
     new THREE.Vector2(0.01552, 1.410),
     new THREE.Vector2(0.01565, 1.430),
   ], ivoryRingMat));
-
-  // 9. Contoured rubber bumper
   cueGroup.add(latheSegment([
     new THREE.Vector2(0.01565, 1.430),
     new THREE.Vector2(0.0144,  1.445),
@@ -857,10 +927,9 @@ function buildAimGuide() {
   const cueGlowLine = new THREE.Line(cueGlowGeo, cueGlowMat);
   cueGlowLine.renderOrder = 5;
 
-  // Translucent ghost ball silhouette + crisp contact ring (scales dynamically per variant)
   const ghostGroup = new THREE.Group();
   const ghostSphere = new THREE.Mesh(
-    new THREE.SphereGeometry(BALL_RADIUS * 0.99, 28, 20),
+    new THREE.SphereGeometry(POOL_BALL_RADIUS * 0.99, 28, 20),
     new THREE.MeshPhysicalMaterial({
       color: 0xfbf8f0,
       transparent: true,
@@ -874,7 +943,7 @@ function buildAimGuide() {
   );
   ghostSphere.renderOrder = 7;
 
-  const ghostRingGeo = new THREE.RingGeometry(BALL_RADIUS * 0.92, BALL_RADIUS * 1.03, 48);
+  const ghostRingGeo = new THREE.RingGeometry(POOL_BALL_RADIUS * 0.92, POOL_BALL_RADIUS * 1.03, 48);
   ghostRingGeo.rotateX(-Math.PI / 2);
   const ghostRing = new THREE.Mesh(
     ghostRingGeo,
@@ -886,7 +955,7 @@ function buildAimGuide() {
       depthWrite: false,
     })
   );
-  ghostRing.position.y = -BALL_RADIUS + 0.0018;
+  ghostRing.position.y = -POOL_BALL_RADIUS + 0.0018;
   ghostRing.renderOrder = 6;
 
   const ghostCenterGeo = new THREE.CircleGeometry(0.0032, 16);
@@ -900,7 +969,7 @@ function buildAimGuide() {
       depthWrite: false,
     })
   );
-  ghostCenter.position.y = -BALL_RADIUS + 0.0019;
+  ghostCenter.position.y = -POOL_BALL_RADIUS + 0.0019;
   ghostCenter.renderOrder = 6;
 
   ghostGroup.add(ghostSphere, ghostRing, ghostCenter);
@@ -967,7 +1036,9 @@ function buildAimGuide() {
 // ---------------------------------------------------------------------------
 export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   // 1. Warm upscale billiards bar atmosphere & 3-shade overhead lamp PMREM reflections
-  scene.background = new THREE.Color(0x0b0806);
+  const normalBgColor = new THREE.Color(0x0b0806);
+  const clutchBgColor = new THREE.Color(0x040303);
+  scene.background = normalBgColor.clone();
   scene.fog = new THREE.Fog(0x0c0907, 9.5, 24.0);
 
   if (renderer) {
@@ -976,42 +1047,74 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     scene.environment = createBilliardStudioEnv(renderer);
   }
 
-  // Lighting: 3-shade overhead 4200K billiard light rig + subtle grazing rim light
-  // that reveals the plush worsted-wool felt nap & glossy phenolic ball clearcoat
-  const hemiLight = new THREE.HemisphereLight(0xf2e4d0, 0x16120d, 0.48);
+  // Base lighting rig (smoothly modulated during dramatic clutch spotlight mode!)
+  const BASE_HEMI = 0.48;
+  const BASE_KEY = 1.58;
+  const BASE_SHADE = 2.45;
+  const BASE_RIM = 0.38;
+  const BASE_COOL = 0.24;
+
+  const hemiLight = new THREE.HemisphereLight(0xf2e4d0, 0x16120d, BASE_HEMI);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xfff3df, 1.58);
+  const keyLight = new THREE.DirectionalLight(0xfff3df, BASE_KEY);
   keyLight.position.set(0.05, 3.15, 0.16);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 1.2;
-  keyLight.shadow.camera.far = 5.2;
-  keyLight.shadow.camera.left = -1.55;
-  keyLight.shadow.camera.right = 1.55;
-  keyLight.shadow.camera.top = 0.95;
-  keyLight.shadow.camera.bottom = -0.95;
+  keyLight.shadow.camera.far = 5.6;
   keyLight.shadow.bias = -0.0003;
   keyLight.shadow.normalBias = 0.010;
   scene.add(keyLight);
 
-  const shadePositions = [-0.72, 0.0, 0.72];
-  for (const sx of shadePositions) {
-    const shadeSpot = new THREE.SpotLight(0xfff1db, 2.45, 4.6, Math.PI * 0.35, 0.72, 1.45);
-    shadeSpot.position.set(sx, 1.58, 0.0);
-    shadeSpot.target.position.set(sx * 0.85, 0.0, 0.0);
+  const shadeSpots = [];
+  for (let i = 0; i < 3; i++) {
+    const shadeSpot = new THREE.SpotLight(0xfff1db, BASE_SHADE, 5.2, Math.PI * 0.36, 0.72, 1.40);
+    shadeSpot.position.set((i - 1) * 0.72, 1.62, 0.0);
+    shadeSpot.target.position.set((i - 1) * 0.65, 0.0, 0.0);
     scene.add(shadeSpot);
     scene.add(shadeSpot.target);
+    shadeSpots.push(shadeSpot);
   }
 
-  // Subtle warm grazing rim + cool fill to accentuate phenolic balls & plush wool nap sheen
-  const warmRim = new THREE.DirectionalLight(0xffd7ad, 0.38);
+  const warmRim = new THREE.DirectionalLight(0xffd7ad, BASE_RIM);
   warmRim.position.set(2.2, 1.35, 2.1);
   scene.add(warmRim);
 
-  const coolFill = new THREE.DirectionalLight(0xc8dcf2, 0.24);
+  const coolFill = new THREE.DirectionalLight(0xc8dcf2, BASE_COOL);
   coolFill.position.set(-2.3, 1.65, -1.9);
   scene.add(coolFill);
+
+  // Dramatic Clutch Spotlight (focused warm tournament beam + subtle volumetric cone)
+  const clutchSpot = new THREE.SpotLight(0xffe6b6, 0.0, 6.2, Math.PI * 0.22, 0.74, 1.15);
+  clutchSpot.position.set(0, 2.35, 0);
+  clutchSpot.target.position.set(0, 0, 0);
+  scene.add(clutchSpot);
+  scene.add(clutchSpot.target);
+
+  const clutchConeGeo = new THREE.ConeGeometry(0.92, 2.42, 32, 1, true);
+  clutchConeGeo.translate(0, -1.21, 0);
+  const clutchConeMat = new THREE.MeshBasicMaterial({
+    color: 0xffe4aa,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const clutchCone = new THREE.Mesh(clutchConeGeo, clutchConeMat);
+  clutchCone.name = 'ClutchSpotlightCone';
+  clutchCone.position.set(0, 2.35, 0);
+  clutchCone.visible = false;
+  clutchCone.renderOrder = 9;
+  scene.add(clutchCone);
+
+  let spotlightActive = false;
+  let spotlightBlend = 0;
+  const spotlightTargetGoal = new THREE.Vector3(0, 0, 0);
+  const spotlightTargetCurr = new THREE.Vector3(0, 0, 0);
+  const coneAimVec = new THREE.Vector3();
+  const negYAxis = new THREE.Vector3(0, -1, 0);
 
   // Outer fallback backdrop dome far behind the bar walls
   const clubTex = createClubBackdropTexture();
@@ -1021,10 +1124,11 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   );
   scene.add(roomDome);
 
-  // Initialize Upscale Billiard Bar & Lounge + Animated Walking Patrons
+  // Initialize Upscale Billiard Bar Lounge + Live Events Engine
   const barScene = createBarScene(scene);
+  const barEvents = createBarEvents(barScene, scene);
 
-  // 2. Procedural textures (pre-cache both '8ball' and 'snooker' plush wool baize sets)
+  // 2. Procedural textures (pre-cache both '8ball' 9ft Simonis & 'snooker' 12ft Strachan sets)
   const clothTexByVariant = {
     '8ball': createClothTextures('8ball'),
     snooker: createClothTextures('snooker'),
@@ -1037,10 +1141,13 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   const brushedBronzeTex = createBrushedBronzeTexture();
   const defaultCueButtTex = createCueButtTexture();
   const contactShadowTex = createContactShadowTexture();
+  const chalkCubeTex = createChalkCubeTextures();
+  const chalkDustTex = createChalkDustTexture();
+  const chalkSmudgeTex = createChalkSmudgeTexture();
 
   const initialCloth = clothTexByVariant[initialVariant === 'snooker' ? 'snooker' : '8ball'];
 
-  // UPGRADED Felt Material: MeshPhysicalMaterial with tactile worsted-wool fuzz/nap
+  // Shared PBR Materials
   const mats = {
     feltBed: new THREE.MeshPhysicalMaterial({
       map: initialCloth.bedMap,
@@ -1091,6 +1198,19 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       reflectivity: 0.75,
       envMapIntensity: 0.62,
     }),
+    mahoganyFrame: new THREE.MeshPhysicalMaterial({
+      map: walnutTex.map,
+      bumpMap: walnutTex.bumpMap,
+      bumpScale: 0.0018,
+      roughnessMap: walnutTex.roughnessMap,
+      color: new THREE.Color(0xb66a54),
+      roughness: 0.34,
+      metalness: 0.04,
+      clearcoat: 0.74,
+      clearcoatRoughness: 0.18,
+      reflectivity: 0.82,
+      envMapIntensity: 0.72,
+    }),
     apronWood: new THREE.MeshPhysicalMaterial({
       map: walnutTex.map,
       bumpMap: walnutTex.bumpMap,
@@ -1101,6 +1221,17 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       clearcoat: 0.58,
       clearcoatRoughness: 0.24,
       envMapIntensity: 0.80,
+    }),
+    mahoganyApron: new THREE.MeshPhysicalMaterial({
+      map: walnutTex.map,
+      bumpMap: walnutTex.bumpMap,
+      bumpScale: 0.0020,
+      color: new THREE.Color(0x7c3e2e),
+      roughness: 0.32,
+      metalness: 0.05,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.18,
+      envMapIntensity: 0.86,
     }),
     revealDark: new THREE.MeshStandardMaterial({
       color: new THREE.Color(0x140e0b),
@@ -1115,6 +1246,14 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       clearcoat: 0.42,
       clearcoatRoughness: 0.28,
     }),
+    mahoganyLeg: new THREE.MeshPhysicalMaterial({
+      map: walnutTex.map,
+      color: new THREE.Color(0x5b281c),
+      roughness: 0.30,
+      metalness: 0.06,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.20,
+    }),
     bronzeCasting: new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0x5c5042),
       roughnessMap: brushedBronzeTex,
@@ -1127,11 +1266,22 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       envMapIntensity: 1.10,
     }),
     brassTrim: new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0xc29f59),
+      color: new THREE.Color(0xc8a45a),
       roughnessMap: brushedBronzeTex,
-      roughness: 0.32,
-      metalness: 0.88,
-      envMapIntensity: 1.15,
+      roughness: 0.28,
+      metalness: 0.90,
+      envMapIntensity: 1.20,
+    }),
+    snookerBrassJaw: new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(0xdab664),
+      roughnessMap: brushedBronzeTex,
+      bumpMap: brushedBronzeTex,
+      bumpScale: 0.0010,
+      roughness: 0.24,
+      metalness: 0.92,
+      clearcoat: 0.32,
+      clearcoatRoughness: 0.20,
+      envMapIntensity: 1.32,
     }),
     pocketBlack: new THREE.MeshBasicMaterial({
       color: new THREE.Color(0x010102),
@@ -1149,6 +1299,12 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       envMapIntensity: 0.72,
       side: THREE.DoubleSide,
     }),
+    snookerCottonNet: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xdad1bc),
+      roughness: 0.88,
+      metalness: 0.0,
+      wireframe: true,
+    }),
     sightPearl: new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xf2ecdc),
       roughness: 0.12,
@@ -1159,341 +1315,604 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       iridescenceIOR: 1.35,
       envMapIntensity: 1.25,
     }),
-  };
-
-  // 3. Build Billiard Table Group
-  const tableGroup = new THREE.Group();
-  tableGroup.name = 'BilliardTable';
-
-  const outerHalfW = HALF_W + CUSH_D + RAIL_W;
-  const outerHalfH = HALF_H + CUSH_D + RAIL_W;
-  const outerW = outerHalfW * 2;
-  const outerH = outerHalfH * 2;
-
-  // 3a. Solid walnut pedestal legs with brushed-brass collars & feet
-  const legGeo = new THREE.BoxGeometry(0.132, 0.62, 0.132);
-  const legCollarGeo = new THREE.BoxGeometry(0.138, 0.014, 0.138);
-  const footGeo = new THREE.CylinderGeometry(0.056, 0.064, 0.042, 24);
-  const legOffsets = [
-    [-outerW * 0.40, -0.47, -outerH * 0.36],
-    [ outerW * 0.40, -0.47, -outerH * 0.36],
-    [-outerW * 0.40, -0.47,  outerH * 0.36],
-    [ outerW * 0.40, -0.47,  outerH * 0.36],
-  ];
-  for (const [lx, ly, lz] of legOffsets) {
-    const leg = new THREE.Mesh(legGeo, mats.legDark);
-    leg.position.set(lx, ly, lz);
-    leg.castShadow = true;
-    leg.receiveShadow = true;
-    tableGroup.add(leg);
-
-    const collar = new THREE.Mesh(legCollarGeo, mats.brassTrim);
-    collar.position.set(lx, -0.74, lz);
-    tableGroup.add(collar);
-
-    const foot = new THREE.Mesh(footGeo, mats.brassTrim);
-    foot.position.set(lx, -0.78, lz);
-    tableGroup.add(foot);
-  }
-
-  // 3b. Tactile wool baize bed with 6 true pocket openings (top surface at y = 0)
-  const bed = new THREE.Mesh(createFeltBedWithPocketHoles(), mats.feltBed);
-  bed.receiveShadow = true;
-  tableGroup.add(bed);
-
-  // 3c. Subtle variant-specific crisp baize overlay markers (supplementing the 2048x1024 bedMap)
-  const eightBallMarkingsGroup = new THREE.Group();
-  eightBallMarkingsGroup.name = 'EightBallMarkings';
-  const headLineGeo = new THREE.PlaneGeometry(0.0018, TABLE_H - 0.016);
-  headLineGeo.rotateX(-Math.PI / 2);
-  const headLine = new THREE.Mesh(
-    headLineGeo,
-    new THREE.MeshBasicMaterial({
-      color: 0xd9eee0,
+    markingsOverlay: new THREE.MeshBasicMaterial({
+      color: 0xe6f4ec,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.28,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
-    })
-  );
-  headLine.position.set(HEAD_STRING_X, 0.0004, 0);
-  headLine.renderOrder = 1;
-  eightBallMarkingsGroup.add(headLine);
-  tableGroup.add(eightBallMarkingsGroup);
+    }),
+    lampShadeOuter: new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(0x0d4f2b),
+      roughness: 0.24,
+      metalness: 0.18,
+      clearcoat: 0.82,
+      clearcoatRoughness: 0.14,
+      side: THREE.FrontSide,
+    }),
+    lampShadeInner: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xfaf4e4),
+      emissive: new THREE.Color(0xffdfa8),
+      emissiveIntensity: 0.85,
+      roughness: 0.45,
+      side: THREE.BackSide,
+    }),
+    lampBulb: new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xfff4dd),
+    }),
+    chalkSide: new THREE.MeshStandardMaterial({
+      map: chalkCubeTex.sideMap,
+      roughness: 0.82,
+      metalness: 0.0,
+    }),
+    chalkTop: new THREE.MeshStandardMaterial({
+      map: chalkCubeTex.topMap,
+      roughness: 0.94,
+      metalness: 0.0,
+    }),
+    chalkBottom: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x14448c),
+      roughness: 0.86,
+      metalness: 0.0,
+    }),
+    chalkSmudge: new THREE.MeshBasicMaterial({
+      map: chalkSmudgeTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+  };
 
-  // 3d. Under-cabinet walnut apron & hollow perimeter shadow reveal
-  const revealH = 0.135;
-  const revealY = -0.084;
-  const revealLongGeo = new THREE.BoxGeometry(outerW - 0.04, revealH, 0.022);
-  const revealShortGeo = new THREE.BoxGeometry(0.022, revealH, outerH - 0.08);
-  for (const sz of [-1, 1]) {
-    const rb = new THREE.Mesh(revealLongGeo, mats.revealDark);
-    rb.position.set(0, revealY, sz * (outerHalfH - 0.022));
-    tableGroup.add(rb);
-  }
-  for (const sx of [-1, 1]) {
-    const rb = new THREE.Mesh(revealShortGeo, mats.revealDark);
-    rb.position.set(sx * (outerHalfW - 0.022), revealY, 0);
-    tableGroup.add(rb);
-  }
-
-  const apron = new THREE.Mesh(
-    new THREE.BoxGeometry(outerW - 0.06, 0.15, outerH - 0.06),
-    mats.apronWood
-  );
-  apron.position.set(0, -0.228, 0);
-  apron.castShadow = true;
-  apron.receiveShadow = true;
-  tableGroup.add(apron);
-
-  const apronTrim = new THREE.Mesh(
-    new THREE.BoxGeometry(outerW - 0.052, 0.010, outerH - 0.052),
-    mats.brassTrim
-  );
-  apronTrim.position.set(0, -0.295, 0);
-  tableGroup.add(apronTrim);
-
-  // 3e. Segmented chamfered walnut outer rails
-  const longRailLen = 1.016;
-  const longRailGeo = createChamferedRailGeo(longRailLen, RAIL_W, RAIL_TOP_Y, RAIL_BOT_Y);
-  const longRailCenterZ = HALF_H + CUSH_D + RAIL_W * 0.5;
-
-  const longRailDefs = [
-    { pos: [-0.580, 0, -longRailCenterZ], rotY: Math.PI },
-    { pos: [ 0.580, 0, -longRailCenterZ], rotY: Math.PI },
-    { pos: [-0.580, 0,  longRailCenterZ], rotY: 0 },
-    { pos: [ 0.580, 0,  longRailCenterZ], rotY: 0 },
-  ];
-  for (const rd of longRailDefs) {
-    const m = new THREE.Mesh(longRailGeo, mats.frameWood);
-    m.position.set(...rd.pos);
-    m.rotation.y = rd.rotY;
-    m.castShadow = true;
-    m.receiveShadow = true;
-    tableGroup.add(m);
-  }
-
-  const shortRailLen = 1.056;
-  const shortRailGeo = createChamferedRailGeo(shortRailLen, RAIL_W, RAIL_TOP_Y, RAIL_BOT_Y);
-  const shortRailCenterX = HALF_W + CUSH_D + RAIL_W * 0.5;
-
-  const shortRailDefs = [
-    { pos: [-shortRailCenterX, 0, 0], rotY: -Math.PI / 2 },
-    { pos: [ shortRailCenterX, 0, 0], rotY:  Math.PI / 2 },
-  ];
-  for (const rd of shortRailDefs) {
-    const m = new THREE.Mesh(shortRailGeo, mats.frameWood);
-    m.position.set(...rd.pos);
-    m.rotation.y = rd.rotY;
-    m.castShadow = true;
-    m.receiveShadow = true;
-    tableGroup.add(m);
-  }
-
-  // 3f. Six beveled K66 emerald baize cushions + jaw facing liners
-  const cornerLongA = HALF_W - CORNER_MOUTH;
-  const cornerLongB = HALF_W - 0.022;
-  const cornerJawOutZ = HALF_H + 0.056;
-
-  const cornerShortA = HALF_H - CORNER_MOUTH;
-  const cornerShortB = HALF_H - 0.022;
-  const cornerJawOutX = HALF_W + 0.056;
-
-  const sideA = SIDE_MOUTH_HALF;
-  const sideB = 0.054;
-  const sideJawOutZ = HALF_H + 0.058;
-
-  const longBackZ = HALF_H + CUSH_D + 0.002;
-  const shortBackX = HALF_W + CUSH_D + 0.002;
-
-  const cushionSpecs = [
-    {
-      B0: [-cornerLongB, -cornerJawOutZ],
-      A0: [-cornerLongA, -HALF_H],
-      A1: [-sideA,       -HALF_H],
-      B1: [-sideB,       -sideJawOutZ],
-      axis: 'z',
-      back: -longBackZ,
-    },
-    {
-      B0: [ sideB,       -sideJawOutZ],
-      A0: [ sideA,       -HALF_H],
-      A1: [ cornerLongA, -HALF_H],
-      B1: [ cornerLongB, -cornerJawOutZ],
-      axis: 'z',
-      back: -longBackZ,
-    },
-    {
-      B0: [ cornerLongB,  cornerJawOutZ],
-      A0: [ cornerLongA,  HALF_H],
-      A1: [ sideA,        HALF_H],
-      B1: [ sideB,        sideJawOutZ],
-      axis: 'z',
-      back:  longBackZ,
-    },
-    {
-      B0: [-sideB,        sideJawOutZ],
-      A0: [-sideA,        HALF_H],
-      A1: [-cornerLongA,  HALF_H],
-      B1: [-cornerLongB,  cornerJawOutZ],
-      axis: 'z',
-      back:  longBackZ,
-    },
-    {
-      B0: [-cornerJawOutX,  cornerShortB],
-      A0: [-HALF_W,         cornerShortA],
-      A1: [-HALF_W,        -cornerShortA],
-      B1: [-cornerJawOutX, -cornerShortB],
-      axis: 'x',
-      back: -shortBackX,
-    },
-    {
-      B0: [ cornerJawOutX, -cornerShortB],
-      A0: [ HALF_W,        -cornerShortA],
-      A1: [ HALF_W,         cornerShortA],
-      B1: [ cornerJawOutX,  cornerShortB],
-      axis: 'x',
-      back:  shortBackX,
-    },
-  ];
-
-  for (const cs of cushionSpecs) {
-    tableGroup.add(createSweptK66CushionMesh(cs.B0, cs.A0, cs.A1, cs.B1, cs.axis, cs.back, mats.feltCushion));
-
-    const dx0 = cs.A0[0] - cs.B0[0];
-    const dz0 = cs.A0[1] - cs.B0[1];
-    const l0 = Math.hypot(dx0, dz0);
-    tableGroup.add(createJawFacingLiner(cs.A0, cs.B0, -dz0 / l0, dx0 / l0, mats.jawFacingRubber));
-
-    const dx1 = cs.B1[0] - cs.A1[0];
-    const dz1 = cs.B1[1] - cs.A1[1];
-    const l1 = Math.hypot(dx1, dz1);
-    tableGroup.add(createJawFacingLiner(cs.A1, cs.B1, -dz1 / l1, dx1 / l1, mats.jawFacingRubber));
-  }
-
-  // 3g. Six Pocket Assemblies + Snooker Tight-Pocket Visual Reducer Rings
-  const pocketDepth = 0.145;
-  const snookerPocketReducersGroup = new THREE.Group();
-  snookerPocketReducersGroup.name = 'SnookerPocketReducers';
-
-  for (const pk of VISUAL_POCKETS) {
-    const g = new THREE.Group();
-    const r = pk.holeR;
-
-    const well = new THREE.Mesh(
-      new THREE.CylinderGeometry(r * 1.005, r * 0.90, pocketDepth, 32, 1, true),
-      mats.pocketBlack
-    );
-    well.position.y = -pocketDepth * 0.5 + 0.0005;
-
-    const bottomGeo = new THREE.CircleGeometry(r * 0.94, 28);
-    bottomGeo.rotateX(-Math.PI / 2);
-    const bottom = new THREE.Mesh(bottomGeo, mats.pocketBlack);
-    bottom.position.y = -pocketDepth + 0.002;
-
-    const lipGeo = new THREE.RingGeometry(r * 0.97, r * 1.04, 32);
-    lipGeo.rotateX(-Math.PI / 2);
-    const lip = new THREE.Mesh(lipGeo, mats.jawFacingRubber);
-    lip.position.y = 0.00055;
-
-    const shieldH = 0.056;
-    const shieldArc = pk.corner ? Math.PI * 1.06 : Math.PI * 0.94;
-    const shield = new THREE.Mesh(
-      new THREE.CylinderGeometry(pk.shieldR, pk.shieldR * 0.985, shieldH, 28, 1, true, 0, shieldArc),
-      mats.pocketLeather
-    );
-    shield.position.y = shieldH * 0.5 - 0.003;
-    shield.castShadow = true;
-    shield.receiveShadow = true;
-
-    const rimGeo = new THREE.TorusGeometry(pk.shieldR, 0.0042, 10, 28, shieldArc);
-    rimGeo.rotateX(Math.PI / 2);
-    const rim = new THREE.Mesh(rimGeo, mats.pocketLeather);
-    rim.position.y = shieldH - 0.003;
-    rim.castShadow = true;
-
-    if (pk.corner) {
-      const sx = Math.sign(pk.x);
-      const sz = Math.sign(pk.z);
-      shield.rotation.y = Math.atan2(sx, sz) - shieldArc * 0.5;
-      rim.rotation.y = shieldArc * 0.5 - Math.atan2(sz, sx);
-      tableGroup.add(createCornerCastingMesh(sx, sz, mats.bronzeCasting));
-    } else {
-      const sz = Math.sign(pk.z);
-      shield.rotation.y = (sz > 0 ? 0 : Math.PI) - shieldArc * 0.5;
-      rim.rotation.y = shieldArc * 0.5 - Math.atan2(sz, 0);
-      tableGroup.add(createSidePocketIronMesh(sz, mats.bronzeCasting));
-    }
-
-    g.add(well, bottom, lip, shield, rim);
-    g.position.set(pk.vx, 0, pk.vz);
-    tableGroup.add(g);
-
-    // Snooker tighter-mouth visual pocket collar (narrows aperture from holeR to snookerHoleR)
-    const reducer = new THREE.Group();
-    reducer.position.set(pk.vx, 0, pk.vz);
-
-    const baizeCollarGeo = new THREE.RingGeometry(pk.snookerHoleR, r * 1.03, 32);
-    baizeCollarGeo.rotateX(-Math.PI / 2);
-    const baizeCollar = new THREE.Mesh(baizeCollarGeo, mats.feltCushion);
-    baizeCollar.position.y = 0.00075;
-
-    const brassLipGeo = new THREE.TorusGeometry(pk.snookerHoleR + 0.0018, 0.0022, 8, 28);
-    brassLipGeo.rotateX(Math.PI / 2);
-    const brassLip = new THREE.Mesh(brassLipGeo, mats.brassTrim);
-    brassLip.position.y = 0.0012;
-
-    const innerWell = new THREE.Mesh(
-      new THREE.CylinderGeometry(pk.snookerHoleR, pk.snookerHoleR * 0.92, pocketDepth * 0.7, 24, 1, true),
-      mats.pocketBlack
-    );
-    innerWell.position.y = -pocketDepth * 0.35 + 0.0007;
-
-    reducer.add(baizeCollar, brassLip, innerWell);
-    snookerPocketReducersGroup.add(reducer);
-  }
-  tableGroup.add(snookerPocketReducersGroup);
-
-  // 3h. 18 Inlaid Mother-of-Pearl & Brushed-Brass Diamond Sights along walnut rails
-  const bezelGeoLong = createDiamondSightGeo(0.0104, 0.0056, 0.0010);
-  const pearlGeoLong = createDiamondSightGeo(0.0080, 0.0042, 0.0014);
-  const bezelGeoShort = createDiamondSightGeo(0.0104, 0.0056, 0.0010);
-  const pearlGeoShort = createDiamondSightGeo(0.0080, 0.0042, 0.0014);
-  bezelGeoShort.rotateY(Math.PI / 2);
-  pearlGeoShort.rotateY(Math.PI / 2);
-
-  const sightY = RAIL_TOP_Y + 0.0004;
-  const longSightXs = [
-    -HALF_W * 0.75, -HALF_W * 0.5, -HALF_W * 0.25,
-     HALF_W * 0.25,  HALF_W * 0.5,  HALF_W * 0.75,
-  ];
-  const shortSightZs = [-HALF_H * 0.5, 0, HALF_H * 0.5];
-
-  const sightsGroup = new THREE.Group();
-  for (const sx of longSightXs) {
-    for (const sz of [-longRailCenterZ, longRailCenterZ]) {
-      const b = new THREE.Mesh(bezelGeoLong, mats.brassTrim);
-      b.position.set(sx, sightY, sz);
-      const p = new THREE.Mesh(pearlGeoLong, mats.sightPearl);
-      p.position.set(sx, sightY + 0.00025, sz);
-      sightsGroup.add(b, p);
-    }
-  }
-  for (const sz of shortSightZs) {
-    for (const sx of [-shortRailCenterX, shortRailCenterX]) {
-      const b = new THREE.Mesh(bezelGeoShort, mats.brassTrim);
-      b.position.set(sx, sightY, sz);
-      const p = new THREE.Mesh(pearlGeoShort, mats.sightPearl);
-      p.position.set(sx, sightY + 0.00025, sz);
-      sightsGroup.add(b, p);
-    }
-  }
-  tableGroup.add(sightsGroup);
+  // 3. Dynamic Table Group + Overhead 3-Shade Lamp Group
+  const tableGroup = new THREE.Group();
+  tableGroup.name = 'BilliardTable';
   scene.add(tableGroup);
 
-  // 4. Dual Variant Ball Pools (16 American 8-Ball + 22 Authentic Snooker Balls)
-  // UPGRADED Ball Materials: MeshPhysicalMaterial with clearcoat 1.0, clearcoatRoughness 0.045, roughness 0.10
+  const tableStructureGroup = new THREE.Group();
+  tableStructureGroup.name = 'TableStructure';
+  tableGroup.add(tableStructureGroup);
+
+  const overheadLampGroup = new THREE.Group();
+  overheadLampGroup.name = 'OverheadThreeShadeLamp';
+  scene.add(overheadLampGroup);
+
+  let currentSpec = resolveVariantSpec(initialVariant);
+  let visualPockets = computeVisualPockets(currentSpec);
+
+  // Build / Rebuild Complete 9ft WPA or 12ft WPBSA Tournament Table + Scaled 3-Shade Lamp
+  function rebuildTableForSpec(spec) {
+    disposeGroupGeometries(tableStructureGroup);
+    disposeGroupGeometries(overheadLampGroup);
+
+    const isSnooker = spec.variant === 'snooker';
+    const halfW = spec.halfW;
+    const halfH = spec.halfH;
+    const cornerMouth = spec.cornerMouth ?? (spec.pocketMouthCorner / Math.SQRT2);
+    const sideMouthHalf = spec.sideMouthHalf ?? (spec.pocketMouthSide / 2);
+    const knuckleR = spec.knuckleR ?? (isSnooker ? 0.024 : 0.013);
+    const cushH = isSnooker ? 0.0385 : 0.041;
+
+    visualPockets = computeVisualPockets(spec);
+
+    const outerHalfW = halfW + CUSH_D + RAIL_W;
+    const outerHalfH = halfH + CUSH_D + RAIL_W;
+    const outerW = outerHalfW * 2;
+    const outerH = outerHalfH * 2;
+
+    const railWoodMat = isSnooker ? mats.mahoganyFrame : mats.frameWood;
+    const apronMat = isSnooker ? mats.mahoganyApron : mats.apronWood;
+    const castingMat = isSnooker ? mats.snookerBrassJaw : mats.bronzeCasting;
+
+    // 3a. Legs: 4 Solid Walnut Pedestal Legs (9ft WPA) vs 8 Turned Mahogany Legs (12ft WPBSA)
+    if (isSnooker) {
+      const turnedLegGeo = createTurnedSnookerLegGeo();
+      const brassCapGeo = new THREE.CylinderGeometry(0.050, 0.056, 0.036, 20);
+      const legXs = [-outerW * 0.43, -outerW * 0.145, outerW * 0.145, outerW * 0.43];
+      const legZs = [-outerH * 0.37, outerH * 0.37];
+      for (const lx of legXs) {
+        for (const lz of legZs) {
+          const leg = new THREE.Mesh(turnedLegGeo, mats.mahoganyLeg);
+          leg.position.set(lx, FLOOR_Y + 0.032, lz);
+          leg.castShadow = true;
+          leg.receiveShadow = true;
+          tableStructureGroup.add(leg);
+
+          const foot = new THREE.Mesh(brassCapGeo, mats.brassTrim);
+          foot.position.set(lx, FLOOR_Y + 0.018, lz);
+          tableStructureGroup.add(foot);
+        }
+      }
+    } else {
+      const legGeo = new THREE.BoxGeometry(0.138, 0.62, 0.138);
+      const legCollarGeo = new THREE.BoxGeometry(0.146, 0.014, 0.146);
+      const footGeo = new THREE.CylinderGeometry(0.058, 0.066, 0.042, 24);
+      const legOffsets = [
+        [-outerW * 0.40, -0.47, -outerH * 0.36],
+        [ outerW * 0.40, -0.47, -outerH * 0.36],
+        [-outerW * 0.40, -0.47,  outerH * 0.36],
+        [ outerW * 0.40, -0.47,  outerH * 0.36],
+      ];
+      for (const [lx, ly, lz] of legOffsets) {
+        const leg = new THREE.Mesh(legGeo, mats.legDark);
+        leg.position.set(lx, ly, lz);
+        leg.castShadow = true;
+        leg.receiveShadow = true;
+        tableStructureGroup.add(leg);
+
+        const collar = new THREE.Mesh(legCollarGeo, mats.brassTrim);
+        collar.position.set(lx, -0.74, lz);
+        tableStructureGroup.add(collar);
+
+        const foot = new THREE.Mesh(footGeo, mats.brassTrim);
+        foot.position.set(lx, -0.78, lz);
+        tableStructureGroup.add(foot);
+      }
+    }
+
+    // 3b. Slate & Baize Bed with 6 Exact Pocket Openings (y = 0)
+    const bed = new THREE.Mesh(createFeltBedWithPocketHoles(spec, visualPockets), mats.feltBed);
+    bed.receiveShadow = true;
+    tableStructureGroup.add(bed);
+
+    // 3c. Millimeter-Accurate Variant Markings Overlay (WPBSA D-zone + 6 spots vs WPA headstring)
+    if (isSnooker) {
+      const baulkLineGeo = new THREE.PlaneGeometry(0.0020, spec.tableH - 0.016);
+      baulkLineGeo.rotateX(-Math.PI / 2);
+      const baulkLine = new THREE.Mesh(baulkLineGeo, mats.markingsOverlay);
+      baulkLine.position.set(spec.baulkX, 0.00045, 0);
+      baulkLine.renderOrder = 1;
+      tableStructureGroup.add(baulkLine);
+
+      // Semi-circle D-zone extending into x <= baulkX (radius = 0.292m)
+      const dRingGeo = new THREE.RingGeometry(spec.dRadius - 0.0011, spec.dRadius + 0.0011, 48, 1, Math.PI * 0.5, Math.PI);
+      dRingGeo.rotateX(-Math.PI / 2);
+      const dRing = new THREE.Mesh(dRingGeo, mats.markingsOverlay);
+      dRing.position.set(spec.baulkX, 0.00046, 0);
+      dRing.renderOrder = 1;
+      tableStructureGroup.add(dRing);
+
+      // 6 official WPBSA color spots
+      const spotGeo = new THREE.RingGeometry(0.0030, 0.0048, 20);
+      spotGeo.rotateX(-Math.PI / 2);
+      for (const sp of Object.values(spec.spots || {})) {
+        if (!sp) continue;
+        const sm = new THREE.Mesh(spotGeo, mats.markingsOverlay);
+        sm.position.set(sp.x, 0.00048, sp.z);
+        sm.renderOrder = 1;
+        tableStructureGroup.add(sm);
+      }
+    } else {
+      const headLineGeo = new THREE.PlaneGeometry(0.0018, spec.tableH - 0.016);
+      headLineGeo.rotateX(-Math.PI / 2);
+      const headLine = new THREE.Mesh(headLineGeo, mats.markingsOverlay);
+      headLine.position.set(spec.headStringX, 0.00042, 0);
+      headLine.renderOrder = 1;
+      tableStructureGroup.add(headLine);
+    }
+
+    // 3d. Under-cabinet Apron, Brass Trim & Perimeter Shadow Reveal
+    const revealH = 0.135;
+    const revealY = -0.084;
+    const revealLongGeo = new THREE.BoxGeometry(outerW - 0.04, revealH, 0.022);
+    const revealShortGeo = new THREE.BoxGeometry(0.022, revealH, outerH - 0.08);
+    for (const sz of [-1, 1]) {
+      const rb = new THREE.Mesh(revealLongGeo, mats.revealDark);
+      rb.position.set(0, revealY, sz * (outerHalfH - 0.022));
+      tableStructureGroup.add(rb);
+    }
+    for (const sx of [-1, 1]) {
+      const rb = new THREE.Mesh(revealShortGeo, mats.revealDark);
+      rb.position.set(sx * (outerHalfW - 0.022), revealY, 0);
+      tableStructureGroup.add(rb);
+    }
+
+    const apronH = isSnooker ? 0.185 : 0.15;
+    const apronY = isSnooker ? -0.244 : -0.228;
+    const apron = new THREE.Mesh(
+      new THREE.BoxGeometry(outerW - 0.06, apronH, outerH - 0.06),
+      apronMat
+    );
+    apron.position.set(0, apronY, 0);
+    apron.castShadow = true;
+    apron.receiveShadow = true;
+    tableStructureGroup.add(apron);
+
+    const apronTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(outerW - 0.052, 0.011, outerH - 0.052),
+      mats.brassTrim
+    );
+    apronTrim.position.set(0, apronY - apronH * 0.5 + 0.010, 0);
+    tableStructureGroup.add(apronTrim);
+
+    if (isSnooker) {
+      // Upper mahogany cabinet molding trim band
+      const upperTrim = new THREE.Mesh(
+        new THREE.BoxGeometry(outerW - 0.050, 0.008, outerH - 0.050),
+        mats.brassTrim
+      );
+      upperTrim.position.set(0, apronY + apronH * 0.5 - 0.012, 0);
+      tableStructureGroup.add(upperTrim);
+    }
+
+    // 3e. Parametric Corner Castings, Side Pocket Irons & Segmented Chamfered Outer Rails
+    const cornerPkRef = visualPockets.find((p) => p.corner);
+    const sidePkRef = visualPockets.find((p) => !p.corner);
+
+    const uIn = halfW + CUSH_D;
+    const vIn = halfH + CUSH_D;
+    const pCx = Math.abs(cornerPkRef.vx);
+    const pCz = Math.abs(cornerPkRef.vz);
+    const cCutR = cornerPkRef.castR;
+    const dxCornerCut = Math.sqrt(Math.max(0.0001, cCutR * cCutR - (vIn - pCz) * (vIn - pCz)));
+    const dyCornerCut = Math.sqrt(Math.max(0.0001, cCutR * cCutR - (uIn - pCx) * (uIn - pCx)));
+    const uStart = pCx - dxCornerCut - 0.022;
+    const vStart = pCz - dyCornerCut - 0.022;
+
+    const sCutR = sidePkRef.castR;
+    const pCzSide = Math.abs(sidePkRef.vz);
+    const dxSideCut = Math.sqrt(Math.max(0.0001, sCutR * sCutR - (vIn - pCzSide) * (vIn - pCzSide)));
+    const sideHalfSpan = dxSideCut + 0.024;
+
+    const longRailLen = Math.max(0.2, (uStart - sideHalfSpan) + 0.006);
+    const longRailMidX = (uStart + sideHalfSpan) * 0.5;
+    const longRailCenterZ = halfH + CUSH_D + RAIL_W * 0.5;
+    const longRailGeo = createChamferedRailGeo(longRailLen, RAIL_W, RAIL_TOP_Y, RAIL_BOT_Y);
+
+    const longRailDefs = [
+      { pos: [-longRailMidX, 0, -longRailCenterZ], rotY: Math.PI },
+      { pos: [ longRailMidX, 0, -longRailCenterZ], rotY: Math.PI },
+      { pos: [-longRailMidX, 0,  longRailCenterZ], rotY: 0 },
+      { pos: [ longRailMidX, 0,  longRailCenterZ], rotY: 0 },
+    ];
+    for (const rd of longRailDefs) {
+      const m = new THREE.Mesh(longRailGeo, railWoodMat);
+      m.position.set(...rd.pos);
+      m.rotation.y = rd.rotY;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      tableStructureGroup.add(m);
+    }
+
+    const shortRailLen = Math.max(0.2, vStart * 2 + 0.006);
+    const shortRailCenterX = halfW + CUSH_D + RAIL_W * 0.5;
+    const shortRailGeo = createChamferedRailGeo(shortRailLen, RAIL_W, RAIL_TOP_Y, RAIL_BOT_Y);
+
+    const shortRailDefs = [
+      { pos: [-shortRailCenterX, 0, 0], rotY: -Math.PI / 2 },
+      { pos: [ shortRailCenterX, 0, 0], rotY:  Math.PI / 2 },
+    ];
+    for (const rd of shortRailDefs) {
+      const m = new THREE.Mesh(shortRailGeo, railWoodMat);
+      m.position.set(...rd.pos);
+      m.rotation.y = rd.rotY;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      tableStructureGroup.add(m);
+    }
+
+    // 3f. Six Cushions & 12 Jaws (Exact Physics Alignment: K66 Beveled Pool vs L77 Rounded Snooker)
+    const cornerLongA = halfW - cornerMouth;
+    const cornerLongB = halfW - 0.022;
+    const cornerJawOutZ = halfH + 0.056;
+
+    const cornerShortA = halfH - cornerMouth;
+    const cornerShortB = halfH - 0.022;
+    const cornerJawOutX = halfW + 0.056;
+
+    const sideA = sideMouthHalf;
+    const sideB = sideMouthHalf - 0.012;
+    const sideJawOutZ = halfH + 0.058;
+
+    const longBackZ = halfH + CUSH_D + 0.002;
+    const shortBackX = halfW + CUSH_D + 0.002;
+
+    const cushionSpecs = [
+      {
+        B0: [-cornerLongB, -cornerJawOutZ],
+        A0: [-cornerLongA, -halfH],
+        A1: [-sideA,       -halfH],
+        B1: [-sideB,       -sideJawOutZ],
+        axis: 'z',
+        back: -longBackZ,
+      },
+      {
+        B0: [ sideB,       -sideJawOutZ],
+        A0: [ sideA,       -halfH],
+        A1: [ cornerLongA, -halfH],
+        B1: [ cornerLongB, -cornerJawOutZ],
+        axis: 'z',
+        back: -longBackZ,
+      },
+      {
+        B0: [ cornerLongB,  cornerJawOutZ],
+        A0: [ cornerLongA,  halfH],
+        A1: [ sideA,        halfH],
+        B1: [ sideB,        sideJawOutZ],
+        axis: 'z',
+        back:  longBackZ,
+      },
+      {
+        B0: [-sideB,        sideJawOutZ],
+        A0: [-sideA,        halfH],
+        A1: [-cornerLongA,  halfH],
+        B1: [-cornerLongB,  cornerJawOutZ],
+        axis: 'z',
+        back:  longBackZ,
+      },
+      {
+        B0: [-cornerJawOutX,  cornerShortB],
+        A0: [-halfW,          cornerShortA],
+        A1: [-halfW,         -cornerShortA],
+        B1: [-cornerJawOutX, -cornerShortB],
+        axis: 'x',
+        back: -shortBackX,
+      },
+      {
+        B0: [ cornerJawOutX, -cornerShortB],
+        A0: [ halfW,         -cornerShortA],
+        A1: [ halfW,          cornerShortA],
+        B1: [ cornerJawOutX,  cornerShortB],
+        axis: 'x',
+        back:  shortBackX,
+      },
+    ];
+
+    const jawLinerMat = isSnooker ? mats.snookerBrassJaw : mats.jawFacingRubber;
+    const jawStartFrac = isSnooker ? 0.56 : 0.34;
+    for (const cs of cushionSpecs) {
+      tableStructureGroup.add(
+        createSweptCushionMesh(cs.B0, cs.A0, cs.A1, cs.B1, cs.axis, cs.back, knuckleR, cushH, mats.feltCushion)
+      );
+
+      const dx0 = cs.A0[0] - cs.B0[0];
+      const dz0 = cs.A0[1] - cs.B0[1];
+      const l0 = Math.hypot(dx0, dz0);
+      tableStructureGroup.add(createJawFacingLiner(cs.A0, cs.B0, -dz0 / l0, dx0 / l0, cushH, jawLinerMat, jawStartFrac));
+
+      const dx1 = cs.B1[0] - cs.A1[0];
+      const dz1 = cs.B1[1] - cs.A1[1];
+      const l1 = Math.hypot(dx1, dz1);
+      tableStructureGroup.add(createJawFacingLiner(cs.A1, cs.B1, -dz1 / l1, dx1 / l1, cushH, jawLinerMat, jawStartFrac));
+    }
+
+    // 3g. Six Pocket Assemblies (Beveled Pool Drop Wells vs Rounded Brass Snooker Jaws + Net)
+    const pocketDepth = 0.148;
+    for (const pk of visualPockets) {
+      const g = new THREE.Group();
+      const r = pk.holeR;
+
+      const well = new THREE.Mesh(
+        new THREE.CylinderGeometry(r * 1.005, r * 0.90, pocketDepth, 32, 1, true),
+        mats.pocketBlack
+      );
+      well.position.y = -pocketDepth * 0.5 + 0.0005;
+
+      const bottomGeo = new THREE.CircleGeometry(r * 0.94, 28);
+      bottomGeo.rotateX(-Math.PI / 2);
+      const bottom = new THREE.Mesh(bottomGeo, mats.pocketBlack);
+      bottom.position.y = -pocketDepth + 0.002;
+
+      const lipGeo = new THREE.RingGeometry(r * 0.97, r * 1.05, 32);
+      lipGeo.rotateX(-Math.PI / 2);
+      const lip = new THREE.Mesh(lipGeo, isSnooker ? mats.snookerBrassJaw : mats.jawFacingRubber);
+      lip.position.y = 0.0006;
+
+      const shieldH = isSnooker ? 0.052 : 0.056;
+      const shieldArc = pk.corner ? Math.PI * 1.08 : Math.PI * 0.96;
+      const shield = new THREE.Mesh(
+        new THREE.CylinderGeometry(pk.shieldR, pk.shieldR * 0.985, shieldH, 28, 1, true, 0, shieldArc),
+        mats.pocketLeather
+      );
+      shield.position.y = shieldH * 0.5 - 0.003;
+      shield.castShadow = true;
+      shield.receiveShadow = true;
+
+      const rimGeo = new THREE.TorusGeometry(pk.shieldR, isSnooker ? 0.0048 : 0.0042, 10, 28, shieldArc);
+      rimGeo.rotateX(Math.PI / 2);
+      const rim = new THREE.Mesh(rimGeo, isSnooker ? mats.snookerBrassJaw : mats.pocketLeather);
+      rim.position.y = shieldH - 0.003;
+      rim.castShadow = true;
+
+      if (pk.corner) {
+        const sx = Math.sign(pk.x);
+        const sz = Math.sign(pk.z);
+        shield.rotation.y = Math.atan2(sx, sz) - shieldArc * 0.5;
+        rim.rotation.y = shieldArc * 0.5 - Math.atan2(sz, sx);
+        tableStructureGroup.add(createCornerCastingMesh(sx, sz, spec, pk, uStart, vStart, castingMat));
+      } else {
+        const sz = Math.sign(pk.z);
+        shield.rotation.y = (sz > 0 ? 0 : Math.PI) - shieldArc * 0.5;
+        rim.rotation.y = shieldArc * 0.5 - Math.atan2(sz, 0);
+        tableStructureGroup.add(createSidePocketIronMesh(sz, spec, pk, sideHalfSpan, castingMat));
+      }
+
+      if (isSnooker) {
+        // Rounded brass inner jaw collar + traditional hanging Snooker pocket net basket
+        const brassInnerTorusGeo = new THREE.TorusGeometry(r + 0.0022, 0.0028, 10, 28);
+        brassInnerTorusGeo.rotateX(Math.PI / 2);
+        const brassInnerTorus = new THREE.Mesh(brassInnerTorusGeo, mats.snookerBrassJaw);
+        brassInnerTorus.position.y = 0.0014;
+        g.add(brassInnerTorus);
+
+        const netGeo = new THREE.CylinderGeometry(r * 0.94, r * 0.72, 0.14, 14, 5, true);
+        const netMesh = new THREE.Mesh(netGeo, mats.snookerCottonNet);
+        netMesh.position.y = -0.145;
+        g.add(netMesh);
+      }
+
+      g.add(well, bottom, lip, shield, rim);
+      g.position.set(pk.vx, 0, pk.vz);
+      tableStructureGroup.add(g);
+    }
+
+    // 3h. Rail Sights (18 Mother-of-Pearl Diamonds on WPA 9ft Pool vs Brass Studs on WPBSA 12ft Snooker)
+    const sightY = RAIL_TOP_Y + 0.0004;
+    if (!isSnooker) {
+      const bezelGeoLong = createDiamondSightGeo(0.0104, 0.0056, 0.0010);
+      const pearlGeoLong = createDiamondSightGeo(0.0080, 0.0042, 0.0014);
+      const bezelGeoShort = createDiamondSightGeo(0.0104, 0.0056, 0.0010);
+      const pearlGeoShort = createDiamondSightGeo(0.0080, 0.0042, 0.0014);
+      bezelGeoShort.rotateY(Math.PI / 2);
+      pearlGeoShort.rotateY(Math.PI / 2);
+
+      const longSightXs = [
+        -halfW * 0.75, -halfW * 0.5, -halfW * 0.25,
+         halfW * 0.25,  halfW * 0.5,  halfW * 0.75,
+      ];
+      const shortSightZs = [-halfH * 0.5, 0, halfH * 0.5];
+
+      for (const sx of longSightXs) {
+        for (const sz of [-longRailCenterZ, longRailCenterZ]) {
+          const b = new THREE.Mesh(bezelGeoLong, mats.brassTrim);
+          b.position.set(sx, sightY, sz);
+          const p = new THREE.Mesh(pearlGeoLong, mats.sightPearl);
+          p.position.set(sx, sightY + 0.00025, sz);
+          tableStructureGroup.add(b, p);
+        }
+      }
+      for (const sz of shortSightZs) {
+        for (const sx of [-shortRailCenterX, shortRailCenterX]) {
+          const b = new THREE.Mesh(bezelGeoShort, mats.brassTrim);
+          b.position.set(sx, sightY, sz);
+          const p = new THREE.Mesh(pearlGeoShort, mats.sightPearl);
+          p.position.set(sx, sightY + 0.00025, sz);
+          tableStructureGroup.add(b, p);
+        }
+      }
+    } else {
+      // Subtle classic brass medallion pins along WPBSA Snooker mahogany rails
+      const studGeo = new THREE.CylinderGeometry(0.0038, 0.0038, 0.0012, 16);
+      for (const sx of [-halfW * 0.66, -halfW * 0.33, halfW * 0.33, halfW * 0.66]) {
+        for (const sz of [-longRailCenterZ, longRailCenterZ]) {
+          const stud = new THREE.Mesh(studGeo, mats.brassTrim);
+          stud.position.set(sx, sightY, sz);
+          tableStructureGroup.add(stud);
+        }
+      }
+    }
+
+    // 3i. Physical 3D Blue Chalk Cubes on Opposite Table Rail Corners + Powdery Chalk Smudges
+    const chalkSize = 0.0235;
+    const chalkGeo = new THREE.BoxGeometry(chalkSize, chalkSize, chalkSize);
+    const smudgeGeo = new THREE.PlaneGeometry(0.068, 0.068);
+    smudgeGeo.rotateX(-Math.PI / 2);
+
+    const chalkMats = [
+      mats.chalkSide,
+      mats.chalkSide,
+      mats.chalkTop,
+      mats.chalkBottom,
+      mats.chalkSide,
+      mats.chalkSide,
+    ];
+
+    const chalkPlacements = [
+      { x: -(uStart - 0.10), z:  longRailCenterZ + 0.004, rotY:  0.34 },
+      { x:  (uStart - 0.12), z: -longRailCenterZ - 0.004, rotY: -0.46 },
+    ];
+    for (const cp of chalkPlacements) {
+      const cube = new THREE.Mesh(chalkGeo, chalkMats);
+      cube.name = 'RailChalkCube';
+      cube.position.set(cp.x, RAIL_TOP_Y + chalkSize * 0.5, cp.z);
+      cube.rotation.y = cp.rotY;
+      cube.castShadow = true;
+      cube.receiveShadow = true;
+      tableStructureGroup.add(cube);
+
+      const smudge = new THREE.Mesh(smudgeGeo, mats.chalkSmudge);
+      smudge.position.set(cp.x + 0.004, RAIL_TOP_Y + 0.00055, cp.z - 0.003);
+      smudge.rotation.y = cp.rotY * 1.4;
+      smudge.renderOrder = 2;
+      tableStructureGroup.add(smudge);
+    }
+
+    // 3j. 3-Shade Overhead Tournament Lamp Fixture Scaled Dynamically to 9ft vs 12ft
+    const shadeSpan = halfW * 0.58;
+    const barLen = shadeSpan * 2.26;
+    const rodLen = Math.max(0.25, CEILING_Y - LAMP_Y);
+    const rodSpan = shadeSpan * 0.72;
+
+    // Horizontal brass spreader bar
+    const barGeo = new THREE.CylinderGeometry(0.014, 0.014, barLen, 16);
+    barGeo.rotateZ(Math.PI * 0.5);
+    const barMesh = new THREE.Mesh(barGeo, mats.brassTrim);
+    barMesh.position.set(0, LAMP_Y + 0.14, 0);
+    overheadLampGroup.add(barMesh);
+
+    // Decorative brass end finials on spreader bar
+    const finialGeo = new THREE.SphereGeometry(0.022, 14, 12);
+    for (const sx of [-1, 1]) {
+      const fin = new THREE.Mesh(finialGeo, mats.brassTrim);
+      fin.position.set(sx * (barLen * 0.5 + 0.012), LAMP_Y + 0.14, 0);
+      overheadLampGroup.add(fin);
+    }
+
+    // Two vertical suspension rods + ceiling canopy plates
+    const suspRodGeo = new THREE.CylinderGeometry(0.009, 0.009, rodLen, 12);
+    const canopyGeo = new THREE.CylinderGeometry(0.068, 0.052, 0.032, 18);
+    for (const sx of [-1, 1]) {
+      const rx = sx * rodSpan;
+      const rod = new THREE.Mesh(suspRodGeo, mats.brassTrim);
+      rod.position.set(rx, LAMP_Y + 0.14 + rodLen * 0.5, 0);
+      overheadLampGroup.add(rod);
+
+      const canopy = new THREE.Mesh(canopyGeo, mats.brassTrim);
+      canopy.position.set(rx, CEILING_Y - 0.016, 0);
+      overheadLampGroup.add(canopy);
+    }
+
+    // Three fluted emerald-green & brass billiard lamp shades scaled gently for 9ft vs 12ft
+    const shadeScale = isSnooker ? 1.18 : 1.0;
+    const shadeOuterGeo = new THREE.ConeGeometry(0.22 * shadeScale, 0.16 * shadeScale, 28, 1, true);
+    const shadeInnerGeo = new THREE.ConeGeometry(0.214 * shadeScale, 0.156 * shadeScale, 28, 1, true);
+    const shadeCrownGeo = new THREE.CylinderGeometry(0.032 * shadeScale, 0.048 * shadeScale, 0.045, 18);
+    const shadeRimGeo = new THREE.TorusGeometry(0.22 * shadeScale, 0.007, 10, 32);
+    shadeRimGeo.rotateX(Math.PI * 0.5);
+    const bulbGeo = new THREE.SphereGeometry(0.048 * shadeScale, 16, 12);
+
+    const shadeXs = [-shadeSpan, 0, shadeSpan];
+    for (let i = 0; i < 3; i++) {
+      const sx = shadeXs[i];
+      const sg = new THREE.Group();
+      sg.position.set(sx, LAMP_Y, 0);
+
+      const outer = new THREE.Mesh(shadeOuterGeo, mats.lampShadeOuter);
+      const inner = new THREE.Mesh(shadeInnerGeo, mats.lampShadeInner);
+      const crown = new THREE.Mesh(shadeCrownGeo, mats.brassTrim);
+      crown.position.y = 0.095 * shadeScale;
+      const rim = new THREE.Mesh(shadeRimGeo, mats.brassTrim);
+      rim.position.y = -0.078 * shadeScale;
+      const bulb = new THREE.Mesh(bulbGeo, mats.lampBulb);
+      bulb.position.y = -0.025 * shadeScale;
+
+      sg.add(outer, inner, crown, rim, bulb);
+      overheadLampGroup.add(sg);
+
+      // Keep the 3 SpotLights aligned directly with the 3 lamp shades!
+      const spot = shadeSpots[i];
+      spot.position.set(sx, isSnooker ? 1.78 : 1.60, 0.0);
+      spot.target.position.set(sx * 0.88, 0.0, 0.0);
+      spot.distance = isSnooker ? 6.4 : 5.0;
+      spot.angle = isSnooker ? Math.PI * 0.40 : Math.PI * 0.35;
+      spot.target.updateMatrixWorld();
+    }
+
+    // Scale keyLight shadow frustum so crisp shadows span full 9ft or 12ft playing surface
+    keyLight.shadow.camera.left = -(halfW + 0.36);
+    keyLight.shadow.camera.right = halfW + 0.36;
+    keyLight.shadow.camera.top = halfH + 0.36;
+    keyLight.shadow.camera.bottom = -(halfH + 0.36);
+    keyLight.shadow.camera.updateProjectionMatrix();
+
+    // Update clutch spotlight height & cone scale slightly for 9ft vs 12ft
+    clutchSpot.position.y = isSnooker ? 2.55 : 2.35;
+    clutchCone.position.y = clutchSpot.position.y;
+  }
+
+  // 4. Dual Variant Ball Pools (16 WPA 9ft Pool + 22 WPBSA 12ft Snooker Balls)
   function buildBallPool(variantName, count, radius, texFactory) {
     const geo = new THREE.SphereGeometry(radius, 48, 36);
     const shGeo = new THREE.PlaneGeometry(radius * 2.42, radius * 2.42);
@@ -1559,12 +1978,12 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   }
 
   const ballPools = {
-    '8ball': buildBallPool('8ball', 16, BALL_RADIUS, createBallTexture),
+    '8ball': buildBallPool('8ball', 16, POOL_BALL_RADIUS, createBallTexture),
     snooker: buildBallPool('snooker', 22, SNOOKER_BALL_RADIUS, createSnookerBallTexture),
   };
 
   let currentVariant = '8ball';
-  let currentRadius = BALL_RADIUS;
+  let currentRadius = POOL_BALL_RADIUS;
   let activePool = ballPools['8ball'];
 
   // 5. Custom Tapered Cue Stick + Per-Cue Butt Texture Cache
@@ -1572,6 +1991,168 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   const { cueGroup, cueMeshes, materials: cueMats } = cueParts;
   cueGroup.visible = false;
   scene.add(cueGroup);
+
+  // 5b. Articulated 3D Player Hands (Left Bridge Hand + Right Grip Hand)
+  const playerHands = createPlayerHands();
+  scene.add(playerHands.group);
+
+  // 5c. Blue Chalk Dust Particle System (Pooled floating powder motes)
+  const chalkDustGroup = new THREE.Group();
+  chalkDustGroup.name = 'ChalkDustParticles';
+  scene.add(chalkDustGroup);
+
+  const MAX_CHALK_MOTES = 64;
+  const chalkMotes = [];
+  for (let i = 0; i < MAX_CHALK_MOTES; i++) {
+    const sMat = new THREE.SpriteMaterial({
+      map: chalkDustTex,
+      color: new THREE.Color(0x9ed4ff),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    const sprite = new THREE.Sprite(sMat);
+    sprite.visible = false;
+    sprite.renderOrder = 8;
+    chalkDustGroup.add(sprite);
+    chalkMotes.push({
+      sprite,
+      active: false,
+      age: 0,
+      life: 1,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      startScale: 0.01,
+      endScale: 0.04,
+      baseOpacity: 0.65,
+      swirlSeed: i * 1.73,
+    });
+  }
+  let nextMoteCursor = 0;
+
+  function triggerChalkDust(worldPos, intensity = 1) {
+    const amp = clamp(Number.isFinite(intensity) ? intensity : 1, 0.25, 2.5);
+    const ox = Number.isFinite(worldPos?.x) ? worldPos.x : (cueGroup.position.x || 0);
+    const oy = Number.isFinite(worldPos?.y) ? worldPos.y : (cueGroup.position.y || 0.04);
+    const oz = Number.isFinite(worldPos?.z) ? worldPos.z : (cueGroup.position.z || 0);
+
+    const count = Math.min(MAX_CHALK_MOTES, Math.round(24 * amp));
+    for (let i = 0; i < count; i++) {
+      const m = chalkMotes[nextMoteCursor];
+      nextMoteCursor = (nextMoteCursor + 1) % MAX_CHALK_MOTES;
+
+      const theta = Math.random() * Math.PI * 2;
+      const phi = (Math.random() - 0.35) * Math.PI * 0.65;
+      const speed = (0.045 + Math.random() * 0.145) * (0.7 + 0.45 * amp);
+
+      m.active = true;
+      m.age = 0;
+      m.life = 0.85 + Math.random() * 0.85;
+      m.vx = Math.cos(theta) * Math.cos(phi) * speed;
+      m.vy = (0.035 + Math.sin(phi) * 0.065 + Math.random() * 0.05) * (0.75 + 0.35 * amp);
+      m.vz = Math.sin(theta) * Math.cos(phi) * speed;
+      m.startScale = 0.008 + Math.random() * 0.010;
+      m.endScale = (0.032 + Math.random() * 0.036) * (0.85 + 0.25 * amp);
+      m.baseOpacity = clamp((0.42 + Math.random() * 0.34) * Math.min(1.25, amp), 0.2, 0.85);
+
+      m.sprite.position.set(
+        ox + (Math.random() - 0.5) * 0.018,
+        oy + (Math.random() - 0.5) * 0.014,
+        oz + (Math.random() - 0.5) * 0.018
+      );
+      m.sprite.scale.setScalar(m.startScale);
+      m.sprite.material.opacity = m.baseOpacity;
+      m.sprite.visible = true;
+    }
+  }
+
+  function updateChalkDust(dt) {
+    if (dt <= 0) return;
+    const drag = Math.exp(-dt * 2.6);
+    for (let i = 0; i < MAX_CHALK_MOTES; i++) {
+      const m = chalkMotes[i];
+      if (!m.active) continue;
+      m.age += dt;
+      if (m.age >= m.life) {
+        m.active = false;
+        m.sprite.visible = false;
+        continue;
+      }
+      const t = m.age / m.life;
+      m.vx *= drag;
+      m.vz *= drag;
+      m.vy = m.vy * drag - 0.022 * dt; // delicate chalk powder settling
+
+      const swirl = Math.sin(m.age * 3.8 + m.swirlSeed) * 0.014 * dt;
+      m.sprite.position.x += m.vx * dt + swirl;
+      m.sprite.position.y = Math.max(0.004, m.sprite.position.y + m.vy * dt);
+      m.sprite.position.z += m.vz * dt - swirl * 0.7;
+
+      const scale = lerp(m.startScale, m.endScale, 1 - Math.pow(1 - t, 2.2));
+      m.sprite.scale.setScalar(scale);
+
+      const fadeIn = Math.min(1, t * 7.5);
+      const fadeOut = Math.pow(1 - t, 1.55);
+      m.sprite.material.opacity = m.baseOpacity * fadeIn * fadeOut;
+    }
+  }
+
+  // 5d. Dramatic Clutch Spotlight Controller
+  function setSpotlightMode(active, targetPos = null) {
+    spotlightActive = Boolean(active);
+    if (targetPos && Number.isFinite(targetPos.x) && Number.isFinite(targetPos.z)) {
+      spotlightTargetGoal.set(
+        clamp(targetPos.x, -currentSpec.halfW, currentSpec.halfW),
+        Number.isFinite(targetPos.y) ? targetPos.y : 0,
+        clamp(targetPos.z, -currentSpec.halfH, currentSpec.halfH)
+      );
+    } else if (!spotlightActive) {
+      spotlightTargetGoal.set(0, 0, 0);
+    }
+  }
+
+  function updateSpotlightRig(dt) {
+    const step = dt > 0 ? (1 - Math.exp(-dt * 3.6)) : 1;
+    spotlightBlend = lerp(spotlightBlend, spotlightActive ? 1 : 0, step);
+    spotlightTargetCurr.lerp(spotlightTargetGoal, dt > 0 ? (1 - Math.exp(-dt * 4.5)) : 1);
+
+    const b = spotlightBlend;
+    hemiLight.intensity = lerp(BASE_HEMI, 0.13, b);
+    keyLight.intensity = lerp(BASE_KEY, 1.18, b);
+    warmRim.intensity = lerp(BASE_RIM, 0.09, b);
+    coolFill.intensity = lerp(BASE_COOL, 0.05, b);
+
+    const shadeInt = lerp(BASE_SHADE, 1.05, b);
+    for (let i = 0; i < shadeSpots.length; i++) {
+      shadeSpots[i].intensity = shadeInt;
+    }
+
+    scene.background.lerpColors(normalBgColor, clutchBgColor, b);
+    if (scene.fog) {
+      scene.fog.color.copy(scene.background);
+    }
+
+    // Focus warm overhead clutch beam & soft volumetric light cone onto target
+    clutchSpot.intensity = b * 6.2;
+    clutchSpot.target.position.copy(spotlightTargetCurr);
+    clutchSpot.target.updateMatrixWorld();
+
+    if (b > 0.01) {
+      clutchCone.visible = true;
+      clutchConeMat.opacity = b * 0.048;
+      coneAimVec.subVectors(spotlightTargetCurr, clutchCone.position);
+      const dist = Math.max(0.5, coneAimVec.length());
+      clutchCone.scale.set(1, dist / 2.42, 1);
+      clutchCone.quaternion.setFromUnitVectors(negYAxis, coneAimVec.normalize());
+    } else {
+      clutchCone.visible = false;
+      clutchConeMat.opacity = 0;
+    }
+
+    barScene.setSpotlightDim?.(b);
+  }
 
   const cueButtTexCache = new Map();
   let activeCue = resolveCue('pro_maple');
@@ -1584,10 +2165,8 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const isAsh = cue.id === 'ash_snooker';
     const metallic = Number.isFinite(style.metallic) ? style.metallic : 0.32;
 
-    // Tip color
     cueMats.tipMat.color.set(style.tipColor || '#2563eb');
 
-    // Ferrule (brass ferrule on traditional Snooker cue, white phenolic on pool cues, dark steel on carbon break)
     if (isAsh) {
       cueMats.ferruleMat.color.set('#d4af37');
       cueMats.ferruleMat.metalness = 0.85;
@@ -1602,7 +2181,6 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       cueMats.ferruleMat.roughness = 0.18;
     }
 
-    // Shaft wood / carbon weave
     if (isCarbon) {
       cueMats.shaftMat.map = carbonWeaveTex;
       cueMats.shaftMat.color.set('#a8b6c8');
@@ -1624,12 +2202,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     }
     cueMats.shaftMat.needsUpdate = true;
 
-    // Butt sleeve & joint collar
     cueMats.buttMat.color.set(style.buttColor || '#2d1810');
     cueMats.buttMat.metalness = metallic * 0.35;
     cueMats.buttMat.roughness = isCarbon ? 0.22 : 0.14;
 
-    // Inlaid forearm texture tailored to cue style
     if (isCarbon) {
       cueMats.forearmMat.map = carbonWeaveTex;
       cueMats.forearmMat.color.set('#8096b0');
@@ -1650,7 +2226,6 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     }
     cueMats.forearmMat.needsUpdate = true;
 
-    // Wrap & metallic accent rings
     cueMats.wrapMat.color.set(style.wrapColor || '#27211d');
     cueMats.wrapMat.roughness = isCarbon ? 0.65 : 0.90;
 
@@ -1667,7 +2242,7 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   scene.add(aimGroup);
 
   // 7. Ball-in-Hand Placement Ring on y = 0.002
-  const ringGeo = new THREE.RingGeometry(BALL_RADIUS * 1.15, BALL_RADIUS * 1.44, 48);
+  const ringGeo = new THREE.RingGeometry(POOL_BALL_RADIUS * 1.15, POOL_BALL_RADIUS * 1.44, 48);
   ringGeo.rotateX(-Math.PI / 2);
   const placementRingMat = new THREE.MeshBasicMaterial({
     color: 0xd9f2e3,
@@ -1678,11 +2253,11 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   });
   const placementRing = new THREE.Mesh(ringGeo, placementRingMat);
   placementRing.name = 'PlacementRing';
-  placementRing.position.set(CUE_START.x, 0.002, CUE_START.z);
+  placementRing.position.set(POOL_SPEC.cueStart.x, 0.002, POOL_SPEC.cueStart.z);
   placementRing.visible = false;
   placementRing.renderOrder = 5;
 
-  const innerFillGeo = new THREE.CircleGeometry(BALL_RADIUS * 1.13, 36);
+  const innerFillGeo = new THREE.CircleGeometry(POOL_BALL_RADIUS * 1.13, 36);
   innerFillGeo.rotateX(-Math.PI / 2);
   const innerFillMat = new THREE.MeshBasicMaterial({
     color: 0xd9f2e3,
@@ -1697,22 +2272,26 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   scene.add(placementRing);
 
   // -------------------------------------------------------------------------
-  // Variant Switcher: setVariant('8ball' | 'snooker')
+  // Dynamic 9ft WPA vs 12ft WPBSA Variant Switcher: setVariant('8ball' | 'snooker')
   // -------------------------------------------------------------------------
   function setVariant(variant = '8ball') {
     const next = variant === 'snooker' ? 'snooker' : '8ball';
     const isSnooker = next === 'snooker';
     currentVariant = next;
+    currentSpec = resolveVariantSpec(next);
     activePool = ballPools[next];
-    currentRadius = activePool.radius;
+    currentRadius = currentSpec.ballRadius;
 
-    // 1. Swap cloth textures seamlessly (Simonis 860 vs Strachan Snooker with D-zone & 6 spots)
+    // 1. Swap cloth textures (Simonis 860 worsted vs Strachan 6811 directional wool nap)
     const cloth = clothTexByVariant[next];
     mats.feltBed.map = cloth.bedMap;
     mats.feltBed.normalMap = cloth.normalMap;
+    mats.feltBed.normalScale.set(isSnooker ? 0.66 : 0.54, isSnooker ? 0.66 : 0.54);
     mats.feltBed.bumpMap = cloth.bumpMap;
+    mats.feltBed.bumpScale = isSnooker ? 0.0030 : 0.0024;
     mats.feltBed.roughnessMap = cloth.roughnessMap;
-    mats.feltBed.sheenColor.setHex(isSnooker ? 0x74eba8 : 0x6ee7a8);
+    mats.feltBed.sheen = isSnooker ? 0.64 : 0.50;
+    mats.feltBed.sheenColor.setHex(isSnooker ? 0x76eea8 : 0x6ee7a8);
     mats.feltBed.needsUpdate = true;
 
     mats.feltCushion.map = cloth.map;
@@ -1721,18 +2300,20 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     mats.feltCushion.roughnessMap = cloth.roughnessMap;
     mats.feltCushion.needsUpdate = true;
 
-    // 2. Toggle markings & tighter Snooker pocket reducers
-    eightBallMarkingsGroup.visible = !isSnooker;
-    snookerPocketReducersGroup.visible = isSnooker;
+    // 2. Dynamically rebuild table slate, cushions, 12 jaws, rails, aprons, legs, chalks & 3-shade lamp
+    rebuildTableForSpec(currentSpec);
 
-    // 3. Toggle active ball pool (16 pool balls vs 22 snooker balls)
+    // 3. Notify bar scene of new 9ft vs 12ft table clearance footprint
+    barScene.setTableBounds?.(currentSpec.halfW, currentSpec.halfH);
+
+    // 4. Toggle active ball pool (16 pool balls vs 22 snooker balls)
     ballPools['8ball'].ballsGrp.visible = !isSnooker;
     ballPools['8ball'].shadowsGrp.visible = !isSnooker;
     ballPools.snooker.ballsGrp.visible = isSnooker;
     ballPools.snooker.shadowsGrp.visible = isSnooker;
 
-    // 4. Scale ghost ball & placement ring cleanly to match current ball radius
-    const radiusScale = currentRadius / BALL_RADIUS;
+    // 5. Scale ghost ball & placement ring cleanly to match active variant ball radius
+    const radiusScale = currentRadius / POOL_BALL_RADIUS;
     aimParts.ghostGroup.scale.setScalar(radiusScale);
     placementRing.userData.baseScale = radiusScale;
 
@@ -1749,13 +2330,11 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   function updateBalls(ballStates) {
     if (!Array.isArray(ballStates)) return;
 
-    // Auto-align variant pool if caller passes 22 balls while in 8ball mode
     if (ballStates.length > 16 && currentVariant !== 'snooker') {
       setVariant('snooker');
     }
 
     const { meshes, shadows, count, radius } = activePool;
-    const isSnooker = currentVariant === 'snooker';
 
     for (let i = 0; i < ballStates.length; i++) {
       const b = ballStates[i];
@@ -1789,10 +2368,9 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       }
 
       let overHole = false;
-      for (let p = 0; p < VISUAL_POCKETS.length; p++) {
-        const pk = VISUAL_POCKETS[p];
-        const hr = isSnooker ? pk.snookerHoleR : pk.holeR;
-        if (Math.hypot(b.x - pk.vx, b.z - pk.vz) < hr * 0.96) {
+      for (let p = 0; p < visualPockets.length; p++) {
+        const pk = visualPockets[p];
+        if (Math.hypot(b.x - pk.vx, b.z - pk.vz) < pk.holeR * 0.98) {
           overHole = true;
           break;
         }
@@ -1814,9 +2392,6 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     }
   }
 
-  // Supports BOTH:
-  //   1. CONTRACT.md signature: updateCue(cueBallPos, angleRad, pullback, visible, opacity, swayOffset)
-  //   2. Legacy object signature: updateCue({ cueX, cueZ, angleRad, pullback, spinX, spinY, visible, opacity, swayOffset })
   function updateCue(arg0, arg1, arg2, arg3, arg4, arg5) {
     let visible = false;
     let cueX;
@@ -1899,6 +2474,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     }
   }
 
+  function updateHands(params) {
+    playerHands.update(params);
+  }
+
   function setLineEndpoints(line, x0, y0, z0, x1, y1, z1, dashed = false) {
     const pos = line.geometry.attributes.position;
     pos.setXYZ(0, x0, y0, z0);
@@ -1931,7 +2510,6 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       distance,
     } = aimData;
 
-    // Resolve cue start position gracefully whether or not physics.raycastAim populates cueX/cueZ
     let cueX = aimData.cueX;
     let cueZ = aimData.cueZ;
     if (!Number.isFinite(cueX) || !Number.isFinite(cueZ)) {
@@ -1941,8 +2519,8 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
         cueZ = contactZ - cueDirZ * distance;
       } else {
         const cueMesh = activePool.meshes[0];
-        cueX = cueMesh ? cueMesh.position.x : CUE_START.x;
-        cueZ = cueMesh ? cueMesh.position.z : CUE_START.z;
+        cueX = cueMesh ? cueMesh.position.x : currentSpec.cueStart.x;
+        cueZ = cueMesh ? cueMesh.position.z : currentSpec.cueStart.z;
       }
     }
 
@@ -1956,7 +2534,6 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       return;
     }
 
-    // Cue-dependent sight reach (visibly differs per cue: House 0.75m vs Master Custom 2.40m!)
     const stats = cueStats || activeCue || FALLBACK_CUE_MAP.pro_maple;
     const maxAimLen = Number.isFinite(stats.aimLength) ? Math.max(0.2, stats.aimLength) : 1.55;
     const maxDeflectLen = Number.isFinite(stats.deflectionLength) ? Math.max(0.05, stats.deflectionLength) : 0.48;
@@ -1975,13 +2552,13 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     aimGroup.visible = true;
     const r = currentRadius;
     const lineY = r * 0.44;
+    const halfW = currentSpec.halfW;
+    const halfH = currentSpec.halfH;
 
-    // 1. Cue-to-ghost sleek ivory dashed guide + whisper hairline (capped at cue aimLength)
     setLineEndpoints(aimParts.cueLine, cueX, lineY, cueZ, endX, lineY, endZ, true);
     setLineEndpoints(aimParts.cueGlowLine, cueX, lineY - 0.0004, cueZ, endX, lineY - 0.0004, endZ, false);
     aimParts.cueLine.material.opacity = withinReach ? 0.80 : 0.62;
 
-    // 2. Ghost ball & contact ring (only shown when target contact is within cue's aimLength)
     const isBallHit = hitType === 'ball';
     if (withinReach) {
       aimParts.ghostGroup.visible = true;
@@ -1992,7 +2569,6 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       aimParts.ghostGroup.visible = false;
     }
 
-    // 3. Object-ball predicted travel line (scaled by cue deflectionLength)
     if (withinReach && isBallHit && Number.isFinite(objectDirX) && Number.isFinite(objectDirZ)) {
       const oLen = Math.hypot(objectDirX, objectDirZ);
       if (oLen > 1e-4) {
@@ -2000,7 +2576,7 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
         const odz = objectDirZ / oLen;
         const ox = Number.isFinite(hitBallX) ? hitBallX : contactX + odx * r * 2;
         const oz = Number.isFinite(hitBallZ) ? hitBallZ : contactZ + odz * r * 2;
-        const segLen = clampRayToTable(ox, oz, odx, odz, maxDeflectLen);
+        const segLen = clampRayToTable(ox, oz, odx, odz, maxDeflectLen, halfW, halfH);
         const ex = ox + odx * segLen;
         const ez = oz + odz * segLen;
 
@@ -2017,13 +2593,12 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       aimParts.objTip.visible = false;
     }
 
-    // 4. Cue-ball post-impact tangent deflection line (scaled by cue tangentLength)
     if (withinReach && isBallHit && Number.isFinite(tangentDirX) && Number.isFinite(tangentDirZ)) {
       const tLen = Math.hypot(tangentDirX, tangentDirZ);
       if (tLen > 1e-4) {
         const tdx = tangentDirX / tLen;
         const tdz = tangentDirZ / tLen;
-        const segLen = clampRayToTable(contactX, contactZ, tdx, tdz, maxTangentLen);
+        const segLen = clampRayToTable(contactX, contactZ, tdx, tdz, maxTangentLen, halfW, halfH);
         aimParts.tanLine.visible = true;
         setLineEndpoints(
           aimParts.tanLine,
@@ -2060,8 +2635,24 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     placementRing.scale.set(pulse, 1, pulse);
   }
 
-  function updateEnvironment(dt, cameraPos) {
-    barScene.update(dt, cameraPos);
+  function updateEnvironment(dt, cameraPos, eventContext = null) {
+    const safeDt = Math.min(Math.max(dt || 0, 0), 0.1);
+
+    // Hide overhead 3-shade chandelier cleanly when camera is high above table (TOP view)
+    if (cameraPos && Number.isFinite(cameraPos.y)) {
+      const overheadRatio = Math.hypot(
+        cameraPos.x / (currentSpec.halfW + 0.65),
+        cameraPos.z / (currentSpec.halfH + 0.85)
+      );
+      overheadLampGroup.visible = !(cameraPos.y > LAMP_Y - 0.14 && overheadRatio < 1.15);
+    } else {
+      overheadLampGroup.visible = true;
+    }
+
+    updateSpotlightRig(safeDt);
+    updateChalkDust(safeDt);
+    barScene.update(safeDt, cameraPos);
+    barEvents?.update?.(safeDt, eventContext);
   }
 
   function getPatronCount() {
@@ -2070,6 +2661,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
 
   function getBallRadius() {
     return currentRadius;
+  }
+
+  function getTableSpec() {
+    return currentSpec;
   }
 
   return {
@@ -2084,14 +2679,20 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     aimGroup,
     placementRing,
     barScene,
+    barEvents,
+    playerHands,
     updateBalls,
     updateCue,
+    updateHands,
     updateAim,
     updatePlacementRing,
+    triggerChalkDust,
+    setSpotlightMode,
     setVariant,
     setCueStyle,
     updateEnvironment,
     getPatronCount,
     getBallRadius,
+    getTableSpec,
   };
 }

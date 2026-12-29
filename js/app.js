@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import {
   BALL_COLORS, GAME_MODES, CAMERA_MODES, GAME_VARIANTS, AI_DIFFICULTY_PROFILES,
-  CUES, getCueById, isStripe, POCKETS, SNOOKER_BALL_INFO, HALF_W, HALF_H
+  CUES, getCueById, isStripe, SNOOKER_BALL_INFO, getVariantSpec,
+  CHALLENGE_PRESETS, encodeChallenge, decodeChallenge
 } from './config.js';
 import { createBilliardScene } from './table.js';
 import { createPhysicsWorld } from './physics.js';
@@ -81,17 +82,17 @@ function interpolate(frames, t, output) {
 }
 
 function frameReplay(camera, replay, dt) {
-  const { event, balls, t, direction, tracking } = replay;
+  const { event, balls, t, direction, tracking, spec } = replay;
   if (!replay.closeUp) {
     // Orient the long rail along the longest screen dimension.
     const portrait = camera.aspect < 1;
-    const w = HALF_W + 0.17, h = HALF_H + 0.17;
+    const w = spec.halfW + 0.17, h = spec.halfH + 0.17;
     const dist = Math.max((portrait ? h : w) / camera.aspect, (portrait ? w : h) / 0.71);
     camera.position.set(portrait ? -0.001 : 0, dist / Math.tan(camera.fov * Math.PI / 360), portrait ? 0 : 0.001);
     camera.lookAt(0, 0, 0);
     return;
   }
-  const pocket = POCKETS[event.pocketId];
+  const pocket = spec.pockets[event.pocketId];
   const ball = balls.find(b => b.id === event.ballId);
   const drop = smoothstep(t - event.t, -0.075, 0.16);
   const x = lerp(ball.x, pocket.x, drop), z = lerp(ball.z, pocket.z, drop);
@@ -142,12 +143,18 @@ async function init() {
   show(help, false);
   show(gameover, false);
   show(toast, false);
-  const controls = createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot });
+  const controls = createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot,
+    onChalkComplete: () => setChalkLevel(1) });
   const cuePanel = $('cue-panel'), replayOverlay = $('replay-overlay');
+  const challengePanel = $('challenge-modal'), distractions = $('distractions-enabled');
+  const getTableSpec = () => physics.getTableSpec?.() ?? getVariantSpec(physics.getVariant());
+  const coatings = { 1: 1, 2: 1 };
+  let challenge = null, spotlight = false, hype = 0, streak = 0;
+  let jawRattle = false, miscue = false, lastEventMessage = '';
   let inFlight = false, ai = null, toastTimer, hudKey, replay = null;
   let lastShotFrames = [], pocketEvents = [], shotTime = 0, rulesBefore, highlight;
   const header = document.querySelector('.hud-top');
-  const dock = document.querySelector('.control-dock');
+  const dock = document.querySelector('.play-panel');
   function frameTable() {
     const height = canvas.clientHeight;
     if (!height || !canvas.clientWidth || replay) return;
@@ -167,21 +174,143 @@ async function init() {
     if (message) toastTimer = setTimeout(() => show(toast, false), 2600);
   }
 
+  function getChalkLevel() {
+    return coatings[rules.getState().currentPlayer];
+  }
+
+  function setChalkLevel(value) {
+    if (!Number.isFinite(value)) return false;
+    coatings[rules.getState().currentPlayer] = clamp(value, 0, 1);
+    updateChalk();
+    return true;
+  }
+
+  function updateChalk() {
+    const level = getChalkLevel();
+    $('chalk-gauge').value = 100 * level;
+    $('chalk-label').textContent = controls.getAimState().chalking ? '上粉中' : Math.round(100 * level) + '%';
+    $('btn-chalk').classList.toggle('low', level < 0.25);
+  }
+
+  function updateBio() {
+    const { bpm, breathPhase, holdingBreath, hypoxia01 } = controls.getBioState();
+    const label = hypoxia01 > 0 ? '缺氧抖动' : holdingBreath ? '屏息' :
+      { inhale: '吸气', exhale: '呼气', pause: '静息' }[breathPhase];
+    if ($('bpm-value').textContent !== String(bpm)) $('bpm-value').textContent = bpm;
+    if ($('breath-label').textContent !== label) $('breath-label').textContent = label;
+    $('btn-focus').classList.toggle('hypoxia', hypoxia01 > 0);
+  }
+
+  function updateSpotlight() {
+    const balls = physics.getBallStates();
+    const clutch = rules.isClutchMoment?.(balls);
+    spotlight = Boolean(clutch?.active ?? clutch);
+    const id = clutch?.reason === 'pink' ? 20 : clutch?.reason === 'black' ? 21 : 8;
+    const target = spotlight && balls.find(b => b.id === id && !b.pocketed);
+    sceneApi.setSpotlightMode?.(spotlight, target ? new THREE.Vector3(target.x, target.y, target.z) : null);
+    $('clutch-badge').hidden = !spotlight;
+  }
+
+  function setHype(level, count) {
+    hype = clamp(level, 0, 1);
+    streak = count;
+    sceneApi.barScene?.setHypeLevel?.(hype);
+    $('hype-gauge').value = hype;
+    $('streak-label').textContent = streak >= 4 ? 'ON FIRE' : '×' + streak;
+    $('hype-meter').classList.toggle('hot', streak >= 4);
+  }
+
+  function bubble(message, pos) {
+    if (!message) return;
+    const layer = $('lounge-bubbles'), el = document.createElement('span');
+    if (layer.childElementCount >= 6) layer.firstElementChild.remove();
+    const p = pos && new THREE.Vector3(pos.x, pos.y ?? 0.8, pos.z).project(camera);
+    const visible = p && Math.abs(p.z) <= 1 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1;
+    const x = visible ? (1 + p.x) * 50 : 36 + (layer.childElementCount % 3) * 14;
+    const y = visible ? (1 - p.y) * 50 : 65;
+    el.style.left = clamp(x, 20, 80) + '%';
+    el.style.top = clamp(y, 32, 70) + '%';
+    el.textContent = message;
+    layer.append(el);
+    setTimeout(() => el.remove(), 2200);
+  }
+
+  function triggerEmote(id) {
+    const button = [...$('emote-bar').children].find(el => el.dataset.emote === id);
+    if (!button) return false;
+    const reaction = sceneApi.barEvents?.triggerEmote?.(id);
+    bubble(reaction?.text ? [reaction.icon, reaction.text].join(' ') : button.textContent, reaction?.worldPos);
+    audio.playEmotePop();
+    return reaction ?? true;
+  }
+
+  function triggerDance() {
+    if (!distractions.checked) return false;
+    return handleBarEvent(sceneApi.barEvents?.triggerDanceEasterEgg?.());
+  }
+
+  function triggerDistraction() {
+    if (!distractions.checked) return false;
+    const angle = controls.getAimState().effectiveAngle;
+    return handleBarEvent(sceneApi.barEvents?.triggerOpponentDistraction?.(physics.getBall(0), angle));
+  }
+
+  function handleBarEvent(event) {
+    const message = event?.message || '';
+    if (message && message !== lastEventMessage) bubble(message, event.worldPos);
+    lastEventMessage = message;
+    controls.setExternalStress({ bpmBoost: (event?.bpmBoost || 0) + (spotlight ? 18 : 0),
+      swayBoost: event?.swayBoost || 0 });
+    return event ?? false;
+  }
+
+  function reactToShot(telemetry, outcome) {
+    const pots = telemetry.pocketedIds.filter(id => id !== 0);
+    const scored = rulesBefore.variant === GAME_VARIANTS.SNOOKER || !rulesBefore.groups[rulesBefore.currentPlayer] ||
+      pots.some(id => rulesBefore.legalTargets.includes(id));
+    const legalPot = pots.length > 0 && scored && !outcome.isFoul && !miscue;
+    const isClutchPot = spotlight && legalPot && pots.some(id => [8, 20, 21].includes(id));
+    const isGreatShot = legalPot && !!highlight;
+    const pot = pocketEvents.findLast(e => e.ballId !== 0);
+    const potPos = pot && new THREE.Vector3(pot.x, 0, pot.z);
+    sceneApi.barEvents?.onShotResult?.({ pottedCount: pots.length, isGreatShot, isClutchPot,
+      isFoul: outcome.isFoul, isMiscue: miscue, isJawRattle: jawRattle, potPos });
+    if (legalPot) {
+      setHype(hype + 0.24 + (isGreatShot ? 0.15 : 0) + (isClutchPot ? 0.35 : 0), streak + 1);
+      audio.playCrowdCheer(0.3 + hype * 0.7);
+      if (streak === 3 || isClutchPot) triggerDance();
+    } else {
+      setHype(hype * 0.45, 0);
+      if (outcome.isFoul || miscue || jawRattle) audio.playCrowdGroan();
+    }
+  }
+
   function updateHUD() {
     const s = rules.getState();
+    const { striking, chalking } = controls.getAimState();
     const key = [s.mode, s.variant, s.difficulty, s.shotCount, s.currentPlayer, s.ballInHand,
-      s.gameOver, inFlight, !!replay, controls.getAimState().striking].join('/');
+      s.gameOver, inFlight, !!replay, striking, chalking].join('/');
     if (key === hudKey) return;
     hudKey = key;
     const practice = s.mode === GAME_MODES.PRACTICE;
     const snooker = s.variant === GAME_VARIANTS.SNOOKER;
+    updateChalk();
+    if (!inFlight) updateSpotlight();
+    // Rules reconstruct partial racks on their first evaluation. Show the
+    // actual starting layout while the player lines up that first shot.
+    if (challenge && !s.shotCount) {
+      const live = challenge.balls.filter(b => !b.pocketed && b.id).map(b => b.id).sort((a, b) => a - b);
+      s.remainingSolids = live.filter(id => id < 8);
+      s.remainingStripes = live.filter(id => id > 8);
+      if (snooker) s.snookerTargetIds = live;
+    }
     $('mode-select').value = s.mode;
     $('variant-select').value = s.variant;
     $('difficulty-select').value = s.difficulty;
     $('difficulty-select').disabled = s.mode !== GAME_MODES.AI;
     $('p2-card').hidden = practice;
-    $('btn-replay').disabled = inFlight || lastShotFrames.length < 2 || controls.getAimState().striking;
-    $('btn-cue').disabled = inFlight || controls.getAimState().striking;
+    $('btn-replay').disabled = inFlight || lastShotFrames.length < 2 || striking || chalking;
+    $('btn-cue').disabled = $('btn-challenge').disabled = inFlight || striking || chalking;
     $('shot-number').textContent = '第 ' + (s.shotCount + (s.gameOver ? 0 : 1)) + ' 杆';
     for (const n of [1, 2]) {
       const prefix = 'p' + n + '-';
@@ -199,11 +328,11 @@ async function init() {
       const solids = group ? group === 'solid' : n === 1;
       let ids = solids ? s.remainingSolids : s.remainingStripes;
       let title = group ? (solids ? '全色球' : '花色球') : '未分组';
-      if (practice && n === 1) {
+      if (practice && n === 1 && !spotlight) {
         ids = [...s.remainingSolids, ...s.remainingStripes];
         title = '自由练习';
       }
-      if (!ids.length && !s.eightPocketed && (group || practice)) {
+      if ((!ids.length || (spotlight && n === s.currentPlayer)) && !s.eightPocketed && (group || practice)) {
         ids = [8];
         title = '黑 8';
       }
@@ -216,8 +345,8 @@ async function init() {
     if (!target.hidden) {
       const ball = SNOOKER_BALL_INFO[s.snookerTargetIds[0]];
       const choice = s.snookerTarget === 'color';
-      target.textContent = '目标 ' + (choice ? '彩球' : ball.name);
-      target.style.setProperty('--target', choice ? 'linear-gradient(120deg,#faa618,#df5988,#426ae9)' : ball.color);
+      target.textContent = '目标 ' + (choice ? '彩球' : ball?.name ?? '红球');
+      target.style.setProperty('--target', choice ? 'linear-gradient(120deg,#faa618,#df5988,#426ae9)' : ball?.color ?? '#da2328');
     }
     const actor = playerName(s, s.currentPlayer);
     let banner = actor + ' 击球';
@@ -225,6 +354,7 @@ async function init() {
     else if (inFlight) banner = actor + ' · 击球中';
     else if (computerTurn(s)) banner = '电脑瞄准中';
     else if (s.ballInHand) banner = s.dZoneOnly ? 'D 区摆球' : s.kitchenOnly ? '开球线后摆球' : '自由摆球';
+    else if (challenge && !s.shotCount) banner = '残局挑战';
     else if (s.isBreakShot) banner = actor + ' 开球';
     $('turn-banner').textContent = banner;
     if (s.gameOver) {
@@ -235,9 +365,15 @@ async function init() {
     show(gameover, s.gameOver && !replay);
   }
 
-  function impact({ type, intensity, ballA, pocketId, x, z }) {
+  function impact({ type, intensity, speed, jaw, ballA, pocketId, x, z }) {
+    intensity ??= 1 - Math.exp(-(speed ?? 0) / 2);
     if (type === 'ball') audio.playBallClack(intensity);
-    if (type === 'cushion') audio.playCushionThud(intensity);
+    if (type === 'cushion') {
+      if (jaw) {
+        jawRattle = true;
+        audio.playJawRattle(intensity);
+      } else audio.playCushionThud(intensity);
+    }
     if (type === 'pocket') {
       audio.playPocketDrop(intensity);
       pocketEvents.push({ t: shotTime, ballId: ballA, pocketId, x, z });
@@ -246,17 +382,30 @@ async function init() {
 
   function hit(angleRad, power01, spinX, spinY) {
     const cue = getCueById(controls.getCueId());
+    const state = rules.getState();
+    const computer = computerTurn(state);
+    const chalkLevel = computer ? 1 : getChalkLevel();
     const result = physics.shootCueBall(angleRad, power01, spinX, spinY,
-      { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl });
+      { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl, chalkLevel, squirt: cue.squirt, cueId: cue.id });
     if (!result.speed) return result;
-    rulesBefore = rules.getState();
+    rulesBefore = state;
     lastShotFrames = [snapshot(0, physics.getBallStates())];
     pocketEvents = [];
     shotTime = 0;
     highlight = null;
     inFlight = true;
     ai = null;
-    audio.playCueStrike(power01);
+    jawRattle = false;
+    miscue = !!result.miscue;
+    if (!computer) {
+      const wear = (0.075 + power01 * 0.12 + Math.hypot(spinX, spinY) * 0.15) / (cue.chalkRetention ?? 1);
+      setChalkLevel(chalkLevel - wear);
+      try { navigator.vibrate?.(Math.round(8 + power01 * 24)); } catch { /* Embedded browser policy. */ }
+    }
+    if (miscue) {
+      audio.playMiscue();
+      announce('呲杆！请按 C 打巧粉', true);
+    } else audio.playCueStrike(power01);
     return result;
   }
 
@@ -294,7 +443,9 @@ async function init() {
   }
 
   function startReplay(info, automatic = false) {
-    if (replay || inFlight || lastShotFrames.length < 2 || controls.getAimState().striking) return false;
+    const { striking, chalking } = controls.getAimState();
+    if (replay || inFlight || lastShotFrames.length < 2 || striking || chalking) return false;
+    const spec = getTableSpec();
     const event = info?.event ?? pocketEvents.find(e => e.ballId !== 0) ?? pocketEvents[0];
     const closeStart = event ? Math.max(0, event.t - 1.8) : Infinity;
     const closeEnd = event ? event.t + 0.7 : Infinity;
@@ -304,10 +455,10 @@ async function init() {
     if (event) {
       const earlier = lastShotFrames[Math.max(0, Math.floor((event.t - 0.14) * sampleRate))];
       const before = earlier.balls.find(b => b.id === event.ballId);
-      const pocket = POCKETS[event.pocketId];
+      const pocket = spec.pockets[event.pocketId];
       direction.set(pocket.x - before.x, pocket.z - before.z).normalize();
     }
-    replay = { start, end, t: start, event, direction, closeStart, closeEnd, closeUp: start >= closeStart,
+    replay = { start, end, t: start, event, direction, spec, closeStart, closeEnd, closeUp: start >= closeStart,
       balls: lastShotFrames[0].balls.map(b => ({ ...b })) };
     controls.setReplayActive(true);
     camera.clearViewOffset();
@@ -317,6 +468,7 @@ async function init() {
     show(replayOverlay, true);
     show(help, false);
     show(cuePanel, false);
+    show(challengePanel, false);
     announce('');
     updateHUD();
     updateReplay(0);
@@ -362,12 +514,17 @@ async function init() {
     }
     controls.syncForNewTurn();
     highlight = classifyHighlight(telemetry, rulesBefore, rulesState, pocketEvents);
+    reactToShot(telemetry, outcome);
     if (highlight) startReplay(highlight, true);
-    else announce(outcome.message || rulesState.foulMessage, outcome.isFoul);
+    else if (!miscue) announce(outcome.message || rulesState.foulMessage, outcome.isFoul);
   }
 
   function advance(dt) {
-    if (replay) return updateReplay(dt);
+    if (replay) {
+      controls.update(dt);
+      return updateReplay(dt);
+    }
+    dt = controls.consumeHitStop(dt);
     if (inFlight) {
       // Split at sample boundaries even on slower displays. Never advance the
       // simulation twice or retain a second full physics world for playback.
@@ -385,42 +542,118 @@ async function init() {
     } else {
       const state = rules.getState();
       if (!state.gameOver && computerTurn(state) && !controls.getAimState().striking &&
-          help.hidden && cuePanel.hidden) updateAI(dt, state);
+          help.hidden && cuePanel.hidden && challengePanel.hidden) updateAI(dt, state);
     }
     controls.update(dt);
+    updateBio();
     updateHUD();
   }
 
   function draw(dt = 0) {
     sceneApi.updateBalls(replay?.balls ?? physics.getBallStates());
-    sceneApi.updateEnvironment(dt, camera.position);
+    const { halfW, halfH } = getTableSpec(), state = rules.getState();
+    const { speedSum = 0, napDir = 0 } = inFlight ? physics.getRollingSpeedSum?.() ?? {} : {};
+    audio.updateRollingSound(speedSum, napDir);
+    sceneApi.updateEnvironment(dt, camera.position, {
+      tableHalfW: halfW, tableHalfH: halfH, cueBallPos: physics.getBall(0),
+      aimAngle: controls.getAimState().effectiveAngle, isPlayerTurn: !replay && !state.gameOver && !computerTurn(state),
+      isClutch: spotlight, hypeLevel: hype, distractionsEnabled: distractions.checked, isMoving: inFlight || !!replay
+    });
+    handleBarEvent(distractions.checked && sceneApi.barEvents?.getActiveEvent?.());
     renderer.render(scene, camera);
   }
 
-  function reset(mode = rules.getState().mode, variant = rules.getState().variant) {
+  function playable(layout) {
+    return Array.isArray(layout?.balls) && layout.balls.some(b => b.id === 0 && !b.pocketed) &&
+      layout.balls.some(b => b.id !== 0 && !b.pocketed);
+  }
+
+  function reset(mode = rules.getState().mode, variant = rules.getState().variant, layout = null) {
     if (!Object.values(GAME_MODES).includes(mode) || !Object.values(GAME_VARIANTS).includes(variant)) return false;
+    const changed = variant !== physics.getVariant();
+    if (layout && (!playable(layout) || !physics.loadCustomState)) return false;
     stopReplay();
+    if (layout && physics.loadCustomState(variant, layout.balls) === false) return false;
+    challenge = layout;
+    coatings[1] = coatings[2] = 1;
+    setHype(0, 0);
+    $('lounge-bubbles').replaceChildren();
     ai = null;
     inFlight = false;
     lastShotFrames = [];
     pocketEvents = [];
     highlight = null;
     hudKey = null;
-    if (variant !== physics.getVariant()) {
-      physics.setVariant(variant);
-      sceneApi.setVariant(variant);
-    } else physics.resetRack();
+    if (!layout) physics.resetRack(variant);
+    if (changed) sceneApi.setVariant?.(variant);
     rules.reset(mode, variant, rules.getState().difficulty);
     controls.syncForNewTurn();
-    announce('');
+    if (layout) controls.setAimAngle(0);
+    announce(layout?.title || layout?.name || '');
     show(help, false);
     show(cuePanel, false);
+    show(challengePanel, false);
     updateHUD();
     frameTable();
     advance(0);
     draw();
     return true;
   }
+
+  function loadChallengePreset(id) {
+    const preset = CHALLENGE_PRESETS.find(p => p.id === id);
+    return !!preset && reset(GAME_MODES.PRACTICE, preset.variant, preset);
+  }
+
+  function getChallengeUrl() {
+    if (inFlight || replay || controls.getAimState().striking) return null;
+    const layout = physics.exportState?.();
+    if (!playable(layout)) return null;
+    try {
+      const url = new URL(location.href);
+      url.searchParams.set('challenge', encodeChallenge({ v: 1, ...layout, seed: challenge?.seed ?? null,
+        title: challenge?.title ?? challenge?.name }));
+      return url.href;
+    } catch {
+      return null;
+    }
+  }
+
+  for (const preset of CHALLENGE_PRESETS) {
+    const item = document.createElement('button');
+    item.dataset.id = preset.id;
+    const title = document.createElement('strong'), description = document.createElement('span');
+    title.textContent = preset.name;
+    description.textContent = preset.description;
+    item.append(title, description);
+    item.onclick = () => loadChallengePreset(preset.id);
+    $('challenge-list').append(item);
+  }
+
+  $('btn-copy-challenge').onclick = async () => {
+    const url = getChallengeUrl(), status = $('challenge-status'), field = $('challenge-url');
+    field.hidden = true;
+    if (!url) {
+      status.textContent = '请先摆好母球，等球停稳后再分享。';
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      status.textContent = '已复制挑战链接';
+    } catch {
+      field.value = url;
+      field.hidden = false;
+      field.select();
+      status.textContent = '请手动复制上方挑战链接。';
+    }
+  };
+
+  for (const button of $('emote-bar').children) button.onclick = () => triggerEmote(button.dataset.emote);
+  distractions.onchange = () => {
+    sceneApi.barEvents?.setDistractionsEnabled?.(distractions.checked);
+    if (!distractions.checked) handleBarEvent(null);
+  };
+  distractions.onchange();
 
   function setVariant(variant) {
     return reset(rules.getState().mode, variant);
@@ -481,11 +714,19 @@ async function init() {
   for (const [id, change] of [['variant-select', setVariant], ['mode-select', reset], ['difficulty-select', setDifficulty]]) {
     $(id).onchange = e => { change(e.target.value); e.target.blur(); };
   }
-  $('btn-restart').onclick = $('btn-play-again').onclick = () => reset();
+  $('btn-restart').onclick = $('btn-play-again').onclick = () => reset(undefined, undefined, challenge);
   $('btn-replay').onclick = $('btn-final-replay').onclick = () => startReplay(highlight);
   $('btn-skip-replay').onclick = stopReplay;
-  for (const [panel, open, close] of [[help, 'btn-help', 'btn-help-close'], [cuePanel, 'btn-cue', 'btn-cue-close']]) {
-    $(open).onclick = () => { show(panel, true); $(close).focus(); };
+  for (const [panel, open, close] of [[help, 'btn-help', 'btn-help-close'], [cuePanel, 'btn-cue', 'btn-cue-close'],
+    [challengePanel, 'btn-challenge', 'btn-challenge-close']]) {
+    $(open).onclick = () => {
+      if (panel === challengePanel) {
+        $('challenge-url').hidden = true;
+        $('challenge-status').textContent = '分享链接后，对方可以从相同的球位开始练习。';
+      }
+      show(panel, true);
+      $(close).focus();
+    };
     $(close).onclick = () => show(panel, false);
     panel.onclick = e => { if (e.target === panel) show(panel, false); };
   }
@@ -496,6 +737,7 @@ async function init() {
     } else if (e.key === 'Escape') {
       show(help, false);
       show(cuePanel, false);
+      show(challengePanel, false);
     }
   });
 
@@ -505,13 +747,16 @@ async function init() {
       ...state, rules: state, balls: physics.getBallStates(), telemetry: physics.getShotTelemetry(),
       moving: physics.isMoving(), inFlight, aim: controls.getAimState(), cueId: controls.getCueId(),
       cameraMode: controls.getCameraMode(), muted: audio.isMuted(), replaying: !!replay,
+      chalkLevel: getChalkLevel(), bio: controls.getBioState(), hype, streak, spotlight,
+      distractionsEnabled: distractions.checked,
       recordedFrames: lastShotFrames.length, highlight: highlight?.label ?? null, pocketEvents
     });
   }
 
   function shoot(angleRad, power01, spinX = 0, spinY = 0) {
     const state = rules.getState();
-    if (replay || inFlight || physics.isMoving() || controls.getAimState().striking || state.gameOver ||
+    const { striking, chalking } = controls.getAimState();
+    if (replay || inFlight || physics.isMoving() || striking || chalking || state.gameOver ||
         state.ballInHand || computerTurn(state) || ![angleRad, power01, spinX, spinY].every(Number.isFinite)) return false;
     controls.setAimAngle(angleRad, { power01, spinX, spinY });
     const aim = controls.getAimState();
@@ -537,11 +782,22 @@ async function init() {
   updateAudioButton();
   setCue(controls.getCueId());
   setCamera(CAMERA_MODES.AIM);
-  reset(GAME_MODES.AI);
+  const code = new URL(location.href).searchParams.get('challenge');
+  if (code === null) reset(GAME_MODES.AI);
+  else if (!loadChallengePreset(code)) {
+    const layout = decodeChallenge(code);
+    if (!layout || !reset(GAME_MODES.PRACTICE, layout.variant, layout)) {
+      reset(GAME_MODES.AI);
+      announce('挑战码无效，已重新开局', true);
+    }
+  }
   Object.assign(window.__game, {
     ready: true, getState, shoot, stepPhysics, setMode: reset, setVariant, setDifficulty, setCue, setCamera,
     reset: () => reset(), triggerReplay: () => startReplay(highlight), skipReplay: stopReplay,
-    isReplaying: () => !!replay, getPatronCount: () => sceneApi.getPatronCount()
+    isReplaying: () => !!replay, getPatronCount: () => sceneApi.getPatronCount?.() ?? 0,
+    getChalkLevel, setChalkLevel, chalkCue: controls.triggerChalk, getBioState: controls.getBioState,
+    loadChallengePreset, getChallengeUrl, triggerDance, triggerDistraction, triggerEmote,
+    getTableSpec, getHype: () => hype, isSpotlightActive: () => spotlight
   });
   show($('loading-overlay'), false);
   let previous = performance.now();

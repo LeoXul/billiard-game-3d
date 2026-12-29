@@ -1,30 +1,46 @@
 // Playing surface, equipment and rack geometry. Distances are in metres.
 
-export const BALL_RADIUS = 0.028575; // Standard 57.15 mm pool ball radius (meters)
-export const TABLE_W = 2.24;         // Playing surface X length (-1.12 to +1.12)
-export const TABLE_H = 1.12;         // Playing surface Z width  (-0.56 to +0.56)
-export const HALF_W = TABLE_W / 2;   // 1.12
-export const HALF_H = TABLE_H / 2;   // 0.56
+function tournamentTable(spec) {
+  const halfW = spec.tableW / 2, halfH = spec.tableH / 2;
+  const pockets = Array.from({ length: 6 }, (_, id) => {
+    const sx = id % 3 - 1, sz = id < 3 ? -1 : 1, isSide = sx === 0;
+    const x = sx * halfW, z = sz * halfH;
+    // The pocket centres mark the rail intersections. The wells sit behind
+    // the noses, with a deeper shelf behind the rounded snooker jaws.
+    const shelf = spec.variant === 'snooker' ? spec.knuckleR : isSide ? 0.012 : 0;
+    const offset = isSide ? shelf : shelf / Math.SQRT2;
+    return Object.freeze({ id, x, z, isSide, corner: !isSide,
+      mouth: isSide ? spec.pocketMouthSide : spec.pocketMouthCorner,
+      captureR: isSide ? spec.pocketCaptureSide : spec.pocketCaptureCorner,
+      knuckleR: spec.knuckleR, dropX: x + sx * offset, dropZ: z + sz * offset });
+  });
+  // The diagonal mouth spans two perpendicular rails.
+  return Object.freeze({ ...spec, halfW, halfH, pockets: Object.freeze(pockets),
+    cornerMouth: spec.pocketMouthCorner / Math.SQRT2, sideMouthHalf: spec.pocketMouthSide / 2 });
+}
 
-export const POCKET_R = 0.056;
-export const POCKET_CAPTURE_R_CORNER = 0.068;
-export const POCKET_CAPTURE_R_SIDE = 0.060;
+const pool = tournamentTable({
+  variant: '8ball', tableW: 2.54, tableH: 1.27, ballCount: 16, ballRadius: 0.028575, ballMass: 0.170,
+  pocketMouthCorner: 0.114, pocketMouthSide: 0.127, pocketCaptureCorner: 0.059, pocketCaptureSide: 0.063,
+  knuckleR: 0.013, cushionCorBase: 0.83, cushionCorFast: 0.76, // K66
+  muSlide: 0.20, muRoll: 0.014, muSpin: 0.044, napBias: 0, // Simonis 860
+  headStringX: -0.635, cueStart: Object.freeze({ x: -0.635, z: 0 }),
+  footSpot: Object.freeze({ x: 0.635, z: 0 }), baulkX: null, dRadius: 0, spots: Object.freeze({}),
+});
 
-export const POCKETS = [
-  { id: 0, x: -HALF_W, z: -HALF_H,        corner: true,  captureR: POCKET_CAPTURE_R_CORNER },
-  { id: 1, x: 0,       z: -HALF_H - 0.012, corner: false, captureR: POCKET_CAPTURE_R_SIDE },
-  { id: 2, x: HALF_W,  z: -HALF_H,        corner: true,  captureR: POCKET_CAPTURE_R_CORNER },
-  { id: 3, x: -HALF_W, z: HALF_H,         corner: true,  captureR: POCKET_CAPTURE_R_CORNER },
-  { id: 4, x: 0,       z: HALF_H + 0.012, corner: false, captureR: POCKET_CAPTURE_R_SIDE },
-  { id: 5, x: HALF_W,  z: HALF_H,         corner: true,  captureR: POCKET_CAPTURE_R_CORNER },
-];
-
-export const HEAD_STRING_X = -0.56;
-export const CUE_START = { x: -0.56, z: 0 };
-export const FOOT_SPOT = { x: 0.56, z: 0 };
+// Backward-compatible WPA 9 ft defaults.
+export const { ballRadius: BALL_RADIUS, tableW: TABLE_W, tableH: TABLE_H, halfW: HALF_W, halfH: HALF_H,
+  pocketCaptureCorner: POCKET_CAPTURE_R_CORNER, pocketCaptureSide: POCKET_CAPTURE_R_SIDE,
+  pockets: POCKETS, headStringX: HEAD_STRING_X, cueStart: CUE_START, footSpot: FOOT_SPOT } = pool;
+export const POCKET_R = pool.pocketMouthCorner / 2;
 
 export const SHOT_SPEED_MIN = 0.45;
 export const SHOT_SPEED_MAX = 6.2;
+
+export function speedFromPower(power01, maxSpeed = SHOT_SPEED_MAX) {
+  const power = (Math.max(0.05, Math.min(1, power01)) - 0.05) / 0.95;
+  return SHOT_SPEED_MIN + Math.max(0, maxSpeed - SHOT_SPEED_MIN) * power * (0.85 + 0.15 * power);
+}
 
 export const GAME_MODES = {
   AI: 'ai',
@@ -66,30 +82,35 @@ export const CUES = [
   {
     id: 'house', name: '酒吧公杆', tag: '均衡入门', maxSpeed: 5.8, aimLength: 0.75,
     deflectionLength: 0.22, tangentLength: 0.12, spinControl: 0.72, swayFactor: 1.25,
+    squirt: 0.042, chalkRetention: 0.85,
     style: { buttColor: '#5b341c', shaftColor: '#e7d3ad', wrapColor: '#1d1d22',
       ringColor: '#c89d54', tipColor: '#3b6aa0', metallic: 0.18 },
   },
   {
     id: 'carbon_break', name: '碳纤维冲球杆', tag: '暴力开球', maxSpeed: 7.8, aimLength: 0.95,
     deflectionLength: 0.26, tangentLength: 0.16, spinControl: 0.80, swayFactor: 1.05,
+    squirt: 0.012, chalkRetention: 0.90,
     style: { buttColor: '#14171d', shaftColor: '#222730', wrapColor: '#0c0e12',
       ringColor: '#38bdf8', tipColor: '#64748b', metallic: 0.55 },
   },
   {
     id: 'pro_maple', name: '职业枫木杆', tag: '精准加塞', maxSpeed: 6.4, aimLength: 1.55,
     deflectionLength: 0.48, tangentLength: 0.28, spinControl: 1, swayFactor: 0.72,
+    squirt: 0.024, chalkRetention: 1.00,
     style: { buttColor: '#2d1810', shaftColor: '#f2dfbc', wrapColor: '#27211d',
       ringColor: '#e5c158', tipColor: '#2563eb', metallic: 0.32 },
   },
   {
     id: 'master_custom', name: '大师定制杆', tag: '超长瞄准', maxSpeed: 6.9, aimLength: 2.40,
     deflectionLength: 0.78, tangentLength: 0.44, spinControl: 1.15, swayFactor: 0.45,
+    squirt: 0.016, chalkRetention: 1.15,
     style: { buttColor: '#1a1118', shaftColor: '#f6e7c8', wrapColor: '#3b1d2a',
       ringColor: '#f5d061', tipColor: '#0ea5e9', metallic: 0.48 },
   },
   {
     id: 'ash_snooker', name: '斯诺克白蜡杆', tag: '斯诺克专精', maxSpeed: 6.1, aimLength: 2.10,
     deflectionLength: 0.65, tangentLength: 0.36, spinControl: 1.10, swayFactor: 0.52,
+    squirt: 0.018, chalkRetention: 1.10,
     style: { buttColor: '#181512', shaftColor: '#efe1bf', wrapColor: '#4a2512',
       ringColor: '#d4af37', tipColor: '#1d4ed8', metallic: 0.38 },
   },
@@ -143,21 +164,31 @@ export function getBallGroup(id) {
   return 'cue';
 }
 
-export const SNOOKER_TABLE_W = TABLE_W;
-export const SNOOKER_TABLE_H = TABLE_H;
-export const SNOOKER_BALL_RADIUS = 0.02625; // 52.5 mm diameter
-export const SNOOKER_POCKET_CAPTURE_R_CORNER = 0.056;
-export const SNOOKER_POCKET_CAPTURE_R_SIDE = 0.050;
-export const SNOOKER_BAULK_X = -0.64;
-export const SNOOKER_D_RADIUS = 0.185;
-export const SNOOKER_SPOTS = {
-  yellow: { x: SNOOKER_BAULK_X, z: SNOOKER_D_RADIUS },
-  green: { x: SNOOKER_BAULK_X, z: -SNOOKER_D_RADIUS },
-  brown: { x: SNOOKER_BAULK_X, z: 0 },
-  blue: { x: 0, z: 0 },
-  pink: { x: 0.52, z: 0 },
-  black: { x: 0.92, z: 0 },
-};
+export const SNOOKER_TABLE_W = 3.569;
+export const SNOOKER_TABLE_H = 1.778;
+export const SNOOKER_BAULK_X = -1.0475; // 737 mm in from the baulk cushion
+export const SNOOKER_D_RADIUS = 0.292;
+export const SNOOKER_SPOTS = Object.freeze({
+  yellow: Object.freeze({ x: SNOOKER_BAULK_X, z: -SNOOKER_D_RADIUS }),
+  green: Object.freeze({ x: SNOOKER_BAULK_X, z: SNOOKER_D_RADIUS }),
+  brown: Object.freeze({ x: SNOOKER_BAULK_X, z: 0 }),
+  blue: Object.freeze({ x: 0, z: 0 }),
+  pink: Object.freeze({ x: SNOOKER_TABLE_W / 4, z: 0 }),
+  black: Object.freeze({ x: SNOOKER_TABLE_W / 2 - 0.324, z: 0 }),
+});
+const snooker = tournamentTable({
+  variant: 'snooker', tableW: SNOOKER_TABLE_W, tableH: SNOOKER_TABLE_H,
+  ballCount: 22, ballRadius: 0.02625, ballMass: 0.142,
+  pocketMouthCorner: 0.088, pocketMouthSide: 0.094, pocketCaptureCorner: 0.045, pocketCaptureSide: 0.047,
+  knuckleR: 0.024, cushionCorBase: 0.85, cushionCorFast: 0.79, // L77
+  muSlide: 0.19, muRoll: 0.010, muSpin: 0.038, napBias: 0.0022, // Strachan 6811, baulk to black
+  headStringX: SNOOKER_BAULK_X, baulkX: SNOOKER_BAULK_X, dRadius: SNOOKER_D_RADIUS,
+  spots: SNOOKER_SPOTS, cueStart: Object.freeze({ x: SNOOKER_BAULK_X - 0.12, z: 0.06 }),
+  footSpot: SNOOKER_SPOTS.pink,
+});
+export const { ballRadius: SNOOKER_BALL_RADIUS, pocketCaptureCorner: SNOOKER_POCKET_CAPTURE_R_CORNER,
+  pocketCaptureSide: SNOOKER_POCKET_CAPTURE_R_SIDE } = snooker;
+
 export const SNOOKER_RED_IDS = Array.from({ length: 15 }, (_, i) => i + 1);
 export const SNOOKER_COLOR_IDS = [16, 17, 18, 19, 20, 21];
 const colorNames = ['黄球', '绿球', '棕球', '蓝球', '粉球', '黑球'];
@@ -175,14 +206,7 @@ for (const [i, id] of SNOOKER_COLOR_IDS.entries()) {
 }
 
 export function getVariantSpec(variant = '8ball') {
-  if (variant === GAME_VARIANTS.SNOOKER) {
-    return { variant, ballRadius: SNOOKER_BALL_RADIUS, ballCount: 22,
-      pocketCaptureCorner: SNOOKER_POCKET_CAPTURE_R_CORNER, pocketCaptureSide: SNOOKER_POCKET_CAPTURE_R_SIDE,
-      cornerMouth: 0.071, sideMouthHalf: 0.055 };
-  }
-  return { variant: '8ball', ballRadius: BALL_RADIUS, ballCount: 16,
-    pocketCaptureCorner: POCKET_CAPTURE_R_CORNER, pocketCaptureSide: POCKET_CAPTURE_R_SIDE,
-    cornerMouth: 0.084, sideMouthHalf: 0.066 };
+  return variant === GAME_VARIANTS.SNOOKER ? snooker : pool;
 }
 
 // The centre may lie on the line or the arc, irrespective of ball radius.
@@ -190,25 +214,115 @@ export function isInsideSnookerD(x, z, r = SNOOKER_BALL_RADIUS) {
   return x <= SNOOKER_BAULK_X && Math.hypot(x - SNOOKER_BAULK_X, z) <= SNOOKER_D_RADIUS + Number.EPSILON;
 }
 
-export function getInitialRackPositions(variant = '8ball') {
-  const snooker = variant === GAME_VARIANTS.SNOOKER;
-  const start = snooker ? { x: SNOOKER_BAULK_X - 0.08, z: 0.06 } : CUE_START;
-  const positions = [{ id: 0, ...start }];
-  const spacing = snooker ? 2 * SNOOKER_BALL_RADIUS : BALL_RADIUS * 2.012;
-  const apex = snooker ? SNOOKER_SPOTS.pink.x + spacing + 0.004 : FOOT_SPOT.x;
-  const order = snooker ? SNOOKER_RED_IDS : RACK_ORDER;
-  const dx = spacing * Math.sqrt(3) / 2;
+// Hash numeric and text seeds alike, then use a local Mulberry32 stream.
+// Racking must never consume randomness used for AI or miscue rolls.
+function rackRandom(seed) {
+  let state = 2166136261;
+  for (const char of String(seed)) state = Math.imul(state ^ char.codePointAt(0), 16777619);
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function getInitialRackPositions(variant = '8ball', seed = null) {
+  const spec = getVariantSpec(variant), isSnooker = spec === snooker;
+  const positions = [{ id: 0, ...spec.cueStart }];
+  const diameter = 2 * spec.ballRadius;
+  const apex = spec.footSpot.x + (isSnooker ? diameter + 0.004 : 0);
+  const order = isSnooker ? SNOOKER_RED_IDS : RACK_ORDER;
+  // Jitter the pitch along both diagonals by ±0.3 mm about a 0.3 mm
+  // clearance. Even opposing extremes cannot overlap adjacent balls.
+  const random = seed === null ? null : rackRandom(seed);
+  const left = [0], right = [0];
+  const pitch = () => diameter + (random ? 0.0006 * random() : 0);
+  for (let i = 1; i < 5; i++) {
+    left.push(left[i - 1] + pitch());
+    right.push(right[i - 1] + pitch());
+  }
   let idx = 0;
   for (let row = 0; row < 5; row++) {
     for (let col = 0; col <= row; col++) {
-      const id = order[idx++];
-      const x = apex + row * dx;
-      const z = (col - row / 2) * spacing;
-      positions.push({ id, x, z });
+      const a = left[row - col], b = right[col];
+      positions.push({ id: order[idx++], x: apex + (a + b) * Math.sqrt(3) / 2, z: (b - a) / 2 });
     }
   }
-  if (snooker) {
+  if (isSnooker) {
     for (const id of SNOOKER_COLOR_IDS) positions.push({ id, ...SNOOKER_BALL_INFO[id].spot });
   }
   return positions;
+}
+
+const ball = (id, x, z) => ({ id, x, z, pocketed: false });
+export const CHALLENGE_PRESETS = [
+  {
+    id: 'rail_8ball_bank', name: '贴库黑八翻袋', variant: '8ball',
+    description: '黑八贴顶库，母球被阻挡，必须精准翻袋绝杀',
+    balls: [ball(0, -0.65, 0.08), ball(8, 0.22, -0.603), ball(9, 0.045, -0.536)],
+  },
+  {
+    id: 'snooker_escape', name: '斯诺克极限解球', variant: 'snooker',
+    description: '蓝球后做死斯诺克，一库解红球并防漏球',
+    balls: [ball(0, -0.24, 0), ball(1, 1.12, 0), ball(19, 0, 0), ball(20, 0.88, -0.3), ball(21, 1.46, 0)],
+  },
+  {
+    id: 'four_ball_clear', name: '一杆四球清彩', variant: 'snooker',
+    description: '最后一颗红球配蓝粉黑三彩球，一杆清台绝杀',
+    balls: [ball(0, -0.52, 0.16), ball(1, -1.15, -0.38), ball(19, 0, 0),
+      ball(20, 0.89, 0.12), ball(21, 1.46, -0.22)],
+  },
+  {
+    id: 'power_cluster_break', name: '底袋薄切绝杀', variant: '8ball',
+    description: '长台 55° 极限薄切黑八入底袋，考验呼吸与加塞控制',
+    // The ghost is one diameter behind the eight on the 45° pocket line.
+    // From white the ghost is 1.48 m away at -10°.
+    balls: [ball(0, -0.777926627, 0.3015881504), ball(8, 0.72, 0.085)],
+  },
+];
+
+// Reject malformed links before they can put invalid bodies in the CCD solver.
+export function isValidBallList(variant, balls) {
+  const spec = getVariantSpec(variant);
+  if (spec.variant !== variant || !Array.isArray(balls) || !balls.length || balls.length > spec.ballCount) return false;
+  const seen = new Set();
+  for (const b of balls) {
+    if (!b || !Number.isInteger(b.id) || b.id < 0 || b.id >= spec.ballCount || seen.has(b.id) ||
+        !Number.isFinite(b.x) || !Number.isFinite(b.z) ||
+        (b.pocketed !== undefined && typeof b.pocketed !== 'boolean')) return false;
+    if (!b.pocketed && (Math.abs(b.x) > spec.halfW + 0.005 || Math.abs(b.z) > spec.halfH + 0.005 ||
+        balls.some(o => o && seen.has(o.id) && !o.pocketed &&
+          Math.hypot(o.x - b.x, o.z - b.z) < 2 * spec.ballRadius - 1e-7))) return false;
+    seen.add(b.id);
+  }
+  return true;
+}
+
+function challengePayload({ v, variant, seed = null, balls, title }) {
+  if (v !== 1 || !isValidBallList(variant, balls) ||
+      (seed !== null && !Number.isFinite(seed) && typeof seed !== 'string') ||
+      (title !== undefined && typeof title !== 'string')) return null;
+  return { v, variant, seed, balls: balls.map(({ id, x, z, pocketed = false }) => ({ id, x, z, pocketed })),
+    ...(title === undefined ? {} : { title }) };
+}
+
+export function encodeChallenge(payload) {
+  const data = challengePayload({ v: 1, ...payload });
+  if (!data) throw new TypeError('Invalid challenge');
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+export function decodeChallenge(code) {
+  if (typeof code !== 'string' || !/^[\w-]+$/.test(code)) return null;
+  try {
+    const binary = atob(code.replaceAll('-', '+').replaceAll('_', '/'));
+    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    return challengePayload(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+  } catch {
+    return null;
+  }
 }

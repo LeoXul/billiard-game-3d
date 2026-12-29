@@ -1,13 +1,10 @@
 import {
-  HALF_W, HALF_H, HEAD_STRING_X, POCKETS, SHOT_SPEED_MIN, SHOT_SPEED_MAX,
+  CUE_MAP, isValidBallList, speedFromPower,
   SNOOKER_BALL_INFO, SNOOKER_COLOR_IDS, isInsideSnookerD, getInitialRackPositions, getVariantSpec,
 } from './config.js';
 
 const DT = 1 / 480;
 const G = 9.81;
-const MASS = 0.17;
-const SLIDE = 0.20 * G;
-const ROLL = 0.015 * G;
 const SPIN_DAMPING = 0.55;   // s⁻¹ at high angular speed
 const BALL_FRICTION = 0.05;
 const TANGENTIAL_RESTITUTION = 0.35;
@@ -16,15 +13,14 @@ const GAP = 1e-8;       // Separation after impact, in metres
 const TIME_EPS = 1e-11;
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 
-const KNUCKLE_R = 0.012;
 const WELL_R = 0.036;
 const DROP_Y = -0.085;
 // All geometry and radius-dependent coefficients belong to one table.
 function buildTable(spec) {
-  const { ballRadius: R, cornerMouth: CORNER_MOUTH, sideMouthHalf: SIDE_MOUTH_HALF } = spec;
-  const pockets = POCKETS.map(p => ({ ...p, captureR: p.corner ? spec.pocketCaptureCorner : spec.pocketCaptureSide }));
+  const { ballRadius: R, ballMass: MASS, halfW: HALF_W, halfH: HALF_H, knuckleR: KNUCKLE_R,
+    cornerMouth: CORNER_MOUTH, sideMouthHalf: SIDE_MOUTH_HALF } = spec;
   const inertia = 2 * MASS * R * R / 5;
-  const noseHeight = 0.0355 - R;
+  const noseHeight = R * 0.26;
   const segments = [];
   const knuckles = [];
 
@@ -61,9 +57,9 @@ function buildTable(spec) {
     segment(ends[0], ends[1], -sx, 0, false);
   }
 
-  return { ...spec, segments, knuckles, pockets, inertia, noseHeight,
+  return { ...spec, segments, knuckles, inertia, noseHeight,
     noseArm: Math.sqrt(R * R - noseHeight * noseHeight), spinPerSpeed: MASS * R / inertia,
-    spinDecay: 0.044 * G / R };
+    spinDecay: spec.muSpin * G / R };
 }
 
 const position = (x, v, a, t) => x + (v + 0.5 * a * t) * t;
@@ -120,7 +116,8 @@ function circleTime(x, z, vx, vz, ax, az, radius, span) {
 // Used for live motion and for a unit-speed aim ray. All surfaces are
 // expanded by the moving ball's radius, so the hit is the ghost's centre.
 function traceTable(ball, span, table) {
-  const { ballRadius: R, cornerMouth: CORNER_MOUTH, segments, knuckles, pockets } = table;
+  const { ballRadius: R, halfW: HALF_W, halfH: HALF_H, knuckleR: KNUCKLE_R,
+    cornerMouth: CORNER_MOUTH, segments, knuckles, pockets } = table;
   const { x, z, vx, vz, ax, az } = ball;
   if (Math.abs(x) + span * (Math.abs(vx) + span * Math.abs(ax) / 2) < HALF_W - CORNER_MOUTH &&
       Math.abs(z) + span * (Math.abs(vz) + span * Math.abs(az) / 2) < HALF_H - CORNER_MOUTH) return null;
@@ -143,11 +140,11 @@ function traceTable(ball, span, table) {
     hit = { t, nx: dx / length, nz: dz / length, jaw: true };
   }
   for (const p of pockets) {
-    let t = circleTime(x - p.x, z - p.z, vx, vz, ax, az, 0.88 * p.captureR, span);
+    let t = circleTime(x - p.dropX, z - p.dropZ, vx, vz, ax, az, 0.88 * p.captureR, span);
     // A centre that clears the lip at a shallow angle can miss the inner circle.
     const sx = Math.sign(p.x), sz = Math.sign(p.z);
     const tz = planeTime(HALF_H + 0.005 - sz * z, -sz * vz, -sz * az);
-    if (tz <= span && Math.abs(position(x, vx, ax, tz) - p.x) <= CORNER_MOUTH) t = Math.min(t, tz);
+    if (tz <= span && Math.abs(position(x, vx, ax, tz) - p.x) <= (p.isSide ? table.sideMouthHalf : CORNER_MOUTH)) t = Math.min(t, tz);
     if (p.corner) {
       const tx = planeTime(HALF_W + 0.005 - sx * x, -sx * vx, -sx * ax);
       if (tx <= span && Math.abs(position(z, vz, az, tx) - p.z) <= CORNER_MOUTH) t = Math.min(t, tx);
@@ -165,7 +162,7 @@ function aim(balls, angle, table, maxLength = Infinity) {
   if (cue.pocketed || cue.dropping || !Number.isFinite(angle)) return null;
   const { x, z } = cue;
   const dx = Math.cos(angle), dz = Math.sin(angle);
-  const rail = traceTable({ x, z, vx: dx, vz: dz, ax: 0, az: 0 }, 2 * (HALF_W + HALF_H), table);
+  const rail = traceTable({ x, z, vx: dx, vz: dz, ax: 0, az: 0 }, 2 * (table.halfW + table.halfH), table);
   let distance = Math.min(rail?.t ?? Infinity, Math.max(0, maxLength)), hit = null;
   for (const b of balls) {
     if (!b.id || b.pocketed || b.dropping) continue;
@@ -219,12 +216,13 @@ function stop(b) {
 
 // v + omega cross (0,-R,0). Slip changes by 7/2 times the change
 // in linear velocity, so both the acceleration and its end time are known.
-function clothPhase(b) {
+function clothPhase(b, table) {
   const R = b.radius;
   const sx = b.vx + R * b.wz, sz = b.vz - R * b.wx;
   const slip = Math.hypot(sx, sz);
   b.sliding = slip > 1e-4;
   if (b.sliding) {
+    const SLIDE = G * (table.muSlide - table.napBias * sx / slip);
     b.ax = -SLIDE * sx / slip;
     b.az = -SLIDE * sz / slip;
     return slip / (3.5 * SLIDE);
@@ -232,6 +230,9 @@ function clothPhase(b) {
   b.wx = b.vz / R;
   b.wz = -b.vx / R;
   const speed = Math.hypot(b.vx, b.vz);
+  // Down the nap (+X) the ball runs farther. Projecting on the direction
+  // of travel leaves cross-table shots symmetric and never accelerates a ball.
+  const ROLL = G * (table.muRoll - (speed ? table.napBias * b.vx / speed : 0));
   b.ax = speed ? -ROLL * b.vx / speed : 0;
   b.az = speed ? -ROLL * b.vz / speed : 0;
   return speed ? speed / ROLL : Infinity;
@@ -264,7 +265,7 @@ function advanceDrop(b, dt) {
   const R = b.radius;
   b.y = position(b.y, b.vy, -G, dt);
   b.vy -= G * dt;
-  const { x, z } = b.pocket;
+  const { dropX: x, dropZ: z } = b.pocket;
   b.vx -= (90 * (b.x - x) + 7 * b.vx) * dt;
   b.vz -= (90 * (b.z - z) + 7 * b.vz) * dt;
   b.x += b.vx * dt;
@@ -291,7 +292,7 @@ function advanceDrop(b, dt) {
 
 // The normal points from the other body into A. Impulses are stored per
 // unit mass. A K66 nose contacts above the equator, at about 63% of 2R.
-function prepareContact(c) {
+function prepareContact(c, table) {
   const { a, b } = c;
   const R = a.radius;
   if (b) {
@@ -311,7 +312,9 @@ function prepareContact(c) {
   }
   a.moving = true;
   c.speed = Math.max(0, ((b?.vx ?? 0) - a.vx) * c.nx + ((b?.vz ?? 0) - a.vz) * c.nz);
-  const restitution = b ? 0.94 : c.jaw ? 0.70 : clamp(0.84 - 0.015 * c.speed, 0.75, 0.85);
+  // Interpolate to the fast-rail COR at 5 m/s of normal impact speed.
+  const railCor = table.cushionCorBase + (table.cushionCorFast - table.cushionCorBase) * Math.min(1, c.speed / 5);
+  const restitution = b ? 0.94 : c.jaw ? railCor * 0.88 : railCor;
   c.target = restitution * c.speed;
   if (b) {
     // A gripping phenolic contact returns some of its elastic shear.
@@ -369,7 +372,7 @@ function impulse(c, table) {
       ball.wz -= SPIN_PER_SPEED * dy * tz;
     }
   } else {
-    const torque = dt * MASS / INERTIA;
+    const torque = dt * table.ballMass / INERTIA;
     a.wy += torque * NOSE_ARM;
     a.wx += torque * NOSE_HEIGHT * nx;
     a.wz += torque * NOSE_HEIGHT * nz;
@@ -412,7 +415,7 @@ function newShot(balls) {
   }
   return { firstContactBallId: null, pocketedIds: [], cushionHit: false, cueScratched: false,
     firstContactDistance: 0, cueStartX: balls[0].x, cueStartZ: balls[0].z,
-    cushionHitsBeforePot: 0, pocketedDetails: [] };
+    cushionHitsBeforePot: 0, pocketedDetails: [], miscue: false };
 }
 
 function state(b) {
@@ -432,41 +435,67 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
       pocketed: false, dropping: false, pocket: null });
   }
 
-  function resetRack(variant = table?.variant ?? initialVariant) {
+  function setLayout(variant, layout, isBreak) {
     if (variant !== table?.variant) {
       table = buildTable(getVariantSpec(variant));
       R = table.ballRadius;
       balls = Array.from({ length: table.ballCount }, (_, id) => ({ id, radius: R }));
     }
-    const [cue, ...rack] = getInitialRackPositions(table.variant);
-    const [apex, next] = rack;
-    // Close the display spacing in the pool triangle. The Snooker rack is
-    // already touching and its six independent spots must stay exact.
-    const scale = table.variant === '8ball' ? 2 * R / Math.hypot(next.x - apex.x, next.z - apex.z) : 1;
-    place(balls[0], cue.x, cue.z);
-    for (const { id, x, z } of rack) {
-      if (scale === 1) place(balls[id], x, z);
-      else place(balls[id], apex.x + (x - apex.x) * scale, apex.z + (z - apex.z) * scale);
+    // Keep dense IDs for collision pairs and rendering. Omitted challenge
+    // balls stay off the bed, including after a mid-shot layout change.
+    const byId = new Map(layout.map(b => [b.id, b]));
+    for (const b of balls) {
+      const entry = byId.get(b.id);
+      place(b, entry?.x ?? 0, entry?.z ?? 0);
+      if (!entry || entry.pocketed) {
+        b.pocketed = true;
+        b.y = DROP_Y;
+      }
     }
     accumulator = 0;
     contacts.length = 0;
     shot = newShot(balls);
-    nextBreak = true;
+    nextBreak = isBreak;
     breaking = false;
+  }
+
+  function resetRack(variant = table?.variant ?? initialVariant, seed = null) {
+    setLayout(variant, getInitialRackPositions(variant, seed), true);
+  }
+
+  function loadCustomState(variant, ballList) {
+    if (!isValidBallList(variant, ballList)) return false;
+    setLayout(variant, ballList, false);
+    return true;
+  }
+
+  function exportState() {
+    return { variant: table.variant, balls: balls.map(({ id, x, z, pocketed, dropping }) =>
+      ({ id, x, z, pocketed: pocketed || dropping })) };
+  }
+
+  function getRollingSpeedSum() {
+    let speedSum = 0, alongNap = 0;
+    for (const b of balls) {
+      if (!b.moving || b.dropping) continue;
+      speedSum += Math.hypot(b.vx, b.vz);
+      alongNap += b.vx;
+    }
+    return { speedSum, napDir: table.napBias && speedSum ? alongNap / speedSum : 0 };
   }
 
   const isMoving = () => balls.some(b => b.moving || b.dropping);
 
   function freePosition(x, z, id) {
-    if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > HALF_W - R ||
-        Math.abs(z) > HALF_H - R) return false;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > table.halfW - R ||
+        Math.abs(z) > table.halfH - R) return false;
     if (table.pockets.some(p => Math.hypot(p.x - x, p.z - z) <= p.captureR)) return false;
     return !balls.some(b => b.id !== id && !b.pocketed && !b.dropping &&
       Math.hypot(b.x - x, b.z - z) <= 2 * R);
   }
 
   function canPlaceCueBall(x, z, kitchenOnly = false, dZoneOnly = false) {
-    return (!kitchenOnly || x <= HEAD_STRING_X) && (!dZoneOnly || isInsideSnookerD(x, z)) &&
+    return (!kitchenOnly || x <= table.headStringX) && (!dZoneOnly || isInsideSnookerD(x, z)) &&
       freePosition(x, z, 0);
   }
 
@@ -511,32 +540,46 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
     return freePosition(x, own.z, id) ? spot(x, own.z) : null;
   }
 
-  function shootCueBall(angleRad, power01, spinX = 0, spinY = 0, options = {}) {
+  function shootCueBall(angleRad, speed, spinX = 0, spinY = 0, options = {}) {
     const cue = balls[0];
-    power01 = clamp(power01 || 0, 0.05, 1);
-    if (isMoving() || cue.pocketed || !Number.isFinite(angleRad)) return { speed: 0, angleRad, power01 };
-    const maxSpeed = Number.isFinite(options.maxSpeed) ? Math.max(SHOT_SPEED_MIN, options.maxSpeed) : SHOT_SPEED_MAX;
+    const { chalkLevel = 1, cueId = 'maple', squirt = CUE_MAP[cueId]?.squirt ?? 0.02, forceMiscue = false } = options;
+    if (isMoving() || cue.pocketed || speed <= 0 || ![angleRad, speed, spinX, spinY, squirt].every(Number.isFinite)) {
+      return { ok: false, miscue: false, effectiveAngle: Number.isFinite(angleRad) ? angleRad : 0, speed: 0 };
+    }
+    // The existing controls supply normalized power together with a cue's
+    // maxSpeed. Direct simulation calls supply metres per second.
+    if (Number.isFinite(options.maxSpeed) && speed <= 1) speed = speedFromPower(speed, options.maxSpeed);
     const spinScale = Number.isFinite(options.spinScale) ? Math.max(0, options.spinScale) : 1;
-    const power = (power01 - 0.05) / 0.95;
-    const speed = SHOT_SPEED_MIN + (maxSpeed - SHOT_SPEED_MIN) * power * (0.85 + 0.15 * power);
+    spinX = clamp(spinX, -1, 1);
+    spinY = clamp(spinY, -1, 1);
+    let effectiveAngle = angleRad - spinX * squirt * Math.min(1, speed / 4.5);
+    const miscue = Boolean(forceMiscue) || (chalkLevel < 0.25 &&
+      (Math.hypot(spinX, spinY) > 0.26 || speed > 3.1) && Math.random() < 1 - 4 * chalkLevel);
+    if (miscue) {
+      speed *= 0.28 + Math.random() * 0.17;
+      effectiveAngle += (Math.random() < 0.5 ? -1 : 1) * (0.14 + Math.random() * 0.14);
+      spinX = Math.random() - 0.5;
+      spinY = Math.random() - 0.5;
+    }
     shot = newShot(balls);
+    shot.miscue = miscue;
     breaking = nextBreak;
     nextBreak = false;
-    cue.vx = Math.cos(angleRad) * speed;
-    cue.vz = Math.sin(angleRad) * speed;
-    const roll = clamp(spinY || 0, -1, 1) * spinScale * (spinY < 0 ? 2.4 : 2.2) / R;
+    cue.vx = Math.cos(effectiveAngle) * speed;
+    cue.vz = Math.sin(effectiveAngle) * speed;
+    const roll = spinY * spinScale * (spinY < 0 ? 2.4 : 2.2) / R;
     cue.wx = cue.vz * roll;
     cue.wz = -cue.vx * roll;
-    cue.wy = -clamp(spinX || 0, -1, 1) * spinScale * 2.2 * speed / R;
+    cue.wy = -spinX * spinScale * 2.2 * speed / R;
     cue.moving = true;
-    return { speed, angleRad, power01 };
+    return { ok: true, miscue, effectiveAngle, speed };
   }
 
   function capture(b, pocket, onEvent) {
     b.dropping = true;
     b.moving = false;
     b.pocket = pocket;
-    b.lip = Math.max(0, Math.hypot(b.x - pocket.x, b.z - pocket.z) - WELL_R);
+    b.lip = Math.max(0, Math.hypot(b.x - pocket.dropX, b.z - pocket.dropZ) - WELL_R);
     shot.pocketedIds.push(b.id);
     shot.pocketedDetails.push({ ballId: b.id, pocketId: pocket.id, cutAngleDeg: b.cutAngleDeg ?? 0,
       travelDist: b.travelDist, bankHit: b.bankHit, comboHit: b.comboHit });
@@ -554,7 +597,7 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
     }
     const impacts = contacts.filter(c => !c.a.dropping && !c.b?.dropping);
     for (const c of impacts) {
-      prepareContact(c);
+      prepareContact(c, table);
       const { a, b, nx, nz } = c;
       if (!b) {
         if (!c.jaw) a.bankHit = true;
@@ -581,9 +624,9 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
       for (const c of impacts) change = Math.max(change, impulse(c, table));
       if (impacts.length <= 1 || change < 1e-10) break;
     }
-    for (const { a, b, nx, nz, speed } of impacts) {
+    for (const { a, b, nx, nz, speed, jaw } of impacts) {
       if (!b && (breaking || shot.firstContactBallId !== null)) shot.cushionHit = true;
-      onEvent?.({ type: b ? 'ball' : 'cushion', intensity: 1 - Math.exp(-speed / 2),
+      onEvent?.({ type: b ? 'ball' : 'cushion', speed, id: a.id, jaw: Boolean(jaw), intensity: 1 - Math.exp(-speed / 2),
         ballA: a.id, ballB: b?.id ?? null, pocketId: null, x: a.x - R * nx, z: a.z - R * nz });
     }
   }
@@ -595,7 +638,7 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
       let span = remaining;
       for (const b of balls) {
         if (!b.moving) continue;
-        b.phaseEnd = clothPhase(b);
+        b.phaseEnd = clothPhase(b, table);
         span = Math.min(span, b.phaseEnd);
       }
       const dt = findContacts(balls, span, contacts, table);
@@ -626,6 +669,7 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
   return {
     resetRack, setVariant: resetRack, getVariant: () => table.variant, getBallRadius: () => R,
     shootCueBall, step, isMoving, canPlaceCueBall, placeCueBall, respotBall,
+    loadCustomState, exportState, getTableSpec: () => getVariantSpec(table.variant), getRollingSpeedSum,
     getBallStates: () => balls.map(state),
     getBall: id => Number.isInteger(id) && balls[id] ? state(balls[id]) : null,
     getShotTelemetry: () => ({ ...shot, pocketedIds: [...shot.pocketedIds],
