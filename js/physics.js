@@ -1,10 +1,11 @@
 import {
-  CUE_MAP, isValidBallList, speedFromPower,
+  CUE_MAP, ELEVATION_LIMITS, isValidBallList, speedFromPower,
   SNOOKER_BALL_INFO, SNOOKER_COLOR_IDS, isInsideSnookerD, getInitialRackPositions, getVariantSpec,
 } from './config.js';
 
 const DT = 1 / 480;
 const G = 9.81;
+const SLATE_RESTITUTION = 0.36;
 const SPIN_DAMPING = 0.55;   // s⁻¹ at high angular speed
 const BALL_FRICTION = 0.05;
 const TANGENTIAL_RESTITUTION = 0.35;
@@ -63,6 +64,36 @@ function buildTable(spec) {
 }
 
 const position = (x, v, a, t) => x + (v + 0.5 * a * t) * t;
+const airborne = b => b.y > b.radius || b.vy > 0;
+
+function elevationDegrees(value) {
+  const { min, max, defaultDeg } = ELEVATION_LIMITS;
+  return Number.isFinite(value) ? clamp(value, min, max) : defaultDeg;
+}
+
+// Both the live stroke and the guide start from the same post-slate impulse.
+function launch(cue, angle, speed, spinX, spinY, elevationDeg, power01, spinScale) {
+  const pitch = elevationDeg * Math.PI / 180;
+  const cos = Math.cos(pitch), sin = Math.sin(pitch);
+  const dx = Math.cos(angle), dz = Math.sin(angle);
+  const isJump = elevationDeg >= ELEVATION_LIMITS.jumpThresholdDeg && spinY <= 0.35 &&
+    (speed >= 2.6 || power01 >= 0.42);
+  const isMasse = elevationDeg > ELEVATION_LIMITS.masseThresholdDeg && Math.abs(spinX) > 0.05;
+  cue.vx = dx * speed * cos;
+  cue.vz = dz * speed * cos;
+  cue.vy = isJump ? speed * sin * SLATE_RESTITUTION : 0;
+
+  // Tilting the side-spin axis towards the line of aim creates transverse
+  // slip at the contact patch. Cloth friction then bends the path.
+  const scale = Number.isFinite(spinScale) ? Math.max(0, spinScale) : 1;
+  const roll = spinY * scale * (spinY < 0 ? 2.4 : 2.2) / cue.radius;
+  const side = -spinX * scale * 2.2 * speed / cue.radius;
+  const tilt = isMasse ? side * sin : 0;
+  cue.wx = cue.vz * roll + dx * tilt;
+  cue.wz = -cue.vx * roll + dz * tilt;
+  cue.wy = isMasse ? side * cos : side;
+  return { elevationDeg, isJump, isMasse };
+}
 
 // Earliest inward crossing of gap + v*t + a*t²/2 = 0.
 function planeTime(gap, v, a) {
@@ -113,6 +144,24 @@ function circleTime(x, z, vx, vz, ax, az, radius, span) {
     gap + 0.75 * c1 + c2 / 2 + c3 / 4, gap + c1 + c2 + c3 + c4, span);
 }
 
+// Only the cue ball can launch, and it is always first in a collision pair.
+// Test height at the projected contact, not at the start of the time step.
+function ballTime(a, b, span) {
+  const x = a.x - b.x, z = a.z - b.z, vx = a.vx - b.vx, vz = a.vz - b.vz;
+  const ax = a.ax - b.ax, az = a.az - b.az, diameter = 2 * a.radius;
+  const t = circleTime(x, z, vx, vz, ax, az, diameter, span);
+  if (t === Infinity || !airborne(a)) return t;
+  const height = position(a.y, a.vy, -G, t) - b.y;
+  const clearance = 1.85 * a.radius;
+  if (Math.abs(height) <= clearance) return t;
+  // A short jump can come back below clearance while still approaching.
+  const descent = t + planeTime(height - clearance, a.vy - G * t, -G);
+  if (descent > span) return Infinity;
+  const dx = position(x, vx, ax, descent), dz = position(z, vz, az, descent);
+  return dx * (vx + ax * descent) + dz * (vz + az * descent) < 0 &&
+    Math.hypot(dx, dz) <= diameter ? descent : Infinity;
+}
+
 // Used for live motion and for a unit-speed aim ray. All surfaces are
 // expanded by the moving ball's radius, so the hit is the ghost's centre.
 function traceTable(ball, span, table) {
@@ -156,20 +205,77 @@ function traceTable(ball, span, table) {
   return hit;
 }
 
-function aim(balls, angle, table, maxLength = Infinity) {
-  const DIAMETER = 2 * table.ballRadius;
+// The controls supply the guide angle (including any squirt compensation).
+// Cast one continuous arc per hop or slide, then a straight ray for roll.
+function aim(balls, angle, table, maxLength = Infinity, options = {}) {
   const cue = balls[0];
   if (cue.pocketed || cue.dropping || !Number.isFinite(angle)) return null;
-  const { x, z } = cue;
-  const dx = Math.cos(angle), dz = Math.sin(angle);
-  const rail = traceTable({ x, z, vx: dx, vz: dz, ax: 0, az: 0 }, 2 * (table.halfW + table.halfH), table);
-  let distance = Math.min(rail?.t ?? Infinity, Math.max(0, maxLength)), hit = null;
-  for (const b of balls) {
-    if (!b.id || b.pocketed || b.dropping) continue;
-    const t = circleTime(x - b.x, z - b.z, dx, dz, 0, 0, DIAMETER, distance);
-    if (t !== Infinity && t <= distance) { distance = t; hit = b; }
+  if (maxLength && typeof maxLength === 'object') {
+    options = maxLength;
+    maxLength = options.maxLength ?? Infinity;
   }
-  const contactX = x + distance * dx, contactZ = z + distance * dz;
+  maxLength = Math.max(0, maxLength);
+  const { x, z } = cue;
+  const ray = { ...cue, travelDist: 0 };
+  const { power01, maxSpeed, spinScale, spinX = 0, spinY = 0 } = options;
+  const speed = options.speed > 0 ? options.speed : speedFromPower(power01 ?? 0.5, maxSpeed);
+  const stroke = launch(ray, angle, speed, clamp(spinX, -1, 1), clamp(spinY, -1, 1),
+    elevationDegrees(options.elevationDeg), power01, spinScale);
+  const curvePoints = stroke.isMasse ? [{ x, z }] : undefined;
+  let dx = Math.cos(angle), dz = Math.sin(angle), contactX = x, contactZ = z;
+  let distance = 0, hit = null, hitType = 'none';
+  for (;;) {
+    const flight = airborne(ray);
+    if (flight || stroke.isMasse) ray.phaseEnd = motionPhase(ray, table);
+    const sliding = !flight && stroke.isMasse && ray.sliding;
+    const straight = !flight && !sliding;
+    if (straight) {
+      ray.vx = dx;
+      ray.vz = dz;
+      ray.ax = ray.az = 0;
+    }
+    const span = straight ? Math.min(maxLength - distance, 2 * (table.halfW + table.halfH)) : ray.phaseEnd;
+    const rail = traceTable(ray, span, table);
+    let end = rail?.t ?? span;
+    for (const b of balls) {
+      if (!b.id || b.pocketed || b.dropping) continue;
+      const t = ballTime(ray, b, end);
+      if (t !== Infinity) { end = t; hit = b; }
+    }
+    hitType = hit ? 'ball' : rail ? 'cushion' : 'none';
+
+    // Samples are only for rendering and clipping. Collision times above
+    // use the same continuous trajectories as the live shot.
+    const count = sliding ? 32 : 1;
+    for (let i = 1; i <= count; i++) {
+      const t = end * i / count;
+      const px = position(ray.x, ray.vx, ray.ax, t), pz = position(ray.z, ray.vz, ray.az, t);
+      const length = straight ? end : Math.hypot(px - contactX, pz - contactZ);
+      if (length > maxLength - distance) {
+        const fraction = (maxLength - distance) / length;
+        end *= (i - 1 + fraction) / count;
+        contactX += (px - contactX) * fraction;
+        contactZ += (pz - contactZ) * fraction;
+        distance = maxLength;
+        hit = null;
+        hitType = 'none';
+        curvePoints?.push({ x: contactX, z: contactZ });
+        break;
+      }
+      contactX = px;
+      contactZ = pz;
+      distance += length;
+      curvePoints?.push({ x: px, z: pz });
+    }
+    if (sliding) {
+      const vx = ray.vx + ray.ax * end, vz = ray.vz + ray.az * end;
+      const magnitude = Math.hypot(vx, vz);
+      dx = vx / magnitude;
+      dz = vz / magnitude;
+    }
+    if (straight || hitType !== 'none' || distance >= maxLength) break;
+    advanceMotion(ray, end, table);
+  }
   let objectDirX = null, objectDirZ = null, tangentDirX = null, tangentDirZ = null;
   if (hit) {
     const nx = hit.x - contactX, nz = hit.z - contactZ;
@@ -183,7 +289,7 @@ function aim(balls, angle, table, maxLength = Infinity) {
     }
   }
   return {
-    hitType: hit ? 'ball' : distance < rail?.t ? 'none' : 'cushion', cueX: x, cueZ: z, contactX, contactZ,
+    ...stroke, curvePoints, hitType, cueX: x, cueZ: z, contactX, contactZ,
     cueDirX: dx, cueDirZ: dz, hitBallId: hit?.id ?? null,
     hitBallX: hit?.x ?? null, hitBallZ: hit?.z ?? null,
     objectDirX, objectDirZ, tangentDirX, tangentDirZ, distance,
@@ -212,6 +318,27 @@ function rotate(b, wx, wy, wz, dt) {
 function stop(b) {
   b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = b.ax = b.az = 0;
   b.moving = false;
+}
+
+function motionPhase(b, table) {
+  if (!airborne(b)) return clothPhase(b, table);
+  b.ax = b.az = 0;
+  // Split the step exactly at impact, even on the last short hop.
+  return planeTime(b.y - b.radius, b.vy, -G);
+}
+
+function advanceMotion(b, dt, table) {
+  if (!airborne(b)) return advanceCloth(b, dt, table);
+  b.x += b.vx * dt;
+  b.z += b.vz * dt;
+  b.travelDist += Math.hypot(b.vx, b.vz) * dt;
+  b.y = position(b.y, b.vy, -G, dt);
+  b.vy -= G * dt;
+  rotate(b, b.wx, b.wy, b.wz, dt);
+  if (dt >= b.phaseEnd || (b.y <= b.radius && b.vy < 0)) {
+    b.y = b.radius;
+    b.vy = Math.abs(b.vy) > 0.35 ? -b.vy * SLATE_RESTITUTION : 0;
+  }
 }
 
 // v + omega cross (0,-R,0). Slip changes by 7/2 times the change
@@ -300,7 +427,9 @@ function prepareContact(c, table) {
     const distance = Math.hypot(dx, dz);
     c.nx = dx / distance;
     c.nz = dz / distance;
-    const correction = 0.5 * (Math.max(0, 2 * R - distance) + GAP);
+    // Projected circles can overlap while the cue ball is still in the air.
+    const overlap = airborne(a) ? 0 : Math.max(0, 2 * R - distance);
+    const correction = 0.5 * (overlap + GAP);
     a.x += correction * c.nx;
     a.z += correction * c.nz;
     b.x -= correction * c.nx;
@@ -381,7 +510,6 @@ function impulse(c, table) {
 }
 
 function findContacts(balls, span, contacts, table) {
-  const DIAMETER = 2 * table.ballRadius;
   contacts.length = 0;
   const horizon = span;
   function add(c) {
@@ -399,8 +527,7 @@ function findContacts(balls, span, contacts, table) {
     for (let j = a.id + 1; j < balls.length; j++) {
       const b = balls[j];
       if ((!a.moving && !b.moving) || b.pocketed || b.dropping) continue;
-      const t = circleTime(a.x - b.x, a.z - b.z, a.vx - b.vx, a.vz - b.vz,
-                           a.ax - b.ax, a.az - b.az, DIAMETER, horizon);
+      const t = ballTime(a, b, horizon);
       if (t !== Infinity) add({ a, b, t });
     }
   }
@@ -419,9 +546,9 @@ function newShot(balls) {
 }
 
 function state(b) {
-  const { id, x, y, z, vx, vz, qx, qy, qz, qw, pocketed, dropping, radius } = b;
-  return { id, x, y, z, vx, vz, qx, qy, qz, qw, pocketed, dropping, radius,
-    speed: Math.hypot(vx, b.vy, vz) };
+  const { id, x, y, z, vx, vy, vz, qx, qy, qz, qw, pocketed, dropping, radius } = b;
+  return { id, x, y, z, vx, vy, vz, qx, qy, qz, qw, pocketed, dropping, radius,
+    speed: Math.hypot(vx, vy, vz) };
 }
 
 export async function createPhysicsWorld(initialVariant = '8ball') {
@@ -477,7 +604,7 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
   function getRollingSpeedSum() {
     let speedSum = 0, alongNap = 0;
     for (const b of balls) {
-      if (!b.moving || b.dropping) continue;
+      if (!b.moving || b.dropping || airborne(b)) continue;
       speedSum += Math.hypot(b.vx, b.vz);
       alongNap += b.vx;
     }
@@ -543,18 +670,23 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
   function shootCueBall(angleRad, speed, spinX = 0, spinY = 0, options = {}) {
     const cue = balls[0];
     const { chalkLevel = 1, cueId = 'maple', squirt = CUE_MAP[cueId]?.squirt ?? 0.02, forceMiscue = false } = options;
+    const elevationDeg = elevationDegrees(options.elevationDeg);
     if (isMoving() || cue.pocketed || speed <= 0 || ![angleRad, speed, spinX, spinY, squirt].every(Number.isFinite)) {
-      return { ok: false, miscue: false, effectiveAngle: Number.isFinite(angleRad) ? angleRad : 0, speed: 0 };
+      return { ok: false, miscue: false, effectiveAngle: Number.isFinite(angleRad) ? angleRad : 0, speed: 0,
+        elevationDeg, isJump: false, isMasse: false };
     }
     // The existing controls supply normalized power together with a cue's
     // maxSpeed. Direct simulation calls supply metres per second.
-    if (Number.isFinite(options.maxSpeed) && speed <= 1) speed = speedFromPower(speed, options.maxSpeed);
-    const spinScale = Number.isFinite(options.spinScale) ? Math.max(0, options.spinScale) : 1;
+    const normalized = Number.isFinite(options.maxSpeed) && speed <= 1;
+    const power01 = normalized ? speed : options.power01;
+    if (normalized) speed = speedFromPower(speed, options.maxSpeed);
     spinX = clamp(spinX, -1, 1);
     spinY = clamp(spinY, -1, 1);
     let effectiveAngle = angleRad - spinX * squirt * Math.min(1, speed / 4.5);
-    const miscue = Boolean(forceMiscue) || (chalkLevel < 0.25 &&
-      (Math.hypot(spinX, spinY) > 0.26 || speed > 3.1) && Math.random() < 1 - 4 * chalkLevel);
+    const baseRisk = Math.hypot(spinX, spinY) > 0.26 || speed > 3.1 ? Math.max(0, 1 - 4 * chalkLevel) : 0;
+    const pitchRisk = 0.12 * elevationDeg / ELEVATION_LIMITS.max * clamp((0.35 - chalkLevel) / 0.1, 0, 1);
+    const risk = baseRisk + pitchRisk;
+    const miscue = Boolean(forceMiscue) || (risk > 0 && Math.random() < risk);
     if (miscue) {
       speed *= 0.28 + Math.random() * 0.17;
       effectiveAngle += (Math.random() < 0.5 ? -1 : 1) * (0.14 + Math.random() * 0.14);
@@ -565,14 +697,11 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
     shot.miscue = miscue;
     breaking = nextBreak;
     nextBreak = false;
-    cue.vx = Math.cos(effectiveAngle) * speed;
-    cue.vz = Math.sin(effectiveAngle) * speed;
-    const roll = spinY * spinScale * (spinY < 0 ? 2.4 : 2.2) / R;
-    cue.wx = cue.vz * roll;
-    cue.wz = -cue.vx * roll;
-    cue.wy = -spinX * spinScale * 2.2 * speed / R;
+    const stroke = launch(cue, effectiveAngle, speed, spinX, spinY, elevationDeg,
+      miscue ? 0 : power01, options.spinScale);
     cue.moving = true;
-    return { ok: true, miscue, effectiveAngle, speed };
+    return { ok: true, miscue, effectiveAngle, speed: elevationDeg ? Math.hypot(cue.vx, cue.vy, cue.vz) : speed,
+      ...stroke };
   }
 
   function capture(b, pocket, onEvent) {
@@ -634,24 +763,24 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
   function tick(onEvent) {
     let remaining = DT;
     while (remaining > TIME_EPS) {
-      // No acceleration changes until the earliest impact or cloth transition.
+      // Acceleration is constant up to the next impact, landing or cloth transition.
       let span = remaining;
       for (const b of balls) {
         if (!b.moving) continue;
-        b.phaseEnd = clothPhase(b, table);
+        b.phaseEnd = motionPhase(b, table);
         span = Math.min(span, b.phaseEnd);
       }
       const dt = findContacts(balls, span, contacts, table);
       for (const b of balls) {
         if (b.dropping) advanceDrop(b, dt);
-        else if (b.moving) advanceCloth(b, dt, table);
+        else if (b.moving) advanceMotion(b, dt, table);
       }
       if (contacts.length) resolve(onEvent);
       remaining -= dt;
     }
     // Finish transmitting impulses through touching balls before sleeping.
     for (const b of balls) {
-      if (b.moving && Math.hypot(b.vx, b.vz) < 0.008 && Math.hypot(b.wx, b.wy, b.wz) < 0.12) stop(b);
+      if (b.moving && !airborne(b) && Math.hypot(b.vx, b.vz) < 0.008 && Math.hypot(b.wx, b.wy, b.wz) < 0.12) stop(b);
     }
   }
 
@@ -674,6 +803,6 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
     getBall: id => Number.isInteger(id) && balls[id] ? state(balls[id]) : null,
     getShotTelemetry: () => ({ ...shot, pocketedIds: [...shot.pocketedIds],
       pocketedDetails: shot.pocketedDetails.map(p => ({ ...p })) }),
-    raycastAim: (angleRad, maxLength) => aim(balls, angleRad, table, maxLength),
+    raycastAim: (angleRad, maxLength, options) => aim(balls, angleRad, table, maxLength, options),
   };
 }

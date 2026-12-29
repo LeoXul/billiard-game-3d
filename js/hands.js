@@ -43,16 +43,20 @@ function createSkinTexture() {
   return tex;
 }
 
-// Build a smooth articulated 3-phalanx finger chain from joint positions (in parent local space)
+// Build a smooth articulated 3-phalanx finger chain anchored at its base knuckle (points[0])
+// so the finger can articulate cleanly around its knuckle with zero joint dislocation.
 function buildArticulatedFinger(points, radii, skinMat, nailMat, geometries) {
   const fingerGroup = new THREE.Group();
+  const origin = points[0];
+  fingerGroup.position.copy(origin);
+  const localPts = points.map((p) => p.clone().sub(origin));
   const up = new THREE.Vector3(0, 1, 0);
   const segVec = new THREE.Vector3();
   const mid = new THREE.Vector3();
 
-  for (let i = 0; i < points.length - 1; i++) {
-    const a = points[i];
-    const b = points[i + 1];
+  for (let i = 0; i < localPts.length - 1; i++) {
+    const a = localPts[i];
+    const b = localPts[i + 1];
     segVec.subVectors(b, a);
     const len = segVec.length();
     if (len < 1e-5) continue;
@@ -78,8 +82,8 @@ function buildArticulatedFinger(points, radii, skinMat, nailMat, geometries) {
   }
 
   // Smooth rounded fingertip + subtle fingernail
-  const tip = points[points.length - 1];
-  const prev = points[points.length - 2];
+  const tip = localPts[localPts.length - 1];
+  const prev = localPts[localPts.length - 2];
   const tipR = radii[radii.length - 1];
   const tipGeo = new THREE.SphereGeometry(tipR, 12, 10);
   geometries.push(tipGeo);
@@ -102,9 +106,12 @@ function buildArticulatedFinger(points, radii, skinMat, nailMat, geometries) {
 }
 
 // Build wrist + forearm + crisp white shirt cuff + tailored dark lounge jacket sleeve + brass cufflink
+// Pivoted cleanly at startPos (the wrist joint) so forearm pitch articulates naturally with zero gaps.
 function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, brassMat, geometries, isLeft) {
   const armGroup = new THREE.Group();
-  const dir = new THREE.Vector3().subVectors(endPos, startPos);
+  armGroup.position.copy(startPos);
+  const localEnd = endPos.clone().sub(startPos);
+  const dir = localEnd.clone();
   const totalLen = dir.length();
   const unit = dir.clone().normalize();
   const up = new THREE.Vector3(0, 1, 0);
@@ -115,12 +122,20 @@ function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, br
   const wristGeo = new THREE.CylinderGeometry(0.029, 0.0255, wristLen, 18);
   geometries.push(wristGeo);
   const wristMesh = new THREE.Mesh(wristGeo, skinMat);
-  wristMesh.position.copy(startPos).addScaledVector(unit, wristLen * 0.5);
+  wristMesh.position.copy(unit).multiplyScalar(wristLen * 0.5);
   wristMesh.quaternion.copy(q);
   wristMesh.scale.set(1.08, 1, 0.76);
   wristMesh.castShadow = true;
   wristMesh.receiveShadow = true;
   armGroup.add(wristMesh);
+
+  // Rounded wrist joint sphere for seamless wrist pitch articulation
+  const wristJointGeo = new THREE.SphereGeometry(0.0255, 14, 12);
+  geometries.push(wristJointGeo);
+  const wristJoint = new THREE.Mesh(wristJointGeo, skinMat);
+  wristJoint.scale.set(1.06, 0.82, 0.78);
+  wristJoint.castShadow = true;
+  armGroup.add(wristJoint);
 
   // 2. Crisp white tailored shirt cuff peeking out beneath jacket sleeve
   const cuffStart = wristLen * 0.88;
@@ -128,7 +143,7 @@ function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, br
   const cuffGeo = new THREE.CylinderGeometry(0.0345, 0.0325, cuffLen, 20);
   geometries.push(cuffGeo);
   const cuffMesh = new THREE.Mesh(cuffGeo, shirtMat);
-  cuffMesh.position.copy(startPos).addScaledVector(unit, cuffStart + cuffLen * 0.5);
+  cuffMesh.position.copy(unit).multiplyScalar(cuffStart + cuffLen * 0.5);
   cuffMesh.quaternion.copy(q);
   cuffMesh.scale.set(1.08, 1, 0.80);
   cuffMesh.castShadow = true;
@@ -139,7 +154,7 @@ function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, br
   geometries.push(linkGeo);
   const linkMesh = new THREE.Mesh(linkGeo, brassMat);
   const sideOffset = isLeft ? -0.030 : 0.030;
-  linkMesh.position.copy(startPos).addScaledVector(unit, cuffStart + cuffLen * 0.45);
+  linkMesh.position.copy(unit).multiplyScalar(cuffStart + cuffLen * 0.45);
   linkMesh.position.z += sideOffset;
   linkMesh.rotation.x = Math.PI * 0.5;
   armGroup.add(linkMesh);
@@ -150,7 +165,7 @@ function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, br
   const sleeveGeo = new THREE.CylinderGeometry(0.046, 0.038, sleeveLen, 20);
   geometries.push(sleeveGeo);
   const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
-  sleeveMesh.position.copy(startPos).addScaledVector(unit, sleeveStart + sleeveLen * 0.5);
+  sleeveMesh.position.copy(unit).multiplyScalar(sleeveStart + sleeveLen * 0.5);
   sleeveMesh.quaternion.copy(q);
   sleeveMesh.scale.set(1.08, 1, 0.84);
   sleeveMesh.castShadow = true;
@@ -161,7 +176,7 @@ function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, br
   const capGeo = new THREE.SphereGeometry(0.045, 14, 10);
   geometries.push(capGeo);
   const capMesh = new THREE.Mesh(capGeo, sleeveMat);
-  capMesh.position.copy(endPos);
+  capMesh.position.copy(localEnd);
   capMesh.scale.set(1.06, 0.65, 0.84);
   armGroup.add(capMesh);
 
@@ -480,7 +495,8 @@ export function createPlayerHands() {
       thrust = 0,
       swayYaw = 0,
       swayPitch = 0,
-      elevation = 0.058,
+      elevation,
+      elevationDeg,
       visible = false,
       cameraMode = 'aim',
       tableHalfW = 1.27,
@@ -504,14 +520,28 @@ export function createPlayerHands() {
     const isFpv = cameraMode === 'fpv';
     const ballR = Number.isFinite(cueBallPos.y) && cueBallPos.y > 0.01 ? cueBallPos.y : 0.028575;
     const effAngle = angleRad + (Number.isFinite(swayYaw) ? swayYaw : 0);
-    const elev = clamp(Number.isFinite(elevation) ? elevation : 0.058, 0.018, 0.48);
+
+    const hasElevDeg = Number.isFinite(elevationDeg);
+    const clampedElevDeg = hasElevDeg ? clamp(elevationDeg, 0, 75) : null;
+    const baseElevFromDeg = hasElevDeg ? 0.058 + (clampedElevDeg * Math.PI) / 180 : null;
+    let elev;
+    if (hasElevDeg) {
+      const providedRad = Number.isFinite(elevation) ? clamp(elevation, 0.018, 1.42) : baseElevFromDeg;
+      elev = clampedElevDeg > 0 ? Math.max(baseElevFromDeg, providedRad) : providedRad;
+    } else {
+      elev = clamp(Number.isFinite(elevation) ? elevation : 0.058, 0.018, 1.42);
+    }
+    const effectiveElevDeg = hasElevDeg
+      ? clampedElevDeg
+      : clamp(((elev - 0.058) * 180) / Math.PI, 0, 75);
+    const elevDegRad = (effectiveElevDeg * Math.PI) / 180;
 
     const dirX = Math.cos(effAngle);
     const dirZ = Math.sin(effAngle);
     const rightX = -dirZ;
     const rightZ = dirX;
 
-    // Cue axis unit vectors (xAxis points forward along shaft toward cue ball;
+    // Cue axis unit vectors (xAxis points forward & downward along shaft toward cue ball;
     // yAxis is perpendicular up; zAxis points to player's right)
     const cosE = Math.cos(elev);
     const sinE = Math.sin(elev);
@@ -519,33 +549,63 @@ export function createPlayerHands() {
     zAxis.set(rightX, 0, rightZ).normalize();
     yAxis.crossVectors(zAxis, xAxis).normalize();
 
-    // Exact cue tip world coordinates matching controls.js + table.js
+    // Exact cue tip world coordinates matching table.js across 0..75 deg elevation
     const draw = Math.max(0, pullback || 0) - Math.max(0, thrust || 0);
     const tipDist = Math.max(ballR * 0.92, ballR + 0.014 + draw);
-    const tipX = cueBallPos.x - dirX * tipDist + rightX * (swayYaw * 0.045);
-    const tipZ = cueBallPos.z - dirZ * tipDist + rightZ * (swayYaw * 0.045);
-    const tipY = Math.max(0.012, ballR + Math.max(0, draw) * Math.tan(elev) * 0.65 + (swayPitch || 0) * 0.08);
+    const cosDeg = Math.cos(elevDegRad);
+    const sinDeg = Math.sin(elevDegRad);
+    const elevTipBlend = smoothstep(effectiveElevDeg, 0, 8);
+
+    const flatTipY = Math.max(0.012, ballR + Math.max(0, draw) * Math.tan(Math.min(elev, 0.48)) * 0.65 + (swayPitch || 0) * 0.08);
+    const elevTipY = Math.max(0.012, ballR + sinDeg * tipDist + (swayPitch || 0) * 0.08);
+    const tipX = cueBallPos.x - dirX * (cosDeg * tipDist) + rightX * (swayYaw * 0.045);
+    const tipZ = cueBallPos.z - dirZ * (cosDeg * tipDist) + rightZ * (swayYaw * 0.045);
+    const tipY = lerp(flatTipY, elevTipY, elevTipBlend);
 
     // -----------------------------------------------------------------------
-    // A. Bridge Hand Placement (~0.24..0.27m behind cue ball on felt or rail)
+    // A. Bridge Hand Placement + Smooth Elevated Tripod/Rail Bridge (> 12 deg)
     // -----------------------------------------------------------------------
-    const bridgeDist = clamp(0.25 + (isFpv ? 0.015 : 0), 0.22, 0.28);
-    const bx = cueBallPos.x - dirX * bridgeDist;
-    const bz = cueBallPos.z - dirZ * bridgeDist;
+    const p = clamp(chalkingProgress || 0, 0, 1);
+    const liftEnv = p > 0.001
+      ? smoothstep(p, 0.0, 0.22) * (1 - smoothstep(p, 0.78, 1.0))
+      : 0;
 
-    // Detect if bridge hand sits over the cushion/rail so it adapts smoothly!
-    const distPastW = Math.abs(bx) - (tableHalfW - 0.025);
-    const distPastH = Math.abs(bz) - (tableHalfH - 0.025);
-    const railBlend = clamp(Math.max(distPastW, distPastH) / 0.045, 0, 1);
+    // Smoothly transition into an elevated tripod/rail bridge when elevationDeg > 12 deg
+    const tripodT = smoothstep(effectiveElevDeg, 12, 52) * (1 - liftEnv);
+    const steepT = smoothstep(effectiveElevDeg, 35, 75) * (1 - liftEnv);
 
-    // Natural cue shaft height at bridgeDist behind cue ball
-    const dAlongShaftAtBridge = Math.max(0.08, bridgeDist - tipDist);
-    const shaftYAtBridge = tipY + dAlongShaftAtBridge * Math.sin(elev);
+    // Slide bridge slightly closer along shaft at high elevation so tripod reaches felt/rail cleanly
+    const bridgeAlongShaft = clamp(
+      lerp(0.25 + (isFpv ? 0.015 : 0), 0.148, tripodT),
+      0.135,
+      0.28
+    );
+    const bridgeHoriz = bridgeAlongShaft * cosE;
+    const bx = cueBallPos.x - dirX * bridgeHoriz;
+    const bz = cueBallPos.z - dirZ * bridgeHoriz;
 
-    // Surface height beneath bridge fingers: y=0 on felt, y=0.045 on rail top
-    const surfaceY = lerp(0.002, 0.046, railBlend);
-    // Keep bridge fingers resting cleanly on felt/rail while cradle meets the shaft
-    const cradleY = Math.max(surfaceY + 0.033, shaftYAtBridge - (isFpv ? 0.005 : 0.001));
+    // Detect if bridge hand or its left fingers/palm sit over a cushion/rail so it adapts cleanly!
+    const distPastW = Math.max(
+      Math.abs(bx) - (tableHalfW - 0.025),
+      Math.abs(bx - rightX * 0.065) - (tableHalfW - 0.015)
+    );
+    const distPastH = Math.max(
+      Math.abs(bz) - (tableHalfH - 0.025),
+      Math.abs(bz - rightZ * 0.065) - (tableHalfH - 0.015)
+    );
+    const railBlend = clamp(Math.max(distPastW, distPastH) / 0.055, 0, 1);
+
+    // Natural cue shaft height at bridgeAlongShaft behind cue ball
+    const dAlongShaftAtBridge = Math.max(0.06, bridgeAlongShaft - tipDist);
+    const shaftYFlat = tipY + dAlongShaftAtBridge * Math.sin(elev);
+    const shaftYElev = ballR + bridgeAlongShaft * sinE;
+    const shaftYAtBridge = lerp(shaftYFlat, shaftYElev, elevTipBlend);
+
+    // Surface height beneath bridge fingers: y=0.002 on felt, y=0.048 on rail top
+    const surfaceY = lerp(0.002, 0.048, railBlend);
+    // Tripod posture and rail tilt extend fingertips downward, so add exact clearance
+    const minBridgeClearance = lerp(0.0425, 0.086, tripodT) + steepT * 0.008 + railBlend * 0.007;
+    const cradleY = Math.max(surfaceY + minBridgeClearance, shaftYAtBridge - (isFpv ? 0.005 : 0.001));
 
     // Slight left/down tuck in FPV guarantees the bridge hand NEVER blocks the sightline or cue ball
     const fpvLateralTuck = isFpv ? -0.004 : 0;
@@ -555,23 +615,59 @@ export function createPlayerHands() {
       bz + rightZ * fpvLateralTuck
     );
 
-    // Default horizontal bridge orientation aligned to cue yaw (subtle pitch for rail bridge)
+    // Base horizontal bridge orientation aligned to cue yaw
     flatDir.set(dirX, 0, dirZ);
     basisMat.makeBasis(flatDir, worldUp, zAxis);
     bridgeRoot.quaternion.setFromRotationMatrix(basisMat);
     bridgeRoot.position.copy(bridgePos);
 
-    // Reset local chalk animation offsets
+    // Articulate palm, wrist, forearm & individual fingers for elevated tripod/rail bridge (> 12 deg)
+    palmMesh.position.set(
+      lerp(-0.042, -0.034, tripodT),
+      lerp(-0.020, -0.005, tripodT),
+      -0.028
+    );
+    palmMesh.rotation.set(
+      lerp(0.08, 0.16, tripodT),
+      0.16,
+      lerp(-0.10, 0.14, tripodT)
+    );
+    padMesh.position.set(-0.024, lerp(-0.021, -0.011, tripodT), -0.008);
+
+    // Tripod support fingers pitch steeply downward onto felt/rail with slight outward splay
+    bridgeMiddle.position.y = lerp(-0.015, -0.006, tripodT);
+    bridgeMiddle.rotation.set(0, tripodT * 0.06, -tripodT * 0.56 - steepT * 0.10);
+
+    bridgeRing.position.y = lerp(-0.017, -0.008, tripodT);
+    bridgeRing.rotation.set(-tripodT * 0.10, tripodT * 0.10, -tripodT * 0.54 - steepT * 0.08);
+
+    bridgePinky.position.y = lerp(-0.020, -0.011, tripodT);
+    bridgePinky.rotation.set(-tripodT * 0.16, tripodT * 0.14, -tripodT * 0.50 - steepT * 0.06);
+
+    // Index & thumb form an elevated cradle loop aligned to the pitched cue shaft
+    bridgeIndex.position.y = lerp(-0.014, -0.005, tripodT);
+    bridgeIndex.rotation.set(0, 0, -tripodT * 0.28 + steepT * 0.08);
+
+    bridgeThumb.position.y = lerp(-0.022, -0.013, tripodT);
+    bridgeThumb.rotation.set(tripodT * 0.18, 0, tripodT * 0.22 + steepT * 0.12);
+
+    // Raise left wrist & forearm smoothly above felt/rail/table across all elevations
+    bridgeForearm.position.set(-0.070, lerp(-0.008, -0.001, tripodT), -0.034);
+    bridgeForearm.rotation.set(
+      -tripodT * 0.10,
+      0,
+      -(0.22 + tripodT * 0.20 + steepT * 0.16 + railBlend * 0.14)
+    );
+
+    // Reset local chalk animation offsets (subtle pitch for rail & steep massé bridge)
     bridgeHand.position.set(0, 0, 0);
-    bridgeHand.rotation.set(0, 0, -railBlend * 0.14);
+    bridgeHand.rotation.set(0, 0, -railBlend * 0.12 - steepT * 0.18);
 
     // -----------------------------------------------------------------------
     // B. Animated Chalking Motion (chalkingProgress: 0 -> 1)
     //    Bridge hand lifts holding the blue chalk cube and twists/brushes it onto the cue tip!
     // -----------------------------------------------------------------------
-    const p = clamp(chalkingProgress || 0, 0, 1);
     if (p > 0.001) {
-      const liftEnv = smoothstep(p, 0.0, 0.22) * (1 - smoothstep(p, 0.78, 1.0));
       const rubEnv = smoothstep(p, 0.18, 0.30) * (1 - smoothstep(p, 0.72, 0.84));
 
       // Place chalk cube directly onto the cue tip (slightly offset in FPV so sightline stays clean)
@@ -613,9 +709,17 @@ export function createPlayerHands() {
     // -----------------------------------------------------------------------
     gripRoot.visible = !isFpv;
     if (gripRoot.visible) {
-      // Grip wrap sits ~1.10m behind the cue tip
-      const gripDistAlongCue = 1.10;
+      // Grip wrap sits ~1.10m behind cue tip on flat shots, choking slightly forward on steep massé/jump
+      const gripDistAlongCue = lerp(1.10, 0.94, steepT);
       gripPos.set(tipX, tipY, tipZ).addScaledVector(xAxis, -gripDistAlongCue);
+
+      // Safety rail/table clearance guard so curled grip fingers never clip rails or felt
+      const overTableFootprint =
+        Math.abs(gripPos.x) <= tableHalfW + 0.16 &&
+        Math.abs(gripPos.z) <= tableHalfH + 0.16;
+      if (overTableFootprint) {
+        gripPos.y = Math.max(gripPos.y, 0.078);
+      }
       gripRoot.position.copy(gripPos);
 
       basisMat.makeBasis(xAxis, yAxis, zAxis);
@@ -624,6 +728,15 @@ export function createPlayerHands() {
       // Subtle natural wrist flex during pullback & forward thrust follow-through
       const strokePitch = clamp((pullback || 0) * 0.25 - (thrust || 0) * 0.45, -0.18, 0.16);
       gripHand.rotation.set(0, 0, strokePitch);
+
+      // Pitch right forearm smoothly along the elevated cue shaft toward the player's shoulder
+      // so the forearm & sleeve stay ergonomically aligned and never clip the table or felt
+      const elevAboveBase = Math.max(0, elev - 0.058);
+      gripForearm.rotation.set(
+        -clamp(elevAboveBase * 0.16, 0, 0.22),
+        0,
+        clamp(elevAboveBase * 0.78, 0, 1.05)
+      );
     }
   }
 
@@ -639,6 +752,7 @@ export function createPlayerHands() {
   return {
     group,
     update,
+    updateHands: update,
     dispose,
   };
 }

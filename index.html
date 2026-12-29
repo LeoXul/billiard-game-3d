@@ -35,6 +35,9 @@
     <symbol id="sound" viewBox="0 0 24 24">
       <path d="M11 4 5 9H2v6h3l6 5z"/><path class="waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
     </symbol>
+    <symbol id="music" viewBox="0 0 24 24">
+      <path d="M9 17V6l12-3v11M9 10l12-3"/><ellipse cx="6" cy="17" rx="3" ry="2.5"/><ellipse cx="18" cy="14" rx="3" ry="2.5"/>
+    </symbol>
     <symbol id="restart" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.2 7M3 5v6h6"/></symbol>
     <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14m0 3h.01"/></symbol>
     <symbol id="camera" viewBox="0 0 24 24"><path d="M4 6.5h3L9 4h6l2 2.5h3q2 0 2 2V18q0 2-2 2H4q-2 0-2-2V8.5q0-2 2-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
@@ -77,7 +80,7 @@
       </div>
       <nav class="utilities glass" aria-label="游戏工具">
         <button id="btn-replay" disabled title="回放上一杆" aria-label="回放上一杆"><svg><use href="#replay"/></svg><span>回放上一杆</span></button>
-        <button id="btn-audio" title="关闭音效" aria-label="关闭音效" aria-pressed="true"><svg><use href="#sound"/><path class="mute" d="m16 10 5 5m0-5-5 5"/></svg></button>
+        <button id="btn-audio" title="静音" aria-label="静音" aria-pressed="true"><svg><use href="#sound"/><path class="mute" d="m16 10 5 5m0-5-5 5"/></svg></button>
         <button id="btn-restart" title="重新开局" aria-label="重新开局"><svg><use href="#restart"/></svg></button>
         <button id="btn-help" title="操作说明" aria-label="操作说明"><svg><use href="#help"/></svg></button>
       </nav>
@@ -102,6 +105,13 @@
           <input type="checkbox" id="distractions-enabled" checked aria-label="酒吧干扰彩蛋">
           <span>酒吧干扰彩蛋</span>
         </label>
+        <div class="music-bar" role="group" aria-label="酒吧音乐">
+          <button id="btn-bgm" aria-label="背景音乐与环境音" aria-pressed="true">
+            <svg aria-hidden="true"><use href="#music"/><path class="mute" d="m3 3 18 18"/></svg>BGM
+          </button>
+          <label><select id="bgm-track-select" aria-label="背景曲目"></select></label>
+          <input id="bgm-volume" type="range" min="0" max="100" step="1" value="35" aria-label="背景音量">
+        </div>
       </aside>
       <footer class="control-dock glass">
         <div class="equipment">
@@ -114,9 +124,15 @@
           </button>
         </div>
         <div class="spin-widget">
-          <div class="spin-header"><span class="widget-label">加塞</span><button id="btn-spin-reset" title="重置加塞">居中</button></div>
+          <div class="spin-header"><span class="widget-label">加塞</span><button id="btn-spin-reset" title="重置加塞与抬杆高度">居中</button></div>
           <div id="spin-pad" role="slider" aria-label="母球击打点" tabindex="0">
             <div class="spin-ring"></div><div id="spin-dot"></div>
+          </div>
+          <div class="elevation-widget" title="抬杆高度 · Q / E 或 [ / ]">
+            <input id="elevation-slider" type="range" min="0" max="75" step="1" value="0"
+              aria-orientation="vertical" aria-label="抬杆高度" aria-keyshortcuts="Q E [ ]">
+            <label for="elevation-slider">抬杆高度</label>
+            <output for="elevation-slider" id="elevation-value">0° 平杆</output>
           </div>
         </div>
         <div class="power-widget">
@@ -166,12 +182,14 @@
     <section class="modal-card glass">
       <header><h2 id="help-modal-title">操作与规则</h2><button id="btn-help-close" aria-label="关闭">×</button></header>
       <dl>
-        <dt>瞄准</dt><dd>拖动台面旋转瞄准方向，也可用 Q / E、A / D 或左右方向键。第一人称下左右拖动微调。</dd>
+        <dt>瞄准</dt><dd>拖动台面旋转瞄准方向，也可用 A / D 或左右方向键。第一人称下左右拖动微调。</dd>
         <dt>视角</dt><dd>点击相机切换第一人称、瞄准、俯视和自由环绕。自由环绕下拖动旋转镜头，滚轮或双指缩放。</dd>
         <dt>稳杆</dt><dd>按住 Shift 或「屏息稳杆」减少晃动。超过 2.4 秒会缺氧抖动，松开即可恢复呼吸。</dd>
         <dt>加塞</dt><dd>拖动白球上的红点选择击打位置。上方跟球，下方缩杆，左右产生侧旋。新手瞄准线会显示加塞偏转。</dd>
+        <dt>抬杆</dt><dd>拖动竖条或按 Q / E（也可用 [ / ]）降低或抬高球杆，每次 5°。抬杆配合侧旋可打弧线球。抬杆至少 30°，用中低杆大力击球可跳球。点「居中」同时重置加塞与抬杆。</dd>
         <dt>巧粉</dt><dd>按 C 或点击「打巧粉」补满巧粉。余量不足 25% 时，大力击球或加塞容易呲杆。</dd>
         <dt>酒吧</dt><dd>连续进球可提升热度，点击表情与观众互动。关闭「酒吧干扰彩蛋」可避免分心。</dd>
+        <dt>音乐</dt><dd>点 BGM 开关背景音乐与环境音，旁边可切换曲目和调节音量。顶部扬声器控制全部声音。</dd>
         <dt>击球</dt><dd>拖动力度条后点击「击球」，或长按空格蓄力，松开出杆。自由球时点击台面合法位置摆球。</dd>
         <dt>回放</dt><dd>精彩进球会自动慢放。按空格跳过，也可点击回放按钮重看上一杆。</dd>
       </dl>

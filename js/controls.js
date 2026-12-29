@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Tween, Easing } from 'tween';
-import { HALF_W, HALF_H, CAMERA_MODES, getCueById, speedFromPower } from './config.js';
+import { HALF_W, HALF_H, CAMERA_MODES, ELEVATION_LIMITS, getCueById, speedFromPower } from './config.js';
 
 const clamp = THREE.MathUtils.clamp;
 const wrap = a => Math.abs(a) <= Math.PI ? a : Math.atan2(Math.sin(a), Math.cos(a));
@@ -10,6 +10,7 @@ const byId = id => document.getElementById(id);
 export function createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot, onChalkComplete }) {
   const bar = byId('power-bar'), fill = byId('power-fill'), label = byId('power-label');
   const pad = byId('spin-pad'), dot = byId('spin-dot');
+  const elevationSlider = byId('elevation-slider'), elevationValue = byId('elevation-value');
   const spinLabel = document.querySelector('.spin-header .widget-label');
   const shoot = byId('btn-shoot'), center = byId('btn-spin-reset');
   const focus = byId('btn-focus'), meter = byId('focus-fill'), sway = byId('sway-indicator');
@@ -21,6 +22,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   const bind = (el, type, fn) => el.addEventListener(type, fn, { signal: listeners.signal });
   const keys = new Set();
   let angleRad = 0, power01 = 0.8, spinX = 0, spinY = 0;
+  let elevationDeg = ELEVATION_LIMITS.defaultDeg;
   let aimTarget = 0, pullback = 0;
   let drag = null, placement = null, strike = null, charge = null;
   let cameraMode = CAMERA_MODES.AIM;
@@ -134,6 +136,18 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     pad.setAttribute('aria-valuenow', Math.round(Math.hypot(spinX, spinY) * 100));
   }
 
+  function setElevation(deg) {
+    if (!Number.isFinite(deg) || strike || replayActive) return false;
+    elevationDeg = clamp(Math.round(deg), ELEVATION_LIMITS.min, ELEVATION_LIMITS.max);
+    elevationSlider.value = elevationDeg;
+    elevationSlider.style.setProperty('--progress', 100 * elevationDeg / ELEVATION_LIMITS.max + '%');
+    // The badge names typical angle ranges. The guide also considers power and spin.
+    const mode = elevationDeg <= ELEVATION_LIMITS.masseThresholdDeg ? '平杆' : elevationDeg < 45 ? '弧线' : '跳球';
+    elevationValue.textContent = elevationDeg + '° ' + mode;
+    elevationSlider.setAttribute('aria-valuetext', elevationValue.textContent);
+    return true;
+  }
+
   // The optional shot data lets the computer preview the same cue settings as a player.
   function setAimAngle(rad, shot) {
     if (Number.isFinite(rad)) angleRad = aimTarget = wrap(rad);
@@ -145,7 +159,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   }
 
   function fire() {
-    if (canAim() && charge === null) onShoot(effectiveAngle(), power01, spinX, spinY);
+    if (canAim() && charge === null) onShoot(effectiveAngle(), power01, spinX, spinY, elevationDeg);
   }
 
   function triggerChalk() {
@@ -182,6 +196,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     pullback = drawLength();
     showPower();
     setSpin(0, 0);
+    setElevation(ELEVATION_LIMITS.defaultDeg);
   }
 
   function drawLength() {
@@ -268,13 +283,14 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const angle = effectiveAngle();
     const { halfW, halfH } = tableSpec();
     const draw = pullback + 0.09 * Math.sin(Math.PI * chalkingProgress);
-    sceneApi.updateCue({ x: cueX, z: cueZ, spinX, spinY }, angle, draw, visible, opacity,
+    sceneApi.updateCue({ x: cueX, z: cueZ, spinX, spinY, elevationDeg }, angle, draw, visible, opacity,
       { yaw: 0, pitch: swayPitch, handX: swayYaw * 0.055, handY: swayPitch * 0.12 });
     const group = sceneApi.cueGroup, r = physics.getBallRadius();
-    if (visible && group) alignCue(group, cueX, cueZ, angle, draw, r, halfW, halfH);
+    // Raised strokes already have their pullback projected along the pitched shaft.
+    if (visible && group && !elevationDeg) alignCue(group, cueX, cueZ, angle, draw, r, halfW, halfH);
     sceneApi.updateHands?.({
       cueBallPos: { x: cueX, y: r, z: cueZ }, angleRad, pullback: Math.max(0, draw), thrust: Math.max(0, -draw),
-      swayYaw, swayPitch, elevation: -(group?.rotation.z ?? -0.058), visible, cameraMode,
+      swayYaw, swayPitch, elevationDeg, elevation: -(group?.rotation.z ?? -0.058), visible, cameraMode,
       tableHalfW: halfW, tableHalfH: halfH, chalkingProgress
     });
   }
@@ -384,7 +400,15 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     }
   }
   bind(canvas, 'pointerleave', () => { if (!drag) placement = null; });
-  bind(center, 'click', () => { if (canAim()) setSpin(0, 0); });
+  bind(elevationSlider, 'input', () => {
+    if (canAim()) setElevation(elevationSlider.valueAsNumber);
+    else elevationSlider.value = elevationDeg;
+  });
+  bind(center, 'click', () => {
+    if (!canAim()) return;
+    setSpin(0, 0);
+    setElevation(ELEVATION_LIMITS.defaultDeg);
+  });
   bind(shoot, 'click', fire);
   bind(chalk, 'click', triggerChalk);
   bind(focus, 'pointerdown', e => {
@@ -409,10 +433,18 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   bind(window, 'keydown', audio.unlock);
   bind(window, 'resize', showPower);
   bind(window, 'blur', cancelInput);
-  const turnKeys = { KeyQ: -1, KeyE: 1, KeyA: -1, ArrowLeft: -1, KeyD: 1, ArrowRight: 1 };
+  const turnKeys = { KeyA: -1, ArrowLeft: -1, KeyD: 1, ArrowRight: 1 };
+  const elevationKeys = { KeyQ: -5, BracketLeft: -5, KeyE: 5, BracketRight: 5 };
   bind(window, 'keydown', e => {
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('select,input,textarea,[contenteditable]')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey ||
+        e.target.closest?.('select,input:not([type=range]),textarea,[contenteditable]')) return;
+    if (e.target.type === 'range' && e.code.startsWith('Arrow')) return;
     if (!canAim()) return;
+    if (elevationKeys[e.code]) {
+      e.preventDefault();
+      setElevation(elevationDeg + elevationKeys[e.code]);
+      return;
+    }
     if (e.code === 'KeyC') {
       if (!e.repeat) triggerChalk();
       return;
@@ -601,7 +633,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (!enabled && (focusPointer !== null || keys.size || charge !== null || (drag && !drag.place))) cancelInput();
     shoot.disabled = !enabled || charge !== null;
     chalk.disabled = shoot.disabled;
-    center.disabled = !enabled;
+    center.disabled = elevationSlider.disabled = !enabled;
     if (enabled && keys.size) {
       const fine = shiftDown() || focusPointer !== null;
       for (const key of keys) {
@@ -637,7 +669,10 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       const speed = speedFromPower(power01, activeCue.maxSpeed);
       guideAngle -= spinX * (activeCue.squirt ?? 0.02) * Math.min(1, speed / 4.5);
     }
-    sceneApi.updateAim(guide ? physics.raycastAim(guideAngle) : null, guide, activeCue);
+    const aim = guide ? physics.raycastAim(guideAngle, {
+      elevationDeg, spinX, spinY, power01, maxSpeed: activeCue.maxSpeed, spinScale: activeCue.spinControl
+    }) : null;
+    sceneApi.updateAim(aim, guide, activeCue);
     sceneApi.updatePlacementRing(placement?.x ?? 0, placement?.z ?? 0,
       !!placement?.valid, state.ballInHand && !!placement);
     updateCamera(dt, cue, moving, state.ballInHand);
@@ -655,10 +690,11 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   syncForNewTurn();
   return {
     setCue, getCueId: () => activeCue.id, setReplayActive,
+    setElevation, getElevation: () => elevationDeg,
     update, setViewport, setCameraMode, getCameraMode: () => cameraMode, setAimAngle,
     getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch,
       swayDeg: THREE.MathUtils.radToDeg(swayYaw), focus01, holdingBreath,
-      power01, spinX, spinY, cueId: activeCue.id, striking: !!strike?.cb,
+      power01, spinX, spinY, elevationDeg, cueId: activeCue.id, striking: !!strike?.cb,
       chalking: chalkTime !== null, chalkingProgress: (chalkTime ?? 0) / 0.95 }),
     triggerChalk, setExternalStress, getBioState, consumeHitStop,
     triggerCueStrikeAnim, syncForNewTurn, dispose

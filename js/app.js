@@ -153,6 +153,7 @@ async function init() {
   let jawRattle = false, miscue = false, lastEventMessage = '';
   let inFlight = false, ai = null, toastTimer, hudKey, replay = null;
   let lastShotFrames = [], pocketEvents = [], shotTime = 0, rulesBefore, highlight;
+  let breakAttack = null;
   const header = document.querySelector('.hud-top');
   const dock = document.querySelector('.play-panel');
   function frameTable() {
@@ -205,6 +206,7 @@ async function init() {
     const balls = physics.getBallStates();
     const clutch = rules.isClutchMoment?.(balls);
     spotlight = Boolean(clutch?.active ?? clutch);
+    audio.setBgmDucked(spotlight || !!replay);
     const id = clutch?.reason === 'pink' ? 20 : clutch?.reason === 'black' ? 21 : 8;
     const target = spotlight && balls.find(b => b.id === id && !b.pocketed);
     sceneApi.setSpotlightMode?.(spotlight, target ? new THREE.Vector3(target.x, target.y, target.z) : null);
@@ -365,28 +367,48 @@ async function init() {
     show(gameover, s.gameOver && !replay);
   }
 
-  function impact({ type, intensity, speed, jaw, ballA, pocketId, x, z }) {
+  function panAt(x) {
+    return clamp((x ?? 0) / getTableSpec().halfW, -1, 1);
+  }
+
+  function impact({ type, intensity, speed, jaw, ballA, ballB, pocketId, x, z }) {
     intensity ??= 1 - Math.exp(-(speed ?? 0) / 2);
-    if (type === 'ball') audio.playBallClack(intensity);
+    const panX = panAt(x);
+    if (type === 'ball') {
+      // A second distinct contact in the rack confirms a break, even across frames.
+      let rackHit = false;
+      if (breakAttack) {
+        if (breakAttack.t === undefined) {
+          breakAttack = { t: shotTime, ballA, ballB, intensity };
+        } else if (shotTime - breakAttack.t > 0.08) {
+          breakAttack = null;
+        } else if (ballA !== breakAttack.ballA || ballB !== breakAttack.ballB) {
+          rackHit = breakAttack.intensity >= 0.65;
+          if (rackHit) intensity = Math.max(breakAttack.intensity, intensity);
+          breakAttack = null;
+        }
+      }
+      audio.playBallClack(intensity, panX, rackHit);
+    }
     if (type === 'cushion') {
       if (jaw) {
         jawRattle = true;
-        audio.playJawRattle(intensity);
-      } else audio.playCushionThud(intensity);
+        audio.playJawRattle(intensity, panX);
+      } else audio.playCushionThud(intensity, panX);
     }
     if (type === 'pocket') {
-      audio.playPocketDrop(intensity);
+      audio.playPocketDrop(intensity, panX);
       pocketEvents.push({ t: shotTime, ballId: ballA, pocketId, x, z });
     }
   }
 
-  function hit(angleRad, power01, spinX, spinY) {
+  function hit(angleRad, power01, spinX, spinY, elevationDeg) {
     const cue = getCueById(controls.getCueId());
     const state = rules.getState();
     const computer = computerTurn(state);
     const chalkLevel = computer ? 1 : getChalkLevel();
     const result = physics.shootCueBall(angleRad, power01, spinX, spinY,
-      { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl, chalkLevel, squirt: cue.squirt, cueId: cue.id });
+      { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl, chalkLevel, squirt: cue.squirt, cueId: cue.id, elevationDeg });
     if (!result.speed) return result;
     rulesBefore = state;
     lastShotFrames = [snapshot(0, physics.getBallStates())];
@@ -397,6 +419,7 @@ async function init() {
     ai = null;
     jawRattle = false;
     miscue = !!result.miscue;
+    breakAttack = state.isBreakShot && !challenge && !miscue && power01 >= 0.78 ? {} : null;
     if (!computer) {
       const wear = (0.075 + power01 * 0.12 + Math.hypot(spinX, spinY) * 0.15) / (cue.chalkRetention ?? 1);
       setChalkLevel(chalkLevel - wear);
@@ -405,13 +428,13 @@ async function init() {
     if (miscue) {
       audio.playMiscue();
       announce('呲杆！请按 C 打巧粉', true);
-    } else audio.playCueStrike(power01);
+    } else audio.playCueStrike(power01, panAt(physics.getBall(0).x));
     return result;
   }
 
-  function onShoot(angleRad, power01, spinX, spinY) {
+  function onShoot(angleRad, power01, spinX, spinY, elevationDeg = 0) {
     if (replay || inFlight || physics.isMoving() || rules.getState().gameOver) return;
-    controls.triggerCueStrikeAnim(power01, () => hit(angleRad, power01, spinX, spinY));
+    controls.triggerCueStrikeAnim(power01, () => hit(angleRad, power01, spinX, spinY, elevationDeg));
   }
 
   function updateAI(dt, state) {
@@ -497,7 +520,7 @@ async function init() {
     r.t += dt * (r.closeUp ? 0.35 : 1);
     if (r.t >= r.end) return stopReplay();
     r.closeUp = r.t >= r.closeStart && r.t < r.closeEnd;
-    if (r.event && t0 < r.event.t && r.t >= r.event.t) audio.playPocketDrop(0.65);
+    if (r.event && t0 < r.event.t && r.t >= r.event.t) audio.playPocketDrop(0.65, panAt(r.event.x));
     interpolate(lastShotFrames, r.t, r.balls);
     frameReplay(camera, r, dt);
     $('replay-speed').textContent = r.closeUp ? '0.35×' : '1.0×';
@@ -699,7 +722,7 @@ async function init() {
   function updateAudioButton() {
     const button = $('btn-audio');
     button.setAttribute('aria-pressed', String(!audio.isMuted()));
-    button.title = audio.isMuted() ? '开启音效' : '关闭音效';
+    button.title = audio.isMuted() ? '开启所有声音' : '静音';
     button.setAttribute('aria-label', button.title);
   }
   $('btn-audio').onclick = () => {
@@ -707,6 +730,33 @@ async function init() {
     if (!audio.isMuted()) audio.unlock();
     updateAudioButton();
   };
+  const bgmButton = $('btn-bgm'), trackSelect = $('bgm-track-select'), volume = $('bgm-volume');
+  for (const { id, name } of audio.BGM_TRACKS) trackSelect.add(new Option(name, id));
+  function setBgmEnabled(on) {
+    const enabled = audio.setBgmEnabled(on);
+    bgmButton.setAttribute('aria-pressed', String(enabled));
+    bgmButton.title = enabled ? '关闭背景音乐与环境音' : '开启背景音乐与环境音';
+    return enabled;
+  }
+  function setBgmTrack(indexOrId) {
+    if (!audio.setBgmTrack(indexOrId)) return false;
+    trackSelect.selectedIndex = audio.getBgmTrack();
+    return true;
+  }
+  bgmButton.onclick = () => setBgmEnabled(!audio.isBgmEnabled());
+  trackSelect.onchange = () => {
+    setBgmTrack(trackSelect.value);
+    trackSelect.blur();
+  };
+  volume.value = Math.round(audio.getBgmVolume() * 100);
+  volume.oninput = () => {
+    audio.setBgmVolume(volume.valueAsNumber / 100);
+    volume.style.setProperty('--progress', volume.value + '%');
+    volume.title = '背景音量 ' + volume.value + '%';
+    volume.setAttribute('aria-valuetext', volume.value + '%');
+  };
+  volume.oninput();
+  setBgmEnabled(audio.isBgmEnabled());
   $('btn-camera').onclick = () => {
     const modes = [CAMERA_MODES.FPV, CAMERA_MODES.AIM, CAMERA_MODES.TOP, CAMERA_MODES.FREE];
     setCamera(modes[(modes.indexOf(controls.getCameraMode()) + 1) % modes.length]);
@@ -761,7 +811,7 @@ async function init() {
     controls.setAimAngle(angleRad, { power01, spinX, spinY });
     const aim = controls.getAimState();
     const result = controls.triggerCueStrikeAnim(aim.power01,
-      () => hit(aim.angleRad, aim.power01, aim.spinX, aim.spinY), true);
+      () => hit(aim.angleRad, aim.power01, aim.spinX, aim.spinY, aim.elevationDeg), true);
     controls.update(0);
     updateHUD();
     return result;
@@ -796,6 +846,8 @@ async function init() {
     reset: () => reset(), triggerReplay: () => startReplay(highlight), skipReplay: stopReplay,
     isReplaying: () => !!replay, getPatronCount: () => sceneApi.getPatronCount?.() ?? 0,
     getChalkLevel, setChalkLevel, chalkCue: controls.triggerChalk, getBioState: controls.getBioState,
+    setElevation: controls.setElevation, getElevation: controls.getElevation,
+    getAudioStatus: audio.getAudioStatus, setBgmEnabled, setBgmTrack,
     loadChallengePreset, getChallengeUrl, triggerDance, triggerDistraction, triggerEmote,
     getTableSpec, getHype: () => hype, isSpotlightActive: () => spotlight
   });

@@ -111,7 +111,7 @@ checkSeeds();
 pass('Equipment    Tournament specs, markings, cue profiles, seeded racks and challenge codes');
 
 function checkState(b) {
-  for (const key of ['x', 'y', 'z', 'speed', 'qx', 'qy', 'qz', 'qw']) {
+  for (const key of ['x', 'y', 'z', 'vy', 'speed', 'qx', 'qy', 'qz', 'qw']) {
     assert.ok(Number.isFinite(b[key]), `ball ${b.id} has invalid ${key}`);
   }
   near(Math.hypot(b.qx, b.qy, b.qz, b.qw), 1, 1e-12, 'quaternion norm');
@@ -513,6 +513,11 @@ async function checkSquirtAndMiscue() {
     assert.ok(stroke(3.11, 0, 0, { chalkLevel: 0.2 }).miscue);
   });
   assert.ok(!withRandom(0.999, () => stroke(4, 0.5, 0, { chalkLevel: 0.24 })).miscue);
+  withRandom(0.01, () => {
+    assert.ok(!stroke(4, 0.5, 0, { chalkLevel: 0.3 }).miscue);
+    assert.ok(stroke(4, 0.5, 0, { chalkLevel: 0.3, elevationDeg: 60 }).miscue);
+    assert.ok(!stroke(4, 0.5, 0, { chalkLevel: 0.35, elevationDeg: 25 }).miscue);
+  });
   for (const roll of [0.1, 0.9]) {
     const miss = withRandom(roll, () => stroke(5, 0.5, 0.2, { chalkLevel: 0 }));
     assert.ok(miss.miscue && miss.speed >= 1.4 && miss.speed <= 2.25);
@@ -632,7 +637,8 @@ async function checkWorlds() {
   assert.equal(short.hitBallId, null);
   near(short.distance, 0.75, 1e-12, 'short cue guide');
   const full = pool.shootCueBall(0, 1, 0, 0, standardCue);
-  assert.deepEqual(full, { ok: true, miscue: false, speed: 6.2, effectiveAngle: 0 });
+  assert.deepEqual(full, { ok: true, miscue: false, speed: 6.2, effectiveAngle: 0,
+    elevationDeg: 0, isJump: false, isMasse: false });
   for (const cue of config.CUES) {
     w.resetRack();
     const shot = w.shootCueBall(0.12, 1, 0.4, -0.3, { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl, squirt: cue.squirt });
@@ -1189,3 +1195,102 @@ async function playFrame(variant) {
 await playFrame('8ball');
 await playFrame('snooker');
 pass('Full games    AI, physics, scoring, legal targets and respots through frame end');
+
+async function checkMasse() {
+  const w = await createPhysicsWorld();
+  const start = { id: 0, x: -0.9, z: 0 };
+  const options = { elevationDeg: 35, speed: 3.2, spinX: 0.85, squirt: 0 };
+  assert.equal(w.raycastAim(0, { ...options, elevationDeg: 5 }).isMasse, false);
+  assert.equal(w.raycastAim(0, { ...options, spinX: 0.05 }).isMasse, false);
+  const offsets = [];
+  for (const spinX of [options.spinX, -options.spinX]) {
+    assert.ok(w.loadCustomState('8ball', [start]));
+    const guide = w.raycastAim(0, { ...options, spinX });
+    const clipped = w.raycastAim(0, 1, { ...options, spinX });
+    assert.equal(clipped.hitType, 'none');
+    assert.ok(Math.abs(clipped.cueDirZ) < Math.abs(guide.cueDirZ), 'early guide bends less');
+    const shot = w.shootCueBall(0, options.speed, spinX, 0, options);
+    assert.ok(shot.ok && !shot.miscue);
+    near(w.getBall(0).vz, 0, 1e-12, 'no initial lateral velocity');
+    w.step(0.5, () => assert.fail('bank or impact during swerve'));
+    const ball = w.getBall(0);
+    assert.ok(Math.abs(ball.z) > 0.04, `only ${cm(ball.z)} cm of swerve`);
+    offsets.push(ball.z);
+    assert.equal(shot.elevationDeg, 35);
+    assert.ok(shot.isMasse && guide.isMasse);
+    assert.ok(guide.curvePoints.length > 2);
+    assert.ok(guide.curvePoints.some(p => p.z * Math.sign(ball.z) > 0.04));
+    let firstRail;
+    w.step(1, event => {
+      if (event.type === 'cushion') firstRail ??= w.getBall(0);
+    });
+    assert.ok(firstRail);
+    near(firstRail.x, guide.contactX, 1e-6, 'curved guide rail x');
+    near(firstRail.z, guide.contactZ, 1e-6, 'curved guide rail z');
+  }
+  near(offsets[0], -offsets[1], 1e-9, 'mirrored swerve');
+  pass(`Massé         ${cm(Math.abs(offsets[0]))} cm of lateral curve in 0.5 s at 35°`);
+}
+
+async function checkJump() {
+  const w = await createPhysicsWorld();
+  const start = { id: 0, x: -0.9, z: 0 }, blocker = { id: 1, x: -0.65, z: 0 };
+  const options = { elevationDeg: 50, speed: 4.5, spinY: -0.15 };
+  for (const [elevationDeg, speed, spinY, expected, jumps] of [
+    [-10, 4.5, 0, 0, false], [29, 4.5, 0, 29, false], [30, 2.59, 0, 30, false],
+    [30, 2.6, 0.35, 30, true], [50, 4.5, 0.36, 50, false], [90, 4.5, 0, 75, true],
+  ]) {
+    w.resetRack();
+    const result = w.shootCueBall(0, speed, 0, spinY, { elevationDeg });
+    assert.deepEqual([result.elevationDeg, result.isJump, w.getBall(0).vy > 0], [expected, jumps, jumps]);
+  }
+  w.resetRack();
+  assert.ok(w.shootCueBall(0, 0.42, 0, 0, { elevationDeg: 30, maxSpeed: 5.8 }).isJump);
+  assert.ok(w.loadCustomState('8ball', [start, blocker]));
+  assert.equal(w.raycastAim(0).hitBallId, 1);
+  const guide = w.raycastAim(0, 1.5, options);
+  const shot = w.shootCueBall(0, options.speed, 0, options.spinY, options);
+  const launch = w.getBallStates()[0];
+  assert.ok(shot.ok && shot.isJump && launch.vy > 0, 'cue ball must lift off');
+  assert.ok(guide.isJump && !guide.isMasse && guide.hitBallId === null);
+  assert.equal(guide.elevationDeg, 50);
+  near(guide.distance, 1.5, 1e-12, 'jump guide length');
+  let maxY = R, bounces = 0, cue = launch;
+  for (let i = 1; i <= 480; i++) {
+    const prev = cue;
+    w.step(DT, () => assert.fail('unexpected impact before landing'));
+    const states = w.getBallStates();
+    cue = states[0];
+    assert.ok(cue.y >= R);
+    assert.deepEqual([states[1].x, states[1].z, states[1].vy], [blocker.x, blocker.z, 0]);
+    maxY = Math.max(maxY, cue.y);
+    if (prev.vy < 0 && cue.vy > 0) {
+      bounces++;
+      near(cue.vy, -0.36 * prev.vy, G * DT, 'damped slate bounce');
+    }
+    if (cue.y === R && cue.vy === 0) break;
+    if (!bounces) {
+      near(cue.vy, launch.vy - G * i * DT, 1e-9, 'gravity');
+      near(cue.vx, launch.vx, 1e-12, 'no airborne drag');
+    }
+  }
+  assert.ok(maxY > 0.06 && bounces > 0);
+  assert.ok(cue.x > blocker.x + 2 * R && !cue.pocketed && !cue.dropping);
+  assert.equal(w.getShotTelemetry().firstContactBallId, null);
+  assert.deepEqual([cue.y, cue.vy], [R, 0]);
+
+  // A second ball farther down the line catches the cue ball on descent.
+  assert.ok(w.loadCustomState('8ball', [start, blocker, { id: 2, x: -0.3, z: 0 }]));
+  const descent = w.raycastAim(0, options);
+  assert.equal(descent.hitBallId, 2);
+  w.shootCueBall(0, options.speed, 0, options.spinY, options);
+  let contact;
+  w.step(0.3, e => { if (e.type === 'ball') contact ??= w.getBall(0); });
+  assert.equal(w.getShotTelemetry().firstContactBallId, 2);
+  assert.ok(contact.vy < 0 && contact.y > R);
+  near(contact.x, descent.contactX, 1e-6, 'descending cue ball contact');
+  pass(`Jump          ${cm(maxY)} cm peak centre height, cleared 25 cm blocker and landed after ${bounces} bounces`);
+}
+
+await checkMasse();
+await checkJump();

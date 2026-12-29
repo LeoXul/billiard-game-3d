@@ -36,6 +36,9 @@ export const POCKET_R = pool.pocketMouthCorner / 2;
 
 export const SHOT_SPEED_MIN = 0.45;
 export const SHOT_SPEED_MAX = 6.2;
+export const ELEVATION_LIMITS = Object.freeze({
+  min: 0, max: 75, defaultDeg: 0, masseThresholdDeg: 5, jumpThresholdDeg: 30,
+});
 
 export function speedFromPower(power01, maxSpeed = SHOT_SPEED_MAX) {
   const power = (Math.max(0.05, Math.min(1, power01)) - 0.05) / 0.95;

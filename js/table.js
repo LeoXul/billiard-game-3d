@@ -892,17 +892,24 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
 }
 
 // ---------------------------------------------------------------------------
-// Broadcast-Style Aiming Guide (Supports Cue-Scaled Length & Variant Radius)
+// Broadcast-Style Aiming Guide (Supports Cue-Scaled Length, Curve & Jump Arc)
 // ---------------------------------------------------------------------------
+const MAX_AIM_CURVE_PTS = 128;
+
+function createDynamicLineGeo(maxPts = MAX_AIM_CURVE_PTS) {
+  const geo = new THREE.BufferGeometry();
+  const positions = new Float32Array(maxPts * 3);
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setDrawRange(0, 2);
+  return geo;
+}
+
 function buildAimGuide() {
   const aimGroup = new THREE.Group();
   aimGroup.name = 'AimGuide';
   aimGroup.visible = false;
 
-  const cueLineGeo = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(),
-    new THREE.Vector3(0.5, 0, 0),
-  ]);
+  const cueLineGeo = createDynamicLineGeo(MAX_AIM_CURVE_PTS);
   const cueLineMat = new THREE.LineDashedMaterial({
     color: 0xf5f0e3,
     dashSize: 0.026,
@@ -912,12 +919,10 @@ function buildAimGuide() {
     depthWrite: false,
   });
   const cueLine = new THREE.Line(cueLineGeo, cueLineMat);
+  cueLine.frustumCulled = false;
   cueLine.renderOrder = 6;
 
-  const cueGlowGeo = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(),
-    new THREE.Vector3(0.5, 0, 0),
-  ]);
+  const cueGlowGeo = createDynamicLineGeo(MAX_AIM_CURVE_PTS);
   const cueGlowMat = new THREE.LineBasicMaterial({
     color: 0xffffff,
     transparent: true,
@@ -925,6 +930,7 @@ function buildAimGuide() {
     depthWrite: false,
   });
   const cueGlowLine = new THREE.Line(cueGlowGeo, cueGlowMat);
+  cueGlowLine.frustumCulled = false;
   cueGlowLine.renderOrder = 5;
 
   const ghostGroup = new THREE.Group();
@@ -1025,6 +1031,7 @@ function buildAimGuide() {
     ghostGroup,
     ghostSphere,
     ghostRing,
+    ghostCenter,
     objLine,
     objTip,
     tanLine,
@@ -2350,7 +2357,9 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       }
 
       mesh.visible = true;
-      mesh.position.set(b.x, b.y, b.z);
+      const bRadius = Number.isFinite(b.radius) ? b.radius : radius;
+      const trueY = Number.isFinite(b.y) ? b.y : bRadius;
+      mesh.position.set(b.x, trueY, b.z);
       if (
         Number.isFinite(b.qx) &&
         Number.isFinite(b.qy) &&
@@ -2360,9 +2369,8 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
         mesh.quaternion.set(b.qx, b.qy, b.qz, b.qw);
       }
 
-      const bRadius = Number.isFinite(b.radius) ? b.radius : radius;
-      const dy = b.y - bRadius;
-      if (dy < -0.008 || dy > 0.25) {
+      const dy = trueY - bRadius;
+      if (dy < -0.008 || dy > 0.45) {
         sh.visible = false;
         continue;
       }
@@ -2375,24 +2383,27 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
           break;
         }
       }
-      if (overHole && (b.dropping || dy < -0.0008)) {
+      if (overHole && (b.dropping || dy < -0.0008 || dy > 0.002)) {
         sh.visible = false;
         continue;
       }
 
+      const airT = dy >= 0 ? clamp(dy / 0.45, 0, 1) : 0;
       const heightFade = dy >= 0
-        ? Math.max(0, 1 - dy / 0.14)
+        ? Math.pow(1 - airT, 1.55)
         : Math.max(0, 1 + dy / 0.008);
-      const scaleLift = dy >= 0 ? 1 + dy * 3.5 : 1.0;
+      const shadowScale = dy >= 0
+        ? lerp(1.0, 0.38, Math.pow(airT, 0.85))
+        : 1.0;
 
-      sh.visible = heightFade > 0.02;
+      sh.visible = heightFade > 0.005;
       sh.position.set(b.x, 0.0006, b.z);
-      sh.scale.setScalar(scaleLift);
+      sh.scale.setScalar(shadowScale);
       sh.material.opacity = 0.94 * heightFade;
     }
   }
 
-  function updateCue(arg0, arg1, arg2, arg3, arg4, arg5) {
+  function updateCue(arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
     let visible = false;
     let cueX;
     let cueZ;
@@ -2402,6 +2413,7 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     let spinY = 0;
     let opacity;
     let swayOffset = null;
+    let elevationDeg = 0;
 
     const isPositional =
       arguments.length >= 2 ||
@@ -2418,6 +2430,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       swayOffset = arg5 || null;
       spinX = cueBallPos?.spinX ?? 0;
       spinY = cueBallPos?.spinY ?? 0;
+      if (Number.isFinite(arg6)) elevationDeg = arg6;
+      else if (Number.isFinite(arg6?.elevationDeg)) elevationDeg = arg6.elevationDeg;
+      else if (Number.isFinite(swayOffset?.elevationDeg)) elevationDeg = swayOffset.elevationDeg;
+      else if (Number.isFinite(cueBallPos?.elevationDeg)) elevationDeg = cueBallPos.elevationDeg;
     } else if (arg0 && typeof arg0 === 'object') {
       visible = !!arg0.visible;
       cueX = arg0.cueX ?? arg0.x;
@@ -2428,6 +2444,8 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       spinY = arg0.spinY ?? 0;
       opacity = arg0.opacity;
       swayOffset = arg0.swayOffset || null;
+      if (Number.isFinite(arg0.elevationDeg)) elevationDeg = arg0.elevationDeg;
+      else if (Number.isFinite(swayOffset?.elevationDeg)) elevationDeg = swayOffset.elevationDeg;
     }
 
     if (!visible || !Number.isFinite(cueX) || !Number.isFinite(cueZ) || !Number.isFinite(angleRad)) {
@@ -2444,6 +2462,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       ? Math.max(-0.015, Math.min(0.015, swayOffset.handY))
       : 0;
 
+    const clampedElevDeg = clamp(Number.isFinite(elevationDeg) ? elevationDeg : 0, 0, 75);
+    const elevRad = (clampedElevDeg * Math.PI) / 180;
+    const basePitch = 0.058;
+
     const effectiveAngle = angleRad + swayYaw;
     const dirX = Math.cos(effectiveAngle);
     const dirZ = Math.sin(effectiveAngle);
@@ -2455,15 +2477,21 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const latOffset = Math.max(-1, Math.min(1, spinX || 0)) * maxSpinOffset + handX;
     const vertOffset = Math.max(-1, Math.min(1, spinY || 0)) * maxSpinOffset + handY;
 
+    // Pitch upward cleanly around cue-ball contact point (never dipping below slate)
+    const cuePitch = clamp(-(basePitch + elevRad) + swayPitch, -1.42, -0.015);
+    const cosE = Math.cos(elevRad);
+    const sinE = Math.sin(elevRad);
+
     const tipDist = Math.max(r * 0.92, r + 0.014 + (pullback || 0));
-    const tipX = cueX - dirX * tipDist + rightX * latOffset;
-    const tipZ = cueZ - dirZ * tipDist + rightZ * latOffset;
-    const tipY = Math.max(0.010, r + vertOffset);
-    const cuePitch = Math.max(-0.48, Math.min(-0.015, -0.058 + swayPitch));
+    const tipX = cueX - dirX * (cosE * tipDist) + rightX * latOffset + dirX * (sinE * vertOffset);
+    const tipZ = cueZ - dirZ * (cosE * tipDist) + rightZ * latOffset + dirZ * (sinE * vertOffset);
+    const tipY = Math.max(0.010, r + sinE * tipDist + cosE * vertOffset);
 
     cueGroup.visible = true;
     cueGroup.position.set(tipX, tipY, tipZ);
     cueGroup.rotation.set(0, -effectiveAngle, cuePitch);
+    cueGroup.userData.elevationDeg = clampedElevDeg;
+    cueGroup.userData.pitchRad = -cuePitch;
 
     if (Number.isFinite(opacity)) {
       const clampedOp = Math.max(0, Math.min(1, opacity));
@@ -2483,11 +2511,35 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     pos.setXYZ(0, x0, y0, z0);
     pos.setXYZ(1, x1, y1, z1);
     pos.needsUpdate = true;
-    line.geometry.computeBoundingSphere();
+    line.geometry.setDrawRange(0, 2);
+    if (line.frustumCulled) {
+      line.geometry.computeBoundingSphere();
+    }
     if (dashed) {
       line.computeLineDistances();
     }
   }
+
+  function setLinePolyline(line, points, count, dashed = false) {
+    const n = Math.min(count, MAX_AIM_CURVE_PTS);
+    if (n < 2) {
+      line.geometry.setDrawRange(0, 0);
+      return;
+    }
+    const pos = line.geometry.attributes.position;
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      pos.setXYZ(i, p.x, p.y, p.z);
+    }
+    pos.needsUpdate = true;
+    line.geometry.setDrawRange(0, n);
+    if (dashed) {
+      line.computeLineDistances();
+    }
+  }
+
+  const aimCurveScratch = Array.from({ length: MAX_AIM_CURVE_PTS }, () => ({ x: 0, y: 0, z: 0 }));
+  const aimGlowScratch = Array.from({ length: MAX_AIM_CURVE_PTS }, () => ({ x: 0, y: 0, z: 0 }));
 
   function updateAim(aimData, visible, cueStats = null) {
     if (!visible || !aimData) {
@@ -2497,8 +2549,6 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
 
     const {
       hitType,
-      contactX,
-      contactZ,
       cueDirX,
       cueDirZ,
       hitBallX,
@@ -2508,13 +2558,32 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       tangentDirX,
       tangentDirZ,
       distance,
+      curvePoints,
+      isJump,
     } = aimData;
+
+    const rawCurve = Array.isArray(curvePoints) && curvePoints.length >= 2 ? curvePoints : null;
+
+    let contactX = aimData.contactX;
+    let contactZ = aimData.contactZ;
+    if ((!Number.isFinite(contactX) || !Number.isFinite(contactZ)) && rawCurve) {
+      const lastPt = rawCurve[rawCurve.length - 1];
+      if (Number.isFinite(lastPt?.x) && Number.isFinite(lastPt?.z)) {
+        contactX = lastPt.x;
+        contactZ = lastPt.z;
+      }
+    }
 
     let cueX = aimData.cueX;
     let cueZ = aimData.cueZ;
     if (!Number.isFinite(cueX) || !Number.isFinite(cueZ)) {
-      if (Number.isFinite(contactX) && Number.isFinite(contactZ) &&
-          Number.isFinite(cueDirX) && Number.isFinite(cueDirZ) && Number.isFinite(distance)) {
+      if (rawCurve && Number.isFinite(rawCurve[0]?.x) && Number.isFinite(rawCurve[0]?.z)) {
+        cueX = rawCurve[0].x;
+        cueZ = rawCurve[0].z;
+      } else if (
+        Number.isFinite(contactX) && Number.isFinite(contactZ) &&
+        Number.isFinite(cueDirX) && Number.isFinite(cueDirZ) && Number.isFinite(distance)
+      ) {
         cueX = contactX - cueDirX * distance;
         cueZ = contactZ - cueDirZ * distance;
       } else {
@@ -2539,25 +2608,166 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const maxDeflectLen = Number.isFinite(stats.deflectionLength) ? Math.max(0.05, stats.deflectionLength) : 0.48;
     const maxTangentLen = Number.isFinite(stats.tangentLength) ? Math.max(0.04, stats.tangentLength) : 0.28;
 
-    const rayDx = contactX - cueX;
-    const rayDz = contactZ - cueZ;
-    const fullDist = Math.hypot(rayDx, rayDz);
-    const withinReach = fullDist <= maxAimLen + 0.002;
-    const drawnDist = Math.min(fullDist, maxAimLen);
-    const dirX = fullDist > 1e-5 ? rayDx / fullDist : (cueDirX ?? 1);
-    const dirZ = fullDist > 1e-5 ? rayDz / fullDist : (cueDirZ ?? 0);
-    const endX = withinReach ? contactX : cueX + dirX * drawnDist;
-    const endZ = withinReach ? contactZ : cueZ + dirZ * drawnDist;
-
     aimGroup.visible = true;
     const r = currentRadius;
     const lineY = r * 0.44;
+    const glowY = lineY - 0.0004;
     const halfW = currentSpec.halfW;
     const halfH = currentSpec.halfH;
+    const jumpArc = Boolean(isJump);
 
-    setLineEndpoints(aimParts.cueLine, cueX, lineY, cueZ, endX, lineY, endZ, true);
-    setLineEndpoints(aimParts.cueGlowLine, cueX, lineY - 0.0004, cueZ, endX, lineY - 0.0004, endZ, false);
-    aimParts.cueLine.material.opacity = withinReach ? 0.80 : 0.62;
+    // Subtle amber/gold tint for jump shots, crisp classic ivory otherwise
+    aimParts.cueLine.material.color.setHex(jumpArc ? 0xf5b942 : 0xf5f0e3);
+    aimParts.cueGlowLine.material.color.setHex(jumpArc ? 0xffcf66 : 0xffffff);
+    aimParts.cueGlowLine.material.opacity = jumpArc ? 0.28 : 0.14;
+    aimParts.ghostRing.material.color.setHex(jumpArc ? 0xf6c95e : 0xf6f1e4);
+    aimParts.ghostSphere.material.color.setHex(jumpArc ? 0xffe49e : 0xfbf8f0);
+    if (aimParts.ghostCenter) {
+      aimParts.ghostCenter.material.color.setHex(jumpArc ? 0xf6c95e : 0xf6f1e4);
+    }
+
+    let withinReach = true;
+
+    if (rawCurve) {
+      // Build clipped curved path into scratch buffers (respecting maxAimLen)
+      let count = 0;
+      let accumLen = 0;
+      let prevX = cueX;
+      let prevZ = cueZ;
+
+      const first = rawCurve[0];
+      const startFromCue = !Number.isFinite(first?.x) || !Number.isFinite(first?.z) ||
+        Math.hypot(first.x - cueX, first.z - cueZ) > 0.002;
+
+      if (startFromCue) {
+        aimCurveScratch[count].x = cueX;
+        aimCurveScratch[count].y = lineY;
+        aimCurveScratch[count].z = cueZ;
+        aimGlowScratch[count].x = cueX;
+        aimGlowScratch[count].y = glowY;
+        aimGlowScratch[count].z = cueZ;
+        count++;
+      }
+
+      const stepStride = rawCurve.length > MAX_AIM_CURVE_PTS - 2
+        ? Math.ceil(rawCurve.length / (MAX_AIM_CURVE_PTS - 2))
+        : 1;
+
+      for (let i = 0; i < rawCurve.length && count < MAX_AIM_CURVE_PTS; i += stepStride) {
+        const pt = rawCurve[i];
+        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.z)) continue;
+        if (count === 0) {
+          prevX = pt.x;
+          prevZ = pt.z;
+          const ptY = Number.isFinite(pt.y) ? Math.max(lineY, pt.y) : lineY;
+          aimCurveScratch[count].x = pt.x;
+          aimCurveScratch[count].y = ptY;
+          aimCurveScratch[count].z = pt.z;
+          aimGlowScratch[count].x = pt.x;
+          aimGlowScratch[count].y = glowY;
+          aimGlowScratch[count].z = pt.z;
+          count++;
+          continue;
+        }
+        const segLen = Math.hypot(pt.x - prevX, pt.z - prevZ);
+        if (segLen < 1e-5) continue;
+
+        if (accumLen + segLen > maxAimLen + 0.002) {
+          const frac = clamp((maxAimLen - accumLen) / segLen, 0, 1);
+          const cx = lerp(prevX, pt.x, frac);
+          const cz = lerp(prevZ, pt.z, frac);
+          const ptY = Number.isFinite(pt.y) ? Math.max(lineY, lerp(aimCurveScratch[count - 1].y, pt.y, frac)) : lineY;
+          aimCurveScratch[count].x = cx;
+          aimCurveScratch[count].y = ptY;
+          aimCurveScratch[count].z = cz;
+          aimGlowScratch[count].x = cx;
+          aimGlowScratch[count].y = glowY;
+          aimGlowScratch[count].z = cz;
+          count++;
+          withinReach = false;
+          break;
+        }
+
+        accumLen += segLen;
+        prevX = pt.x;
+        prevZ = pt.z;
+        const ptY = Number.isFinite(pt.y) ? Math.max(lineY, pt.y) : lineY;
+        aimCurveScratch[count].x = pt.x;
+        aimCurveScratch[count].y = ptY;
+        aimCurveScratch[count].z = pt.z;
+        aimGlowScratch[count].x = pt.x;
+        aimGlowScratch[count].y = glowY;
+        aimGlowScratch[count].z = pt.z;
+        count++;
+      }
+
+      // Ensure final point of rawCurve is included when strided and still within reach
+      if (withinReach && stepStride > 1 && count < MAX_AIM_CURVE_PTS) {
+        const lastPt = rawCurve[rawCurve.length - 1];
+        if (lastPt && Number.isFinite(lastPt.x) && Number.isFinite(lastPt.z)) {
+          const segLen = Math.hypot(lastPt.x - prevX, lastPt.z - prevZ);
+          if (segLen > 1e-4 && accumLen + segLen <= maxAimLen + 0.002) {
+            const ptY = Number.isFinite(lastPt.y) ? Math.max(lineY, lastPt.y) : lineY;
+            aimCurveScratch[count].x = lastPt.x;
+            aimCurveScratch[count].y = ptY;
+            aimCurveScratch[count].z = lastPt.z;
+            aimGlowScratch[count].x = lastPt.x;
+            aimGlowScratch[count].y = glowY;
+            aimGlowScratch[count].z = lastPt.z;
+            count++;
+          }
+        }
+      }
+
+      // If jump shot with flat 2D curvePoints, add a subtle parabolic arc lift on main cueLine
+      if (jumpArc && count >= 3) {
+        const hasExplicitY = rawCurve.some((p) => Number.isFinite(p?.y) && p.y > lineY + 0.004);
+        if (!hasExplicitY) {
+          const arcPeak = Math.min(0.068, Math.max(0.022, accumLen * 0.16));
+          for (let i = 0; i < count; i++) {
+            const u = i / (count - 1);
+            aimCurveScratch[i].y = lineY + Math.sin(u * Math.PI) * arcPeak;
+          }
+        }
+      }
+
+      if (count >= 2) {
+        setLinePolyline(aimParts.cueLine, aimCurveScratch, count, true);
+        setLinePolyline(aimParts.cueGlowLine, aimGlowScratch, count, false);
+      } else {
+        setLineEndpoints(aimParts.cueLine, cueX, lineY, cueZ, contactX, lineY, contactZ, true);
+        setLineEndpoints(aimParts.cueGlowLine, cueX, glowY, cueZ, contactX, glowY, contactZ, false);
+      }
+    } else {
+      const rayDx = contactX - cueX;
+      const rayDz = contactZ - cueZ;
+      const fullDist = Math.hypot(rayDx, rayDz);
+      withinReach = fullDist <= maxAimLen + 0.002;
+      const drawnDist = Math.min(fullDist, maxAimLen);
+      const dirX = fullDist > 1e-5 ? rayDx / fullDist : (cueDirX ?? 1);
+      const dirZ = fullDist > 1e-5 ? rayDz / fullDist : (cueDirZ ?? 0);
+      const endX = withinReach ? contactX : cueX + dirX * drawnDist;
+      const endZ = withinReach ? contactZ : cueZ + dirZ * drawnDist;
+
+      if (jumpArc && drawnDist > 0.04) {
+        // Subtle 3D jump arc on main dashed line + ground projection on glow line
+        const segs = 24;
+        const arcPeak = Math.min(0.068, Math.max(0.022, drawnDist * 0.16));
+        for (let i = 0; i <= segs; i++) {
+          const u = i / segs;
+          aimCurveScratch[i].x = lerp(cueX, endX, u);
+          aimCurveScratch[i].y = lineY + Math.sin(u * Math.PI) * arcPeak;
+          aimCurveScratch[i].z = lerp(cueZ, endZ, u);
+        }
+        setLinePolyline(aimParts.cueLine, aimCurveScratch, segs + 1, true);
+        setLineEndpoints(aimParts.cueGlowLine, cueX, glowY, cueZ, endX, glowY, endZ, false);
+      } else {
+        setLineEndpoints(aimParts.cueLine, cueX, lineY, cueZ, endX, lineY, endZ, true);
+        setLineEndpoints(aimParts.cueGlowLine, cueX, glowY, cueZ, endX, glowY, endZ, false);
+      }
+    }
+
+    aimParts.cueLine.material.opacity = withinReach ? (jumpArc ? 0.88 : 0.80) : 0.64;
 
     const isBallHit = hitType === 'ball';
     if (withinReach) {

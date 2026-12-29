@@ -109,7 +109,7 @@ button:enabled:active { transform: translateY(1px) }
   z-index: -1;
   background: #fff5de;
 }
-.settings label { position: relative; display: flex; align-items: center }
+.settings label, .music-bar label { position: relative; display: flex; align-items: center }
 .settings label + label::before, #btn-replay::after {
   content: "";
   position: absolute;
@@ -118,7 +118,7 @@ button:enabled:active { transform: translateY(1px) }
   background: var(--line);
   left: 0;
 }
-.settings label::after {
+.settings label::after, .music-bar label::after {
   content: "";
   border: solid var(--muted);
   border-width: 0 1.5px 1.5px 0;
@@ -216,7 +216,7 @@ option { background: #162020; color: white }
   justify-content: center;
   align-items: center;
 }
-.lounge-strip { gap: 14px; max-width: 100%; padding: 3px 12px; font-size: 12px; border-radius: 12px }
+.lounge-strip { gap: 12px; max-width: 100%; padding: 3px 12px; font-size: 12px; border-radius: 12px }
 .lounge-strip button { min-height: 30px; padding: 0 8px; gap: 5px }
 #btn-challenge { color: var(--gold); font-weight: 600; background: #f2ce8812 }
 #hype-meter { gap: 6px; color: var(--muted); white-space: nowrap }
@@ -249,6 +249,51 @@ option { background: #162020; color: white }
 }
 .distraction-switch input:checked { background: #327a62 }
 .distraction-switch input:checked::before { transform: translateX(12px); background: var(--mint) }
+.music-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+#btn-bgm { font: 600 11px Arial, sans-serif; letter-spacing: .04em; padding: 0 5px; color: var(--muted) }
+#btn-bgm svg { width: 16px; height: 16px }
+#btn-bgm[aria-pressed="true"] { color: var(--mint); background: #7ee4b910 }
+#btn-bgm[aria-pressed="true"] .mute { display: none }
+.music-bar label::after { right: 7px; width: 4px; height: 4px }
+#bgm-track-select { height: 30px; padding: 0 18px 0 5px; font-size: inherit }
+#bgm-volume, #elevation-slider {
+  --accent: var(--mint);
+  --direction: to right;
+  --track: linear-gradient(var(--direction), var(--accent) var(--progress, 0%), #ffffff26 var(--progress, 0%));
+  appearance: none;
+  margin: 0;
+  border-radius: 6px;
+  background: transparent;
+  touch-action: none;
+  cursor: pointer;
+}
+#bgm-volume::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: var(--track) }
+#elevation-slider::-webkit-slider-runnable-track { width: 4px; border-radius: 4px; background: var(--track) }
+:is(#bgm-volume, #elevation-slider)::-webkit-slider-thumb {
+  appearance: none;
+  margin-block-start: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: inset 0 1px 1px #fff8, 0 1px 4px #0008;
+}
+#bgm-volume::-moz-range-track { height: 4px; border-radius: 4px; background: var(--track) }
+#elevation-slider::-moz-range-track { width: 4px; border-radius: 4px; background: var(--track) }
+:is(#bgm-volume, #elevation-slider)::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#bgm-volume { height: 28px; width: 72px }
 #lounge-bubbles { position: fixed; inset: 0; overflow: hidden; pointer-events: none }
 #lounge-bubbles span {
   position: absolute;
@@ -277,15 +322,15 @@ option { background: #162020; color: white }
   display: grid;
   align-items: center;
   grid-template-columns: auto auto 1fr auto auto;
-  gap: 22px;
+  gap: 16px;
   border-radius: 18px;
 }
 .equipment, .spin-widget, .spin-header, .power-header, #btn-focus > span:first-child {
   display: flex;
   align-items: center;
 }
-.equipment { gap: 6px; padding-right: 15px; border-right: 1px solid var(--line) }
-.equipment button { min-width: 84px; min-height: 58px; flex-direction: column; font-size: 12px }
+.equipment { gap: 6px; padding-right: 10px; border-right: 1px solid var(--line) }
+.equipment button { min-width: 75px; min-height: 58px; flex-direction: column; font-size: 12px }
 .equipment svg { width: 23px; height: 23px; color: var(--gold) }
 #btn-chalk { gap: 5px; --coating: #83c6ff }
 #btn-chalk.low { --coating: #ffa17f; color: var(--coating); background: #d4643424 }
@@ -294,6 +339,32 @@ option { background: #162020; color: white }
 #chalk-gauge::-webkit-meter-optimum-value { background: var(--coating) }
 #chalk-gauge::-moz-meter-bar { background: var(--coating) }
 .spin-widget { gap: 10px }
+.elevation-widget {
+  display: grid;
+  grid-template-columns: 26px 56px;
+  align-items: center;
+  justify-items: center;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#elevation-slider {
+  --accent: var(--gold);
+  --direction: to top;
+  grid-row: 1 / 3;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 26px;
+  height: 58px;
+}
+#elevation-slider:disabled { opacity: .5; cursor: default }
+#elevation-value {
+  color: var(--gold);
+  background: #f2ce8814;
+  border-radius: 5px;
+  padding: 3px 5px;
+  font-size: 11px;
+  line-height: 1.4;
+}
 .spin-header { flex-direction: column; gap: 4px; font-size: 13px; min-width: 40px }
 #btn-spin-reset, kbd { border-radius: 5px; border: 1px solid var(--line); font: inherit; font-size: 11px; color: var(--muted); padding: 2px 6px }
 #spin-pad {
@@ -519,19 +590,23 @@ meter::-moz-meter-bar { background: var(--mint) }
   #chalk-gauge { width: 48px }
   .lounge-strip { gap: 8px; padding-inline: 6px }
   .lounge-strip button { padding-inline: 5px }
+  .distraction-switch span { display: none }
+  .distraction-switch::after { content: '干扰' }
   .bpm-unit, #sway-indicator, #btn-chalk kbd { display: none }
   #btn-focus { width: 99px }
   #btn-focus kbd { display: none }
   #btn-shoot { width: 92px }
   .power-hint { display: none }
 }
+@media (max-width: 840px) {
+  #emote-bar span { display: none }
+}
 @media (max-width: 790px) {
   .equipment { display: flex; flex-direction: column }
   .equipment button { min-height: 25px }
   #btn-chalk { flex-direction: row; justify-content: start }
   #chalk-gauge { width: 28px }
-  .distraction-switch span { display: none }
-  .distraction-switch::after { content: '干扰' }
+  .spin-widget { gap: 5px }
 }
 @media (max-width: 690px) {
   .hud-root { padding: max(10px, env(safe-area-inset-top)) 10px max(12px, env(safe-area-inset-bottom)) }
@@ -550,19 +625,28 @@ meter::-moz-meter-bar { background: var(--mint) }
   .ball-dot { width: min(3.85vw, 16px); height: min(3.85vw, 16px); font-size: 9px }
   #toast-banner { font-size: 11px; max-width: 100%; white-space: normal; text-align: center; padding: 4px 7px }
   .play-panel { width: min(460px, 100%); gap: 5px }
-  .lounge-strip { width: 100%; justify-content: space-between; font-size: 11px; gap: 2px; padding: 2px 5px }
-  #emote-bar { padding-inline: 2px }
-  #emote-bar button { width: clamp(26px, 8vw, 36px); padding: 0 }
-  #emote-bar span, #hype-meter > span { display: none }
-  #hype-meter { flex-direction: column-reverse; gap: 2px }
+  .lounge-strip {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto 1fr auto auto;
+    font-size: 11px;
+    gap: 2px;
+    padding: 2px 8px;
+  }
+  #emote-bar { grid-column: 3 / 5; padding: 0; border: 0; justify-self: end }
+  #emote-bar button { width: clamp(29px, 9vw, 40px); padding: 0 }
+  #hype-meter { gap: 4px }
   #hype-gauge { width: 42px; height: 4px }
   #streak-label { font-size: 10px; text-align: center }
+  .music-bar { grid-area: 2 / 1 / 3 / 4; padding: 2px 6px 0 0; border: 0; border-top: 1px solid var(--line) }
+  #bgm-volume { flex: 1; min-width: 40px; max-width: 140px }
+  .distraction-switch { grid-area: 2 / 4; justify-content: end; padding-top: 2px; border-top: 1px solid var(--line) }
   #clutch-badge { font-size: 10px; padding-inline: 2px }
   .control-dock {
     grid-template-columns: auto 1fr auto auto;
     width: min(460px, 100%);
-    gap: 9px;
-    padding: 7px 12px 12px;
+    gap: 7px;
+    padding: 7px 9px 10px;
   }
   .equipment {
     grid-column: 1/-1;
@@ -576,11 +660,15 @@ meter::-moz-meter-bar { background: var(--mint) }
   #btn-chalk > span:last-child { grid-column: 1; grid-row: 1 / 3 }
   #chalk-gauge { width: 34px }
   #chalk-label { font-size: 10px }
-  .spin-widget { position: relative; flex-direction: column-reverse; gap: 0 }
-  .spin-header { flex-direction: row; font-size: 10px; gap: 2px }
+  .spin-widget { display: grid; grid-template-columns: 56px 51px; gap: 0 2px; justify-items: center }
+  .spin-header { grid-area: 2 / 1; flex-direction: row; font-size: 10px; gap: 1px; white-space: nowrap }
+  .elevation-widget { grid-area: 1 / 2 / 3 / 3; grid-template-columns: 32px 14px; row-gap: 2px }
+  .elevation-widget label { writing-mode: vertical-rl; font-size: 10px; color: var(--muted) }
+  #elevation-slider { grid-row: auto; width: 32px; height: 46px }
+  #elevation-value { grid-column: 1 / -1; padding: 2px 4px; font-size: 10px }
   #btn-spin-reset { border: 0; padding: 4px 3px; font-size: 10px; color: var(--gold) }
   #spin-pad { width: 46px; height: 46px }
-  .power-header { font-size: 11px }
+  .power-header { font-size: 11px; flex-wrap: wrap; justify-content: space-around }
   #power-label { font-size: 14px }
   #power-bar { height: 18px; margin-top: 10px }
   #btn-focus { width: 78px; padding: 3px; font-size: 11px; gap: 8px }
@@ -608,6 +696,10 @@ meter::-moz-meter-bar { background: var(--mint) }
   #power-bar { margin-top: 5px }
   .equipment button { font-size: 11px; gap: 3px }
   #hype-gauge { width: 35px }
+  #hype-meter > span { display: none }
+  #btn-focus { width: 66px; padding-inline: 1px }
+  #btn-focus > span:first-child { gap: 3px }
+  #btn-shoot { width: 57px }
   .distraction-switch { gap: 3px }
 }
 @media (orientation: landscape) and (max-height: 540px) {
@@ -629,10 +721,23 @@ meter::-moz-meter-bar { background: var(--mint) }
   .play-panel { gap: 3px; width: 100% }
   .lounge-strip { padding-block: 0; font-size: 11px }
   .lounge-strip button, .distraction-switch { min-height: 25px }
+  #elevation-slider { height: 46px }
   .equipment { display: grid; grid-column: auto; grid-template-columns: 1fr auto; border: 0; padding: 0; gap: 0 }
   .equipment button { font-size: 11px; min-width: 0; min-height: 25px; gap: 4px }
   #btn-chalk { display: flex; flex-direction: column; gap: 1px; justify-content: center }
   #clutch-badge { font-size: 9px; padding-inline: 2px }
+}
+@media (orientation: landscape) and (max-height: 540px) and (min-width: 530px) and (max-width: 690px) {
+  .lounge-strip { display: flex; padding-inline: 4px; justify-content: space-around }
+  .music-bar { padding: 0 0 0 4px; border: 0; border-left: 1px solid var(--line); gap: 1px }
+  .distraction-switch { padding: 0; border: 0 }
+  #bgm-volume { flex: none; width: 52px }
+  #hype-meter > span { display: none }
+  #emote-bar button { width: 28px }
+  .control-dock { gap: 5px; padding-inline: 4px }
+  .spin-widget { grid-template-columns: 53px 49px }
+  #btn-focus { width: 70px }
+  #btn-shoot { width: 56px }
 }
 @media (orientation: landscape) and (max-width: 620px) {
   .players-strip { min-width: 0; width: 100% }
