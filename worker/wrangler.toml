@@ -2,6 +2,12 @@ name = "billiard-ws"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 
+# Live deployment (2026-12-29): one Worker serves the static frontend and the
+# realtime backend, attached to the custom domain pool.leoxulei.com.
+# Static files uploaded: index.html, styles.css, js/, vendor/, assets/ (no *.md),
+# plus worker/src/accounts.js because js/profile.js imports ../worker/src/accounts.js.
+# /ws and /api/* are not asset paths, so they reach this Worker's fetch handler.
+
 # One Durable Object instance per 4-char room code (idFromName(code)).
 [[durable_objects.bindings]]
 name = "ROOM"
@@ -11,10 +17,8 @@ class_name = "Room"
 name = "ACCOUNTS"
 class_name = "Accounts"
 
+# SQLite-backed Durable Objects: required on the Workers Free plan, and valid on paid plans.
+# The live script billiard-ws was created with this single v1 migration.
 [[migrations]]
 tag = "v1"
-new_classes = ["Room"]
-
-[[migrations]]
-tag = "v2"
-new_classes = ["Accounts"]
+new_sqlite_classes = ["Room", "Accounts"]
