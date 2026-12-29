@@ -187,6 +187,36 @@ export function createBarEvents(barScene, scene) {
     if (activeEvent?.type === 'distraction') clearActiveEvent();
   }
 
+  function triggerSightlineBlock(cuePos, aimDir) {
+    barScene.triggerSightlineWalkPast?.(cuePos, aimDir);
+    return setActiveEvent('sightline', '「借过一下！」', cuePos, 7, 0.22, 2.8);
+  }
+
+  function triggerSpotlightSweep() {
+    barScene.triggerSpotlightSweep?.();
+    return setActiveEvent('spotlight', '「灯光秀开始！」', tableCenter, 6, 0.12, 2.2);
+  }
+
+  function triggerGlassSlam() {
+    const event = setActiveEvent('glass_slam', '「砰！再来一杯！」', tableCenter, 0, 0, 1.3);
+    return Object.assign(event, { shakeDuration: 0.38, shakeIntensity: 0.045, hrSpike: 18 });
+  }
+
+  function triggerChalkGift() {
+    const patron = pick(patrons.filter(p => !isSpecialMood(p.mood)));
+    if (patron) barScene.setPatronMood?.(patron, 'cheer', 1.8, tableCenter, 'wave');
+    const event = setActiveEvent('chalk_gift', '「送你一块巧粉！」', patron && patronPos(patron), 0, 0, 2);
+    return Object.assign(event, { chalkLevel: 1 });
+  }
+
+  function triggerWomanCelebration(mode = 'kiss', targetPos) {
+    return barScene.triggerWomanCelebration?.(mode, targetPos);
+  }
+
+  function triggerAssistPatronWalk(cuePos, aimAngle, persona = 'pro') {
+    return barScene.triggerPatronAssistWalk?.(cuePos, aimAngle, persona);
+  }
+
   function triggerEmote(emoteId) {
     const focus = patrons.length ? patrons[Math.floor(Math.random() * patrons.length)] : null;
     const worldPos = focus ? patronPos(focus, 1.6) : { x: 0, y: 1.4, z: 3.5 };
@@ -349,25 +379,29 @@ export function createBarEvents(barScene, scene) {
     }
 
     // 4. Occasional organic distractions & dances when enabled
-    if (!distractionsEnabled || dance || distraction || (context && context.isMoving)) return;
+    if (!distractionsEnabled || dance || distraction || activeEvent || context?.isMoving ||
+        context?.isPlayerTurn === false) return;
     autoTimer -= safeDt;
     if (autoTimer > 0) return;
     autoTimer = 18 + Math.random() * 16;
 
     const hype = clamp(context?.hypeLevel ?? 0, 0, 1);
-    const clutch = !!context?.isClutch;
     const roll = Math.random();
-    if (hype > 0.45 && roll < 0.42) {
-      triggerDanceEasterEgg();
-    } else if (distractionsEnabled && (clutch || hype > 0.2 || roll < 0.75)) {
-      triggerOpponentDistraction(context?.cueBallPos, context?.aimAngle);
-    }
+    const angle = context?.aimAngle ?? 0;
+    if (roll < 0.19) triggerSightlineBlock(context?.cueBallPos, { x: Math.cos(angle), z: Math.sin(angle) });
+    else if (roll < 0.35) triggerSpotlightSweep();
+    else if (roll < 0.49) triggerGlassSlam();
+    else if (roll < 0.65) triggerChalkGift();
+    else if (roll < 0.76 + hype * 0.14) triggerDanceEasterEgg();
+    else triggerOpponentDistraction(context?.cueBallPos, angle);
   }
 
   return {
     onShotResult,
     triggerDanceEasterEgg,
     triggerOpponentDistraction,
+    triggerSightlineBlock, triggerSpotlightSweep, triggerGlassSlam, triggerChalkGift,
+    triggerWomanCelebration, triggerAssistPatronWalk,
     triggerEmote,
     update,
     getActiveEvent,

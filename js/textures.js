@@ -1752,3 +1752,226 @@ export function createChalkSmudgeTexture() {
   tex.needsUpdate = true;
   return tex;
 }
+
+// ---------------------------------------------------------------------------
+// 11. Procedural Craft Beer Bottle Label Texture (Green Lager & Amber Ale)
+// ---------------------------------------------------------------------------
+export function createBeerLabelTexture(style = 'green') {
+  const isAmber = typeof style === 'string' && /amber|brown|copper|red|ale/i.test(style);
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const bgTop = isAmber ? '#f6ebd5' : '#f4f0e1';
+  const bgBot = isAmber ? '#e4cfa8' : '#e0d9c1';
+  const primary = isAmber ? '#8c2318' : '#0f5132';
+  const secondary = isAmber ? '#c97a2b' : '#c9a23f';
+  const darkInk = isAmber ? '#2d140c' : '#102418';
+
+  // Rich parchment label base wrapping 360 degrees around the bottle cylinder
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+  bgGrad.addColorStop(0.0, bgTop);
+  bgGrad.addColorStop(0.55, '#fbf6ea');
+  bgGrad.addColorStop(1.0, bgBot);
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle vintage paper fiber grain
+  for (let i = 0; i < 650; i++) {
+    const px = hash2(i, 2.13) * w;
+    const py = hash2(i, 5.71) * h;
+    ctx.fillStyle = hash2(i, 8.91) > 0.5
+      ? 'rgba(130, 102, 62, 0.06)'
+      : 'rgba(255, 252, 240, 0.14)';
+    ctx.fillRect(px, py, 2.2, 1.4);
+  }
+
+  // Top & bottom metallic gold bands
+  ctx.fillStyle = secondary;
+  ctx.fillRect(0, 0, w, 14);
+  ctx.fillRect(0, h - 14, w, 14);
+  ctx.fillStyle = primary;
+  ctx.fillRect(0, 14, w, 7);
+  ctx.fillRect(0, h - 21, w, 7);
+
+  // Double-framed front crest panel (centered at x = w * 0.5)
+  const fx = 96;
+  const fw = 320;
+  ctx.strokeStyle = secondary;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(fx, 30, fw, h - 60);
+  ctx.strokeStyle = primary;
+  ctx.lineWidth = 1.8;
+  ctx.strokeRect(fx + 7, 37, fw - 14, h - 74);
+
+  // Ornamental top diamond star emblem
+  const cx = w * 0.5;
+  ctx.save();
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.moveTo(cx, 44);
+  ctx.lineTo(cx + 22, 62);
+  ctx.lineTo(cx, 80);
+  ctx.lineTo(cx - 22, 62);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = secondary;
+  ctx.beginPath();
+  ctx.arc(cx, 62, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Flanking gold barley lines
+  ctx.strokeStyle = secondary;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(fx + 26, 62);
+  ctx.lineTo(cx - 32, 62);
+  ctx.moveTo(cx + 32, 62);
+  ctx.lineTo(fx + fw - 26, 62);
+  ctx.stroke();
+
+  // Bold Brand Title
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = darkInk;
+  ctx.font = '900 44px Georgia, "Times New Roman", serif';
+  ctx.fillText(isAmber ? 'VELVET' : 'CLUB 58', cx, 114);
+
+  // Ribbon sash with style subtitle
+  ctx.fillStyle = primary;
+  ctx.fillRect(fx + 24, 140, fw - 48, 34);
+  ctx.strokeStyle = secondary;
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(fx + 26, 142, fw - 52, 30);
+
+  ctx.fillStyle = '#fff9eb';
+  ctx.font = '800 19px "Helvetica Neue", Arial, sans-serif';
+  ctx.fillText(isAmber ? 'AMBER CRAFT ALE' : 'PREMIUM LAGER', cx, 158);
+
+  // Footer vintage stamp
+  ctx.fillStyle = darkInk;
+  ctx.font = '700 14px "Helvetica Neue", Arial, sans-serif';
+  ctx.fillText(isAmber ? 'EST. 1958  ·  5.4% ALC  ·  330ML' : 'EST. 1958  ·  5.0% ALC  ·  330ML', cx, 198);
+
+  // Back side subtle emblem (wraps cleanly around rear seam x ~ 0 / w)
+  ctx.fillStyle = primary;
+  ctx.font = '700 13px "Helvetica Neue", Arial, sans-serif';
+  ctx.fillText('LOUNGE', 48, 112);
+  ctx.fillText('BREW', 48, 130);
+  ctx.fillText('LOUNGE', w - 48, 112);
+  ctx.fillText('BREW', w - 48, 130);
+  ctx.strokeStyle = secondary;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(16, 86, 64, 68);
+  ctx.strokeRect(w - 80, 86, 64, 68);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+// 12. Glowing Pink/Red Heart & Champagne Gold Sparkle Sprite Textures (v5)
+// ---------------------------------------------------------------------------
+export function createHeartGlowTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size * 0.5;
+
+  // Soft radiant rose-pink aura
+  const aura = ctx.createRadialGradient(c, c, 4, c, c, c - 2);
+  aura.addColorStop(0.00, 'rgba(255, 190, 215, 0.95)');
+  aura.addColorStop(0.28, 'rgba(255, 74, 132, 0.68)');
+  aura.addColorStop(0.62, 'rgba(235, 28, 92, 0.22)');
+  aura.addColorStop(1.00, 'rgba(235, 28, 92, 0.00)');
+  ctx.fillStyle = aura;
+  ctx.fillRect(0, 0, size, size);
+
+  // Crisp luminous heart silhouette at center
+  ctx.save();
+  ctx.translate(c, c + 4);
+  ctx.scale(1.0, 1.0);
+  ctx.beginPath();
+  ctx.moveTo(0, 24);
+  ctx.bezierCurveTo(-34, 2, -38, -24, -18, -30);
+  ctx.bezierCurveTo(-6, -34, 0, -22, 0, -14);
+  ctx.bezierCurveTo(0, -22, 6, -34, 18, -30);
+  ctx.bezierCurveTo(38, -24, 34, 2, 0, 24);
+  ctx.closePath();
+
+  const heartGrad = ctx.createRadialGradient(-6, -12, 2, 0, 0, 34);
+  heartGrad.addColorStop(0.0, '#fff4f8');
+  heartGrad.addColorStop(0.35, '#ff77a8');
+  heartGrad.addColorStop(1.0, '#ff1f5a');
+  ctx.fillStyle = heartGrad;
+  ctx.shadowColor = '#ff3b7a';
+  ctx.shadowBlur = 14;
+  ctx.fill();
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createSparkleTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size * 0.5;
+
+  // Warm champagne-gold radial glow
+  const glow = ctx.createRadialGradient(c, c, 1, c, c, c - 2);
+  glow.addColorStop(0.00, 'rgba(255, 253, 238, 1.00)');
+  glow.addColorStop(0.18, 'rgba(255, 224, 130, 0.85)');
+  glow.addColorStop(0.45, 'rgba(255, 188, 66, 0.30)');
+  glow.addColorStop(1.00, 'rgba(255, 170, 40, 0.00)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, size, size);
+
+  // Crisp 4-point star flare
+  ctx.save();
+  ctx.translate(c, c);
+  const drawRay = (rot, len, width) => {
+    ctx.save();
+    ctx.rotate(rot);
+    const rg = ctx.createLinearGradient(-len, 0, len, 0);
+    rg.addColorStop(0.0, 'rgba(255, 235, 170, 0.0)');
+    rg.addColorStop(0.42, 'rgba(255, 245, 210, 0.78)');
+    rg.addColorStop(0.5, 'rgba(255, 255, 255, 1.0)');
+    rg.addColorStop(0.58, 'rgba(255, 245, 210, 0.78)');
+    rg.addColorStop(1.0, 'rgba(255, 235, 170, 0.0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, len, width, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+  drawRay(0, 56, 3.6);
+  drawRay(Math.PI * 0.5, 56, 3.6);
+  drawRay(Math.PI * 0.25, 28, 2.0);
+  drawRay(-Math.PI * 0.25, 28, 2.0);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}

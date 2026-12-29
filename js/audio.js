@@ -371,6 +371,52 @@ export function createAudioEngine() {
     if (t !== null) tone(t, 460, 1030, 0.18, 0.12, 0.008);
   }
 
+  function playBottleClink(intensity = 0.8) {
+    if (!audible()) return;
+    const t = ctx.currentTime, a = 0.18 + 0.82 * Math.sqrt(level(intensity));
+    const pitch = 0.96 + Math.random() * 0.08;
+    tap(t, 5900, 0.55 * a, 0.012);
+    for (const [hz, gain, length] of [[1320, 0.24, 0.46], [2670, 0.16, 0.32], [4150, 0.1, 0.19]]) {
+      tap(t, hz * pitch, a, length, 48);
+      tone(t, hz * pitch, hz * pitch, gain * a, length);
+    }
+    // The bottle lands on its side, then rolls to a stop.
+    for (const [delay, gain] of [[0.14, 0.44], [0.23, 0.23], [0.29, 0.12]]) {
+      tone(t + delay, 398, 326, gain * a, 0.056);
+      tap(t + delay, 948, gain * a, 0.09);
+    }
+    tap(t + 0.26, 270, a * 0.36, 0.62, 0.9, 0.04);
+  }
+
+  function playKissChime() {
+    if (!audible()) return;
+    const t = ctx.currentTime;
+    tap(t, 2250, 0.26, 0.17, 0.9, 0.09);
+    tone(t + 0.1, 550, 1470, 0.19, 0.13, 0.008);
+    for (const [i, hz] of [1490, 2240, 2990, 4490].entries()) {
+      tone(t + 0.17 + i * 0.064, hz, hz * 1.005, 0.13 / (i + 1), 0.72, 0.006);
+    }
+  }
+
+  function playPartyCardFlip() {
+    if (!audible()) return;
+    const t = ctx.currentTime;
+    tap(t, 1200, 0.46, 0.16, 0.8, 0.045);
+    tap(t + 0.05, 5100, 0.32, 0.13, 0.7, 0.035);
+    tap(t + 0.12, 2600, 0.6, 0.017);
+    tone(t + 0.13, 1720, 1730, 0.16, 0.36);
+  }
+
+  function playGlassSlam() {
+    if (!audible()) return;
+    const t = ctx.currentTime;
+    tone(t, 164, 56, 0.76, 0.22);
+    tap(t, 415, 0.92, 0.13, 0.75);
+    tap(t, 3300, 0.6, 0.022);
+    tone(t + 0.004, 875, 870, 0.18, 0.24);
+    tone(t + 0.048, 208, 125, 0.23, 0.1);
+  }
+
   function playHeartbeat(bpm = 68) {
     if (!audible()) return;
     const start = ctx.currentTime;
@@ -386,6 +432,6 @@ export function createAudioEngine() {
     unlock, setMuted, isMuted: () => muted, playCueStrike, playBallClack, playCushionThud, playPocketDrop,
     playJawRattle, updateRollingSound, playChalkRub, playMiscue, playHeartbeat, playFocus: playHeartbeat,
     playCrowdCheer: (intensity = 1) => crowd(true, intensity), playCrowdGroan: () => crowd(false, 0.8),
-    playEmotePop
+    playEmotePop, playBottleClink, playKissChime, playPartyCardFlip, playGlassSlam
   };
 }

@@ -15,7 +15,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   const shoot = byId('btn-shoot'), center = byId('btn-spin-reset');
   const focus = byId('btn-focus'), meter = byId('focus-fill'), sway = byId('sway-indicator');
   const chalk = byId('btn-chalk');
-  const panels = ['cue-panel', 'help-modal', 'challenge-modal'].map(byId);
+  const panels = ['cue-panel', 'help-modal', 'challenge-modal', 'online-modal', 'assist-prompt'].map(byId);
   const panelOpen = () => panels.some(panel => panel && !panel.hidden);
   const tableSpec = () => physics.getTableSpec?.() ?? { halfW: HALF_W, halfH: HALF_H };
   const listeners = new AbortController();
@@ -31,6 +31,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   let phase = 0, breathTime = 0, holdTime = 0, hypoxia01 = 0, heartRateBpm = 68;
   let bpmBoost = 0, swayBoost = 0, swayYaw = 0, swayPitch = 0, bob = 0;
   let chalkTime = null, hitStop = 0, kick = 0;
+  let blind = false, tipsy = false, locked = false, spike = 0, calm = 0;
+  let remote = null, remotePitch = 0, remoteCue = null;
   const baseFov = camera.fov;
   const effectiveAngle = () => angleRad + swayYaw;
   const shiftDown = () => keys.has('ShiftLeft') || keys.has('ShiftRight');
@@ -49,6 +51,53 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     swayBoost = clamp(Number(stress?.swayBoost) || level, 0, 2);
   }
 
+  function addHeartRateSpike(delta) {
+    if (!Number.isFinite(delta)) return;
+    spike = clamp(spike + delta, 0, 50);
+    heartRateBpm = clamp(heartRateBpm + delta, 68, 130);
+    calm = 0;
+  }
+
+  function calmBreath() {
+    cancelInput();
+    spike = swayYaw = swayPitch = 0;
+    heartRateBpm = 68;
+    steadiness = focus01 = 1;
+    breathTime = 4.2;
+    calm = 2.4;
+  }
+
+  function setInputLocked(value) {
+    if (value && !locked) cancelInput();
+    locked = !!value;
+  }
+
+  function getAimSnapshot() {
+    return { angle: effectiveAngle(), spinX, spinY, elevationDeg, pullback, cueId: activeCue.id };
+  }
+
+  function applyRemoteAim(snapshot) {
+    if (!snapshot) {
+      if (remoteCue) sceneApi.setCueStyle(activeCue.id);
+      remote = remoteCue = null;
+      return;
+    }
+    if (strike || replayActive || !Number.isFinite(snapshot.angle)) return;
+    if (!remote) remotePitch = elevationDeg;
+    const bounded = (v, fallback, min, max) => Number.isFinite(v) ? clamp(v, min, max) : fallback;
+    remote = {
+      spinX: bounded(snapshot.spinX, spinX, -1, 1), spinY: bounded(snapshot.spinY, spinY, -1, 1),
+      pullback: bounded(snapshot.pullback, pullback, 0, 0.32),
+      elevationDeg: bounded(snapshot.elevationDeg, elevationDeg, ELEVATION_LIMITS.min, ELEVATION_LIMITS.max)
+    };
+    aimTarget = wrap(snapshot.angle);
+    const cue = getCueById(snapshot.cueId);
+    if (cue.id === snapshot.cueId && cue !== remoteCue) {
+      remoteCue = cue;
+      sceneApi.setCueStyle(cue.id);
+    }
+  }
+
   function getBioState() {
     return { bpm: Math.round(heartRateBpm), breathPhase: breathTime < 1.6 ? 'inhale' : breathTime < 4.2 ? 'exhale' : 'pause',
       holdTime, hypoxia01, steadiness01: steadiness, holdingBreath };
@@ -59,7 +108,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     holdTime = holdingBreath ? holdTime + dt : 0;
     hypoxia01 = THREE.MathUtils.smoothstep(holdTime, 2.4, 3.65);
     focus01 = holdingBreath ? Math.max(0, 1 - holdTime / 2.4) : Math.min(1, focus01 + dt * 0.8);
-    steadiness = THREE.MathUtils.damp(steadiness, holdingBreath ? 1 - hypoxia01 : 0, 22, dt);
+    spike *= Math.exp(-dt * 2.2);
+    calm = Math.max(0, calm - dt);
+    steadiness = THREE.MathUtils.damp(steadiness, holdingBreath || calm ? 1 - hypoxia01 : 0, 22, dt);
     if (!holdingBreath) breathTime = (breathTime + dt) % 4.8;
     phase += dt;
     const t = phase;
@@ -71,16 +122,20 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const drift = (Math.sin(t * 0.27) + Math.sin(t * 0.57 + 2) + Math.sin(t * 1.11 + 4) +
       Math.sin(t * 2.21 + 1) + Math.sin(t * 4.51 + 5)) * 0.16;
     const pulse = 68 + 5 * fill + 6 * power01 ** 2 + 2 * Math.sin(0.7 * t) + bpmBoost + 45 * hypoxia01;
-    heartRateBpm = THREE.MathUtils.damp(heartRateBpm, clamp(pulse, 68, 118), hypoxia01 ? 5 : 1.6, dt);
+    heartRateBpm = THREE.MathUtils.damp(heartRateBpm, calm ? 68 : clamp(pulse + spike, 68, 118), hypoxia01 ? 5 : 1.6, dt);
     if (enabled && (holdingBreath || heartRateBpm > 90)) audio.playHeartbeat?.(heartRateBpm);
     const scale = 1 - 0.82 * steadiness + 1.4 * hypoxia01;
-    const amplitude = activeCue.swayFactor * scale * (1 + swayBoost) *
+    const amplitude = activeCue.swayFactor * scale * (1 + swayBoost + spike / 14) *
       (0.0036 + power01 ** 2 * 0.0052 + Math.hypot(spinX, spinY) * 0.004);
     const tremor = 0.09 + 0.51 * hypoxia01;
     swayYaw = enabled ? amplitude * (0.66 * breath + drift +
       tremor * (Math.sin(t * 43) + 0.6 * Math.sin(t * 63.1 + 1))) : 0;
     swayPitch = enabled ? amplitude * (0.58 * breath - drift * 0.55 + tremor * Math.sin(t * 54)) : 0;
     bob = enabled ? 0.003 * breath * scale : 0;
+    if (tipsy && enabled) {
+      swayYaw += 0.004 * Math.sin(t * 1.65);
+      swayPitch += 0.003 * Math.cos(t * 1.25);
+    }
     focus.disabled = !enabled;
     focus.setAttribute('aria-pressed', String(holdingBreath));
     meter.style.transform = 'scaleX(' + focus01 + ')';
@@ -102,7 +157,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   orbit.saveState();
 
   function canPlay(state = rules.getState()) {
-    return !replayActive && !panelOpen() && !state.gameOver && !(state.mode === 'ai' && state.currentPlayer === 2) &&
+    return !locked && !remote && !replayActive && !panelOpen() && !state.gameOver && !(state.mode === 'ai' && state.currentPlayer === 2) &&
       chalkTime === null && !strike && !physics.isMoving();
   }
 
@@ -184,6 +239,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function syncForNewTurn() {
     cancelInput();
+    applyRemoteAim(null);
+    calm = spike = 0;
     strike = null;
     chalkTime = null;
     hitStop = kick = 0;
@@ -255,7 +312,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function updateStroke(dt) {
     if (!strike) {
-      pullback = THREE.MathUtils.damp(pullback, drawLength(), 24, dt);
+      pullback = THREE.MathUtils.damp(pullback, remote?.pullback ?? drawLength(), 24, dt);
       return 1;
     }
     strike.elapsed += dt;
@@ -610,6 +667,10 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       lookAt.lerp(target, pose.fpv);
     }
     camera.lookAt(lookAt);
+    if (tipsy) {
+      camera.rotateZ(0.013 * Math.sin(phase * 1.38));
+      camera.rotateX(0.005 * Math.cos(phase * 1.8));
+    }
   }
 
   const eye = new THREE.Vector3(), target = new THREE.Vector3();
@@ -645,12 +706,20 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       power01 = Math.min(1, 0.05 + charge * 0.78);
       showPower();
     }
-    if (!strike) angleRad = wrap(angleRad + wrap(aimTarget - angleRad) * (1 - Math.exp(-36 * dt)));
+    if (remote && !strike) {
+      const k = 1 - Math.exp(-16 * dt);
+      remotePitch = THREE.MathUtils.lerp(remotePitch, remote.elevationDeg, k);
+      if (Math.round(remotePitch) !== elevationDeg) setElevation(remotePitch);
+      setSpin(THREE.MathUtils.lerp(spinX, remote.spinX, k), THREE.MathUtils.lerp(spinY, remote.spinY, k));
+      power01 = clamp(0.05 + (remote.pullback - 0.02) * 0.95 / 0.3, 0.05, 1);
+      showPower();
+    }
+    if (!strike) angleRad = wrap(angleRad + wrap(aimTarget - angleRad) * (1 - Math.exp(-(remote ? 16 : 36) * dt)));
     updateBreath(dt, enabled);
     const opacity = updateStroke(dt);
     const cue = physics.getBall(0), moving = physics.isMoving();
     const aiming = !strike && !moving && !state.gameOver && !state.ballInHand && !cue.pocketed;
-    const guide = aiming && chalkTime === null;
+    const guide = aiming && !blind && chalkTime === null;
     const progress = chalkTime === null ? 0 : Math.min(1, (chalkTime + dt) / 0.95);
     positionCue(cue, aiming || !!strike, opacity, progress);
     if (chalkTime !== null) {
@@ -664,15 +733,16 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
         onChalkComplete?.();
       }
     }
+    const cueStyle = remoteCue ?? activeCue;
     let guideAngle = effectiveAngle();
     if (state.difficulty === 'rookie' || state.difficulty === 'novice') {
-      const speed = speedFromPower(power01, activeCue.maxSpeed);
-      guideAngle -= spinX * (activeCue.squirt ?? 0.02) * Math.min(1, speed / 4.5);
+      const speed = speedFromPower(power01, cueStyle.maxSpeed);
+      guideAngle -= spinX * (cueStyle.squirt ?? 0.02) * Math.min(1, speed / 4.5);
     }
     const aim = guide ? physics.raycastAim(guideAngle, {
-      elevationDeg, spinX, spinY, power01, maxSpeed: activeCue.maxSpeed, spinScale: activeCue.spinControl
+      elevationDeg, spinX, spinY, power01, maxSpeed: cueStyle.maxSpeed, spinScale: cueStyle.spinControl
     }) : null;
-    sceneApi.updateAim(aim, guide, activeCue);
+    sceneApi.updateAim(aim, guide, cueStyle);
     sceneApi.updatePlacementRing(placement?.x ?? 0, placement?.z ?? 0,
       !!placement?.valid, state.ballInHand && !!placement);
     updateCamera(dt, cue, moving, state.ballInHand);
@@ -689,10 +759,16 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   setCue(activeCue.id);
   syncForNewTurn();
   return {
+    setBlindMode(value) {
+      blind = !!value;
+      if (blind) sceneApi.updateAim(null, false, activeCue);
+    },
+    setTipsyMode(value) { tipsy = !!value; },
+    addHeartRateSpike, calmBreath, getAimSnapshot, applyRemoteAim, setInputLocked,
     setCue, getCueId: () => activeCue.id, setReplayActive,
     setElevation, getElevation: () => elevationDeg,
     update, setViewport, setCameraMode, getCameraMode: () => cameraMode, setAimAngle,
-    getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch,
+    getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch, blind, tipsy, pullback,
       swayDeg: THREE.MathUtils.radToDeg(swayYaw), focus01, holdingBreath,
       power01, spinX, spinY, elevationDeg, cueId: activeCue.id, striking: !!strike?.cb,
       chalking: chalkTime !== null, chalkingProgress: (chalkTime ?? 0) / 0.95 }),

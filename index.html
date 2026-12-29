@@ -20,6 +20,7 @@
 <body>
   <!-- Full-viewport 3D WebGL Canvas -->
   <canvas id="webgl-canvas" aria-label="3D 台球桌，拖动瞄准"></canvas>
+  <div id="tipsy-vignette" aria-hidden="true"></div>
 
   <!-- Loading Overlay (hidden once app initializes) -->
   <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
@@ -55,6 +56,7 @@
         </select></label>
         <label><select id="mode-select" aria-label="游戏模式">
           <option value="ai">人机对战</option><option value="pvp">双人同屏</option><option value="practice">自由练习</option>
+          <option value="online" hidden disabled>联机对战</option>
         </select></label>
         <label><select id="difficulty-select" aria-label="电脑难度">
           <option value="rookie">新手</option><option value="amateur" selected>业余</option>
@@ -84,13 +86,33 @@
         <button id="btn-restart" title="重新开局" aria-label="重新开局"><svg><use href="#restart"/></svg></button>
         <button id="btn-help" title="操作说明" aria-label="操作说明"><svg><use href="#help"/></svg></button>
       </nav>
+      <div id="room-pill" class="glass" hidden>
+        <button id="room-code" title="复制邀请链接"></button>
+        <span id="room-role"></span><span id="room-spectators"></span>
+        <span id="room-wait" role="status"></span>
+        <button id="btn-coin-queue" hidden>压硬币排队</button>
+        <button id="btn-disconnect">断开连接</button>
+      </div>
       <div id="toast-banner" role="status" hidden></div>
+      <div id="party-card-banner" class="glass" role="status" hidden>
+        <span id="party-icon"></span><strong id="party-name"></strong><span id="party-desc"></span>
+      </div>
     </header>
 
     <div id="lounge-bubbles" aria-live="polite"></div>
+    <section id="assist-prompt" class="glass" aria-labelledby="assist-question" hidden>
+      <strong id="assist-question">观众想帮你打这一杆？</strong>
+      <div class="progress-track"><i id="assist-countdown"></i></div>
+      <button id="btn-accept-assist" class="primary">接受代打</button>
+      <button id="btn-decline-assist">自己来</button>
+    </section>
     <div class="play-panel">
       <aside class="lounge-strip glass" aria-label="酒吧互动">
-        <button id="btn-challenge" aria-haspopup="dialog">残局挑战</button>
+        <div class="game-tools">
+          <button id="btn-challenge" aria-haspopup="dialog">残局挑战</button>
+          <button id="btn-party" aria-label="派对抽卡" aria-pressed="false" title="每打完三杆，下一杆抽取一张派对卡">派对抽卡</button>
+          <button id="btn-online" aria-haspopup="dialog">联机对战</button>
+        </div>
         <div id="hype-meter" aria-label="酒吧热度">
           <span>热度</span><meter id="hype-gauge" min="0" max="1" value="0" aria-label="酒吧热度"></meter>
           <strong id="streak-label">×0</strong>
@@ -172,9 +194,45 @@
     <section class="modal-card glass">
       <header><h2 id="challenge-title">残局挑战</h2><button id="btn-challenge-close" aria-label="关闭">×</button></header>
       <div id="challenge-list"></div>
+      <h3>花式酒瓶挑战</h3>
+      <div id="bottle-list"></div>
       <button id="btn-copy-challenge">复制当前局面挑战码</button>
       <input id="challenge-url" aria-label="挑战链接" readonly hidden>
       <small id="challenge-status" role="status">分享链接后，对方可以从相同的球位开始练习。</small>
+    </section>
+  </div>
+
+  <div id="online-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="online-title" hidden>
+    <section class="modal-card glass">
+      <header><h2 id="online-title">联机对战</h2><button id="btn-online-close" aria-label="关闭">×</button></header>
+      <div id="lobby-options">
+        <label>昵称<input id="online-name" maxlength="16" placeholder="台球客" autocomplete="nickname"></label>
+        <div class="online-actions">
+          <button id="btn-create-room" class="primary">创建房间</button>
+          <button id="btn-quick-match">快速匹配</button>
+        </div>
+        <small>创建房间后自动复制邀请链接。快速匹配等待 10 秒后，电脑将补位。</small>
+        <form id="join-room">
+          <input id="online-code" placeholder="4 位房间码" aria-label="房间码" autocomplete="off"
+            autocapitalize="characters" maxlength="4" required pattern="[a-zA-Z0-9]{4}">
+          <button id="btn-join-room">加入房间</button>
+        </form>
+      </div>
+      <div id="lobby-connected" hidden>
+        <strong id="room-summary"></strong>
+        <input id="room-url" aria-label="邀请链接" readonly>
+        <button id="btn-copy-room" class="primary">复制邀请链接</button>
+        <div id="spectator-tools" hidden>
+          <h3>观众互动</h3>
+          <div class="online-actions">
+            <button data-nudge="cheer">喝彩</button>
+            <button data-nudge="distract">干扰</button>
+            <button data-nudge="chalk_gift">送巧粉</button>
+          </div>
+        </div>
+        <button id="btn-leave-room">断开连接</button>
+      </div>
+      <small id="online-status" role="status"></small>
     </section>
   </div>
 
@@ -189,6 +247,9 @@
         <dt>抬杆</dt><dd>拖动竖条或按 Q / E（也可用 [ / ]）降低或抬高球杆，每次 5°。抬杆配合侧旋可打弧线球。抬杆至少 30°，用中低杆大力击球可跳球。点「居中」同时重置加塞与抬杆。</dd>
         <dt>巧粉</dt><dd>按 C 或点击「打巧粉」补满巧粉。余量不足 25% 时，大力击球或加塞容易呲杆。</dd>
         <dt>酒吧</dt><dd>连续进球可提升热度，点击表情与观众互动。关闭「酒吧干扰彩蛋」可避免分心。</dd>
+        <dt>代打</dt><dd>观众提议帮忙时，3 秒内可接受。来人可能是隐藏高手，也可能是微醺酒鬼。</dd>
+        <dt>抽卡</dt><dd>开启派对抽卡后，每打完三杆抽一张卡，效果仅作用于下一杆。</dd>
+        <dt>联机</dt><dd>点击房间码复制邀请链接。房间满员后可观战、送巧粉或压硬币排队。</dd>
         <dt>音乐</dt><dd>点 BGM 开关背景音乐与环境音，旁边可切换曲目和调节音量。顶部扬声器控制全部声音。</dd>
         <dt>击球</dt><dd>拖动力度条后点击「击球」，或长按空格蓄力，松开出杆。自由球时点击台面合法位置摆球。</dd>
         <dt>回放</dt><dd>精彩进球会自动慢放。按空格跳过，也可点击回放按钮重看上一杆。</dd>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as config from '../js/config.js';
-import { computeAIShot, createRulesEngine } from '../js/rules.js';
+import { computeAIShot, computeSpectatorAssistShot, createRulesEngine } from '../js/rules.js';
 import { createPhysicsWorld } from '../js/physics.js';
 
 const { BALL_RADIUS: R, HALF_W, HALF_H, POCKETS, HEAD_STRING_X } = config;
@@ -1294,3 +1294,368 @@ async function checkJump() {
 
 await checkMasse();
 await checkJump();
+
+function checkBottleCodes() {
+  const base = { variant: '8ball', balls: [{ id: 0, x: 0, z: 0 }] };
+  const bottle = { id: 'amber', type: 'bottle', x: 0.2, z: 0, radius: 0.04, height: 0.24,
+    clearHeight: 0.1, color: 'amber' };
+  const roundTrip = payload => config.decodeChallenge(config.encodeChallenge(payload));
+  assert.ok(!('obstacles' in roundTrip(base)), 'legacy codes omit obstacles');
+  assert.deepEqual(roundTrip({ ...base, obstacles: [] }).obstacles, []);
+  assert.deepEqual(roundTrip({ ...base, obstacles: [bottle] }).obstacles, [bottle]);
+  for (const obstacles of ['invalid', [null], [bottle, bottle], [{ ...bottle, x: null }],
+    [{ ...bottle, radius: -1 }], [{ ...bottle, clearHeight: 'high' }]]) {
+    const payload = { v: 1, ...base, obstacles };
+    assert.throws(() => config.encodeChallenge(payload), TypeError);
+    assert.equal(config.decodeChallenge(btoa(JSON.stringify(payload)).replace(/=+$/, '')), null);
+  }
+  assert.deepEqual(config.BOTTLE_CHALLENGES.map(level => level.id),
+    ['bottle_masse', 'bottle_jump', 'bottle_8ball_combo']);
+  for (const level of config.BOTTLE_CHALLENGES) {
+    assert.deepEqual(roundTrip(level).obstacles, level.obstacles);
+    assert.equal(level.obstacles.length, level.id === 'bottle_jump' ? 1 : 2);
+    for (const o of level.obstacles) {
+      assert.deepEqual([o.type, o.radius, o.height], ['bottle', 0.036, 0.23]);
+      assert.ok(level.balls.every(b => distance(b, o) > R + o.radius));
+    }
+  }
+}
+checkBottleCodes();
+pass('Bottle codes  Legacy links, custom clearances, invalid geometry and three built-in layouts');
+
+async function checkBottleImpact() {
+  const w = await createPhysicsWorld();
+  const bottle = { id: 'green', type: 'bottle', x: 0.25, z: 0.02 };
+  w.loadCustomState('8ball', [{ id: 0, x: 0, z: 0 }]);
+  w.setObstacles([bottle]);
+  assert.equal(w.canPlaceCueBall(bottle.x, bottle.z), false);
+  const [before] = w.getObstacles();
+  assert.deepEqual([before.radius, before.height, before.knocked], [0.036, 0.23, false]);
+  assert.deepEqual(w.exportState().obstacles, [before]);
+  before.knocked = true;
+  assert.equal(w.getObstacles()[0].knocked, false, 'caller mutated a live obstacle');
+  const events = [];
+  w.shootCueBall(0, 1.6, 0, 1 / 2.2); // pure roll
+  w.step(15, e => {
+    if (e.type !== 'bottle_hit') return;
+    events.push(e);
+    const cue = w.getBall(0);
+    assert.ok(cue.vz < 0 && cue.speed < e.speed * 0.8 && cue.speed > e.speed * 0.6);
+    near(distance(cue, bottle), R + 0.036, 1e-7, 'bottle contact');
+    assert.equal(w.getShotTelemetry().cushionHitsBeforePot, 0);
+  });
+  const [after] = w.getObstacles();
+  assert.ok(after.knocked && after.hitSpeed > 1.5 && after.hitSpeed < 1.6);
+  assert.ok(after.fallDirX > 0 && after.fallDirZ > 0);
+  near(Math.hypot(after.fallDirX, after.fallDirZ), 1, 1e-9, 'bottle fall direction');
+  assert.deepEqual(events, [{ type: 'bottle_hit', obstacleId: 'green', ballId: 0,
+    speed: after.hitSpeed, x: 0.25, z: 0.02 }]);
+  assert.equal(bottle.knocked, undefined, 'input layout was mutated');
+  assert.equal(w.getShotTelemetry().firstContactBallId, null);
+  assert.ok(w.canPlaceCueBall(bottle.x, bottle.z));
+
+  // An object ball can also cause a foul. A fallen bottle cannot be struck twice.
+  w.loadCustomState('8ball', [{ id: 0, x: -0.35, z: 0 }, { id: 4, x: 0, z: 0 }]);
+  w.setObstacles([{ ...bottle, z: 0 }]);
+  w.shootCueBall(0, 3);
+  const hits = [];
+  w.step(15, e => { if (e.type === 'bottle_hit') hits.push(e.ballId); });
+  assert.deepEqual(hits, [4]);
+  w.resetRack();
+  assert.deepEqual(w.getObstacles(), []);
+  assert.ok(!('obstacles' in w.exportState()));
+}
+
+async function checkBottleClearance() {
+  const w = await createPhysicsWorld();
+  const start = { id: 0, x: 0, z: 0 };
+  // With this impulse the centre peaks at 12.48 cm. The far cylinder
+  // is entered above clearance, then crossed down through 8.2 cm.
+  for (const [x, clearHeight, knocked] of [
+    [0.3, undefined, false], [0.3, 0.14, true], [0.55, undefined, true], [0.55, 0.045, false],
+    [0.67, R, false], // even the landing point is at or above this threshold
+  ]) {
+    assert.ok(w.loadCustomState('8ball', [start]));
+    w.setObstacles([{ id: 'jump', type: 'bottle', x, z: 0, clearHeight }]);
+    const stroke = w.shootCueBall(0, 4.5, 0, 0, { elevationDeg: 58 });
+    assert.ok(stroke.isJump);
+    let hit;
+    w.step(0.32, e => {
+      assert.equal(e.type, 'bottle_hit');
+      hit = w.getBall(0);
+    });
+    assert.ok(w.getBall(0).x > x + R + config.BOTTLE_DEFAULT_RADIUS);
+    assert.equal(w.getObstacles()[0].knocked, knocked);
+    assert.equal(!!hit, knocked);
+    if (hit && x === 0.55) {
+      near(hit.y, 0.082, 1e-7, 'descent through bottle clearance');
+      assert.ok(hit.vy < 0 && hit.vx < 2, 'landing on the bottle should slow the ball');
+    }
+  }
+  // Exercise both ends of the intended jump range on the standard cue.
+  const level = config.BOTTLE_CHALLENGES.find(l => l.id === 'bottle_jump');
+  for (const elevationDeg of [55, 68]) {
+    for (const power of [0.65, 0.9]) {
+      w.loadCustomState(level.variant, level.balls);
+      w.setObstacles(level.obstacles);
+      w.shootCueBall(Math.PI / 4, power, 0, 0, { ...standardCue, elevationDeg });
+      w.step(0.3, e => assert.notEqual(e.type, 'bottle_hit', elevationDeg + '° at ' + power));
+      assert.ok(w.getBall(0).x > level.obstacles[0].x + R + config.BOTTLE_DEFAULT_RADIUS);
+    }
+  }
+}
+
+async function checkBottleGuide() {
+  const w = await createPhysicsWorld();
+  const level = config.BOTTLE_CHALLENGES.find(l => l.id === 'bottle_jump');
+  w.loadCustomState(level.variant, level.balls);
+  w.setObstacles(level.obstacles);
+  const flat = w.raycastAim(Math.PI / 4);
+  assert.equal(flat.hitType, 'bottle');
+  assert.equal(flat.hitBallId, null);
+  near(distance({ x: flat.contactX, z: flat.contactZ }, level.obstacles[0]), R + 0.036, 1e-7, 'guide');
+  const jump = w.raycastAim(Math.PI / 4, { ...standardCue, power01: 0.75, elevationDeg: 58 });
+  assert.equal(jump.hitBallId, 3);
+  assert.equal(w.getObstacles()[0].knocked, false, 'preview knocked the bottle');
+}
+
+async function checkSuperCushion() {
+  const w = await createPhysicsWorld();
+  const edge = HALF_W - R;
+  w.loadCustomState('8ball', [{ id: 0, x: edge, z: 0.1 }]);
+  function rebound() {
+    assert.ok(w.placeCueBall(edge, 0.1));
+    w.shootCueBall(0, 1);
+    let speed;
+    w.step(12, e => {
+      if (e.type === 'cushion') speed ??= -w.getBall(0).vx;
+    });
+    assert.ok(!w.isMoving());
+    return speed;
+  }
+  const normal = rebound();
+  w.setShotModifiers({ cushionCOR: 0.95 });
+  const boosted = rebound();
+  assert.ok(boosted > normal);
+  near(boosted, 0.95, 1e-9, 'super cushion');
+  near(rebound(), normal, 1e-9, 'modifier expires after one shot');
+  w.setShotModifiers({ cushionCOR: 0.95 });
+  w.setShotModifiers(null);
+  near(rebound(), normal, 1e-9, 'explicit reset');
+}
+
+await checkBottleImpact();
+pass('Bottle hit    Rolling and object balls, deflection, single knock, snapshots and rack reset');
+await checkBottleClearance();
+pass('Bottle jump   58° clearance, taller obstacle, mid-crossing descent and custom threshold');
+await checkBottleGuide();
+pass('Bottle guide  Flat aim stops at the bottle and jump aim reaches the target');
+await checkSuperCushion();
+pass('Super cushion 0.95 rebound, automatic expiry and explicit reset');
+
+async function checkBottleChallenges() {
+  const w = await createPhysicsWorld();
+  const cue = config.getCueById('pro_maple');
+  const shots = {
+    bottle_masse: [0, 0.32, 1, 2],
+    bottle_jump: [45, 0.75, 3, 5],
+    bottle_8ball_combo: [135, 0.35, 8, 3],
+  };
+  for (const level of config.BOTTLE_CHALLENGES) {
+    const { id, balls, obstacles, variant, recommendedElevation, recommendedSpinX } = level;
+    const [degrees, power, target, pocket] = shots[id];
+    const rules = createRulesEngine('pvp', variant);
+    const load = () => {
+      assert.ok(w.loadCustomState(variant, balls));
+      w.setObstacles(obstacles);
+    };
+    load();
+    assert.equal(rules.isClutchMoment(w.getBallStates()).active, target === 8);
+    if (target !== 8) {
+      // A straight, level attempt at the same target must knock down the blockers.
+      const a = w.getBall(0), b = w.getBall(target);
+      w.shootCueBall(Math.atan2(b.z - a.z, b.x - a.x), 2.5, 0, 1 / 2.2);
+      w.step(15, e => { if (e.type === 'bottle_hit') rules.recordBottleHit(e.obstacleId); });
+      assert.ok(w.getObstacles().every(o => o.knocked), id);
+      const foul = rules.evaluateShot(w.getShotTelemetry(), w.getBallStates());
+      assert.ok(foul.bottleHit && foul.foul && foul.isFoul, id);
+      assert.equal(foul.state.foulReason, '撞倒酒瓶犯规！');
+      assert.equal(foul.state.currentPlayer, 2);
+      assert.ok(foul.state.ballInHand);
+      rules.reset();
+      load();
+    }
+    const shot = w.shootCueBall(degrees / deg, power, recommendedSpinX, 0, {
+      elevationDeg: recommendedElevation, cueId: cue.id, maxSpeed: cue.maxSpeed, spinScale: cue.spinControl,
+    });
+    assert.ok(shot.ok && !shot.miscue);
+    assert.equal(shot.isMasse, id === 'bottle_masse');
+    assert.equal(shot.isJump, id === 'bottle_jump');
+    w.step(15, e => assert.notEqual(e.type, 'bottle_hit', id));
+    assert.ok(!w.isMoving() && w.getObstacles().every(o => !o.knocked));
+    const telemetry = w.getShotTelemetry();
+    assert.deepEqual(telemetry.pocketedIds, [target], id);
+    assert.equal(telemetry.pocketedDetails[0].pocketId, pocket, id);
+    const result = rules.evaluateShot(telemetry, w.getBallStates());
+    assert.ok(!result.bottleHit && !result.isFoul, id);
+    if (target === 8) assert.equal(result.state.winner, 1);
+    else {
+      assert.deepEqual(result.state.legalTargets, [8]);
+      assert.ok(!w.getBall(8).pocketed, 'the player must be able to finish the rack');
+    }
+  }
+}
+
+function checkBottleFouls() {
+  const rules = createRulesEngine('pvp');
+  rules.recordBottleHit('first');
+  rules.recordBottleHit('second');
+  const foul = rules.evaluateShot({ firstContactBallId: 1, pocketedIds: [1] });
+  assert.ok(foul.isFoul && foul.bottleHit && foul.state.ballInHand);
+  assert.equal(foul.foulReason, '撞倒酒瓶犯规！');
+  assert.ok(foul.message.startsWith('撞倒酒瓶犯规！玩家 2'));
+  assert.equal(foul.state.currentPlayer, 2);
+  rules.consumeBallInHand();
+  const clean = rules.evaluateShot({ firstContactBallId: 2, pocketedIds: [2] });
+  assert.ok(!clean.isFoul && !clean.bottleHit, 'foul leaked into the following shot');
+  rules.reset();
+  rules.recordBottleHit('last');
+  const eight = rules.evaluateShot({ firstContactBallId: 8, pocketedIds: [8] }, [{ id: 0 }]);
+  assert.ok(eight.gameOver && eight.bottleHit && eight.isFoul);
+  assert.equal(eight.state.winner, 2);
+  rules.reset('pvp', 'snooker');
+  rules.recordBottleHit('red');
+  const red = rules.evaluateShot({ firstContactBallId: 1, pocketedIds: [1] });
+  assert.equal(red.state.foulReason, '撞倒酒瓶犯规！');
+  assert.deepEqual(red.state.scores, { 1: 0, 2: 4 });
+}
+await checkBottleChallenges();
+pass('Bottle levels Straight shots blocked, clean massé and jump pots, eight through the gap');
+checkBottleFouls();
+pass('Bottle fouls  Turn change, ball in hand, eight-ball loss, snooker penalty and no carryover');
+
+function checkPartyCards() {
+  const rules = createRulesEngine('pvp');
+  assert.equal(rules.isPartyMode(), false);
+  rules.setPartyMode(true);
+  assert.equal(rules.isPartyMode(), true);
+  assert.equal(rules.shotCounter, 0);
+  const ids = ['blind_shot', 'tipsy_vision', 'golden_pocket', 'super_cushion', 'free_chalk'];
+  assert.deepEqual(config.PARTY_CARDS.map(c => c.id), ids);
+  for (const [i, id] of ids.entries()) {
+    const card = withRandom((i + 0.5) / 5, () => rules.drawPartyCard());
+    assert.equal(card.id, id);
+    assert.ok(card.name && card.icon && card.desc);
+    assert.deepEqual(rules.getActivePartyCard(), card);
+    rules.clearActivePartyCard();
+    assert.equal(rules.getActivePartyCard(), null);
+    assert.equal(rules.drawPartyCard(id).id, id);
+  }
+  for (let i = 0; i < 6; i++) {
+    const card = withRandom((i + 0.5) / 6, () => rules.drawPartyCard('golden_pocket'));
+    assert.equal(card.goldenPocketIndex, i);
+    card.goldenPocketIndex = -1;
+    assert.equal(rules.getActivePartyCard().goldenPocketIndex, i);
+  }
+  rules.setPartyMode(false);
+  assert.equal(rules.getActivePartyCard(), null);
+  rules.setPartyMode(true);
+  for (let i = 1; i <= 3; i++) {
+    const { state } = rules.evaluateShot({ firstContactBallId: i, pocketedIds: [i] });
+    assert.equal(rules.shotCounter, i);
+    assert.equal(state.shotCounter, state.shotCount);
+  }
+  rules.drawPartyCard('blind_shot');
+  rules.reset();
+  assert.equal(rules.shotCounter, 0);
+  assert.equal(rules.getActivePartyCard(), null);
+}
+
+async function checkGoldenPocket() {
+  const rules = createRulesEngine('pvp');
+  rules.setPartyMode(true);
+  const gold = config.PARTY_CARDS.find(c => c.id === 'golden_pocket');
+  // A shared two-ball drill has an omitted eight, not an early eight pot.
+  const w = await createPhysicsWorld();
+  w.loadCustomState('8ball', [{ id: 0, x: 0, z: 0.2 }, { id: 5, x: 0, z: -0.25 }]);
+  rules.setActivePartyCard(gold, { goldenPocketIndex: 1 });
+  w.shootCueBall(-Math.PI / 2, 1.5);
+  w.step(10);
+  const drill = rules.evaluateShot(w.getShotTelemetry(), w.getBallStates());
+  assert.ok(drill.goldenPocketHit && !drill.gameOver && !drill.isFoul);
+  rules.reset();
+  const pot = (ballId, pocketId, extra = {}) => rules.evaluateShot({
+    firstContactBallId: ballId, pocketedIds: [ballId], pocketedDetails: [{ ballId, pocketId }], ...extra,
+  });
+  rules.setActivePartyCard(gold, { goldenPocketIndex: 0 });
+  const win = pot(1, 0);
+  assert.ok(win.goldenPocketHit && win.bonusHype && !win.isFoul);
+  assert.equal(win.state.currentPlayer, 1);
+  assert.equal(rules.getActivePartyCard(), null);
+  assert.ok(!pot(2, 0).goldenPocketHit, 'expired card');
+  rules.setActivePartyCard(gold, { goldenPocketIndex: 3 });
+  assert.ok(!pot(3, 4).goldenPocketHit, 'wrong pocket');
+  rules.setActivePartyCard(gold, { goldenPocketIndex: 3 });
+  const opponent = pot(9, 3, { firstContactBallId: 4 });
+  assert.ok(!opponent.goldenPocketHit && !opponent.bonusHype);
+  assert.equal(opponent.state.currentPlayer, 2);
+
+  rules.reset('pvp', 'snooker');
+  rules.setPartyMode(true);
+  pot(1, 4);
+  const card = rules.drawPartyCard('golden_pocket');
+  const black = pot(21, card.goldenPocketIndex);
+  assert.ok(black.goldenPocketHit);
+  assert.deepEqual(black.state.scores, { 1: 15, 2: 0 });
+  assert.equal(black.state.currentBreak, 15);
+  assert.equal(black.state.highBreak[1], 15);
+  assert.deepEqual(black.state.respotIds, [21]);
+  rules.setActivePartyCard(gold, { goldenPocketIndex: 2 });
+  rules.recordBottleHit('blocking');
+  const foul = pot(2, 2);
+  assert.ok(foul.bottleHit && foul.isFoul && !foul.goldenPocketHit);
+  assert.deepEqual(foul.state.scores, { 1: 15, 2: 4 });
+  assert.equal(foul.state.currentBreak, 0);
+  assert.equal(rules.getActivePartyCard(), null);
+}
+checkPartyCards();
+pass('Party cards   Five draws, all six golden pockets, shot counter, cancellation and reset');
+await checkGoldenPocket();
+pass('Golden pocket Legal pool bonus, wrong pocket, wrong group, double snooker points and foul');
+
+async function checkSpectatorAssist() {
+  const w = await createPhysicsWorld();
+  w.loadCustomState('8ball', [{ id: 0, x: 0.08, z: 0.32 }, { id: 1, x: 0, z: 0 }]);
+  const balls = w.getBallStates(), rules = createRulesEngine('pvp', '8ball', 'rookie').getState();
+  const assist = persona => computeSpectatorAssistShot(balls, rules, w, persona);
+  const master = withRandom(0.2, () => computeAIShot(balls, rules, w, 'master'));
+  const pro = withRandom(0.2, () => assist('pro'));
+  assert.deepEqual(pro, { persona: 'pro', name: '隐藏老球痞', angle: master.angleRad,
+    power: master.power01, spinX: master.spinX, spinY: master.spinY,
+    elevationDeg: 4, chalkLevel: 95, forceMiscue: false });
+  const aim = Math.atan2(-0.32, -0.08);
+  const sides = new Set();
+  let miscues = 0, pros = 0, drunks = 0;
+  // Sweep evenly spaced random inputs to catch changes to the cutoffs
+  // without introducing a flaky statistical test.
+  for (let i = 0; i < 100; i++) {
+    const drunk = withRandom(i / 100, () => assist('drunk'));
+    assert.equal(drunk.persona, 'drunk');
+    assert.equal(drunk.name, '微醺酒鬼');
+    const error = drunk.angle - aim;
+    assert.ok(Math.abs(error) >= 0.18 - 1e-12 && Math.abs(error) <= 0.38 + 1e-12);
+    sides.add(Math.sign(error));
+    assert.ok(drunk.power >= 0.78 && drunk.power <= 1);
+    const spin = Math.hypot(drunk.spinX, drunk.spinY);
+    assert.ok(spin >= 0.8 && spin <= 1);
+    assert.equal(drunk.chalkLevel, 12);
+    assert.equal(drunk.elevationDeg, 8);
+    if (drunk.forceMiscue) miscues++;
+    const { persona } = withRandom(i / 100, () => assist());
+    if (persona === 'pro') pros++;
+    if (persona === 'drunk') drunks++;
+  }
+  assert.deepEqual([sides.size, miscues, pros, drunks], [2, 55, 70, 30]);
+}
+await checkSpectatorAssist();
+pass('Assistance    Master aim, wild spin and power, 55% miscue roll and 70/30 personas');

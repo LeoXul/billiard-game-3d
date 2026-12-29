@@ -87,8 +87,8 @@ index.html (importmap + HUD + 巧粉/BPM/热度/表情/残局弹窗/选杆/回�
 
 ## 4. 自动化验收脚本（`verify/`）
 
-- **`verify/physics_test.mjs`**：Node 端物理与规则纯数值单元测试（共 22 组测试 `PASS 1` – `PASS 22`，覆盖官方球台规格、种子摆球与挑战码编解码、顺逆毛台呢、库边与圆角袋角反弹、定杆/跟杆/拉杆、加塞偏转与呲杆、斯诺克彩球复位、4 档 AI 行为及完整 AI 模拟对局）。**本次核对运行结果：`22/22` 全部通过。**
-- **`verify/test.mjs`**：基于 Playwright + 无头 Chrome（SwiftShader WebGL）的端到端验收脚本，覆盖桌面端（`1280×720`）、`?challenge=` 链接加载及移动端（`390×844`）下的 9 尺/12 尺球台切换、3D 手部、巧粉与呲杆、酒吧事件及截图生成（`v4_*.png`）。
+- **`verify/physics_test.mjs`**：Node 端物理与规则纯数值单元测试（覆盖官方球台规格、种子摆球与挑战码编解码、顺逆毛台呢、库边与圆角袋角反弹、定杆/跟杆/拉杆、加塞偏转与呲杆、抬杆弧线球与跳球、酒瓶碰撞/净空跳过/犯规、超级弹库、5 张派对卡与黄金袋、70/30 观众代打、斯诺克彩球复位、4 档 AI 行为及完整 AI 模拟对局）。
+- **`verify/test.mjs`**：基于 Playwright + 无头 Chrome（SwiftShader WebGL）的端到端验收脚本，覆盖桌面端（`1280×720`）、移动端（`390×844`）及本地双标签页 WebSocket 联机测试（自动启动静态服务与 `server/local_ws_server.mjs`，校验采样音频解码、9 尺/12 尺球台切换、抬杆仰角、酒瓶花式挑战与派对抽卡、女客 3D 庆祝特写、联机建房/邀请加入/瞄准同步/出杆换手/自由摆球反向同步，并输出 `verify/v5_*.png`）。
 
 ---
 
@@ -117,3 +117,51 @@ index.html (importmap + HUD + 巧粉/BPM/热度/表情/残局弹窗/选杆/回�
 | **B2** | **v5（实时联网）** | 酒吧观战厅：在台边压一枚硬币排队 | 将 `bar_scene.js` 扩展为多台好友实时对局大厅，仅同步击球参数本地重算；支持第一人称走到台边观战、表情驱动角色动作与「压硬币上桌」排队守擂机制。 |
 | **B3** | **v5（实时联网）** | 酒水押注副局与派对规则 | 观众使用虚拟酒水券预测单杆结果、输家 NPC 端酒至赢家台边；结合现有 `controls.js` 呼吸晃动与引导线机制扩展「醉拳局」「闭眼局」「左手局」等派对规则。 |
 | **B5** | **v5（账号与联赛）** | 我的酒吧：守擂和名人墙 | 玩家可定制个人酒吧装修、音乐与台呢物理参数（品牌、绒毛方向、台速）形成主场优势，好友踢馆获胜后在「本店传说」霓虹墙留下永久 3D 奖杯，并支持每周 8 人串吧淘汰锦标赛。 |
+
+---
+
+## 6. v5 架构演进：派对玩法、3D 互动演出与实时联机
+
+### 6.1 抬杆物理、酒瓶障碍与派对规则层
+
+- **抬杆弧线与跳球（`js/config.js`、`js/physics.js`、`js/controls.js`、`js/table.js`）**：
+  - `ELEVATION_LIMITS` 限定仰角 `0° – 75°`（默认 `0°`），`> 5°` 配合侧塞触发 **弧线球（Massé）**（倾斜旋转轴并由台呢滑移摩擦产生横向弯曲），`>= 30°` 且 `spinY <= 0.35` 配合足够速度/力度（`speed >= 2.6 || power01 >= 0.42`）触发 **跳球（Jump Shot）**（`vy = speed * sin(pitch) * 0.36`，按 `g = 9.81 m/s²` 离台飞行与阻尼反弹）。
+  - `raycastAim` 连续追踪多段滑动/跳跃轨迹并输出 `curvePoints` 与 `isJump`，`table.js` 据此渲染弧线引导线或金色跳球抛物线，球体阴影随高度衰减。
+- **酒瓶花式挑战（`BOTTLE_CHALLENGES`）**：
+  - 物理层 `setObstacles` / `bottleTime` / `knockBottle` 建模半径 `0.036 m`、视觉高度 `0.23 m`、默认净空阈值 `0.082 m` 的圆柱障碍；未越过净空发生碰撞时向母球/目标球传递 `35%` 法向冲量并派发 `bottle_hit` 事件，渲染层 `table.js` 驱动玻璃酒瓶倾倒、弹跳、沿台呢翻滚及延长阴影，规则层 `recordBottleHit` 统一判定 **「撞倒酒瓶犯规！」**。
+  - `encodeChallenge` / `decodeChallenge` 兼容扩展可选 `obstacles` 字段，保留旧挑战码向后兼容。
+- **派对抽卡（`PARTY_CARDS`、`js/rules.js`、`js/app.js`）**：
+  - `rules.js` 维护 `partyMode` 与单杆生效的 `activePartyCard`（`blind_shot`、`tipsy_vision`、`golden_pocket`、`super_cushion`、`free_chalk`），`app.js` 在开启派对抽卡后每 `3` 杆调用 `drawPartyCard()`，分别联动 `controls.setBlindMode`、`controls.setTipsyMode`（叠加 `body.tipsy` 与 `#tipsy-vignette`）、`sceneApi.setGoldenPocket`（含 8 球额外热度及斯诺克双倍得分）、`physics.setShotModifiers({ cushionCOR: 0.95 })` 与 `controls.calmBreath()`，结算后自动失效。
+
+### 6.2 观众代打、3D 酒吧演出与音频扩展
+
+- **观众随机代打（`computeSpectatorAssistShot` + `triggerAssistOffer`）**：
+  - `app.js` 在启用 `#distractions-enabled` 且满足非进球或聚光灯状态时以 `22%` 概率触发 `3` 秒可取消倒计时提示（`#assist-prompt`）；接受后按 `70%` **隐藏老球痞（`pro` / `Julian`）** 与 `30%` **微醺酒鬼（`drunk` / `Marcus`）** 生成击球方案，`bar_scene.js` 的 `triggerPatronAssistWalk` 调度对应 3D 客人走至母球后演示瞄准或摇晃动作并出杆。
+- **3D 酒吧干扰与女客庆祝（`js/bar_scene.js`、`js/events.js`、`js/audio.js`）**：
+  - `events.js` 在自动巡游节奏及联机观众互动中调度 `triggerSightlineBlock`（服务员手持 `drinkTray` 横穿瞄准视线）、`triggerSpotlightSweep`（彩色扫台灯锥与地面光斑）、`triggerGlassSlam`（`shake` 相机抖动与心率飙升）及 `triggerChalkGift`（补满 `100%` 巧粉）。
+  - 获胜（`hug`）或斯诺克破 50 / 三连进（`kiss`）触发 `triggerWomanCelebration`，使女客行至北侧长库旁，配合 `getCelebrationFocus` 镜头混合与 3D 挤压倒角爱心、星光粒子完成 `4.5 s` 特写庆祝。
+  - `audio.js` 在真实 MP3 采样与 3 首爵士 BGM（`BGM_TRACKS`）基础上新增 `playBottleClink`、`playKissChime`、`playPartyCardFlip`、`playGlassSlam` 合成声景。
+
+### 6.3 实时联机双端同协议架构与部署
+
+```text
+浏览器客户端 (js/net.js + js/app.js)
+  │  resolveWsUrl(): ?ws= 覆盖 > localhost/127.0.0.1 -> ws://127.0.0.1:8767/ws > 生产 wss://<host>/ws
+  ├──────────────────────────────┬──────────────────────────────┐
+  ▼                              ▼                              │
+本地开发/测试                  Cloudflare 生产环境               │
+server/local_ws_server.mjs     worker/src/index.js              │
+(手写 RFC 6455 Node WS 服务)   (Worker + Room Durable Object)   │
+  └──────────────┬───────────────┘                              │
+                 ▼                                              │
+          worker/src/room.js (共享房间协议核心 Room)             │
+          - 座位分配 (player1 / player2 / spectator)             │
+          - 100ms 瞄准节流同步 (aim_sync) & 出杆/结算转发         │
+          - 掉线/10s 快速匹配超时 -> 电脑补位 (ai_takeover)      │
+          - 观众互动 (spectator_nudge) & 压硬币排队 (coin_queue) │
+```
+
+- **同协议双传输**：`worker/src/room.js` 不依赖任何特定运行时 API，同时被本地 `server/local_ws_server.mjs`（可通过 `./start_game.sh` 或 `WS_PORT=8767 node server/local_ws_server.mjs` 启动）与线上 `worker/src/index.js`（Durable Object `Room` 实例按 4 位房间码 `idFromName(code)` 路由）直接复用。
+- **Cloudflare 部署要点**：
+  - **Workers + Durable Objects**：`worker/wrangler.toml` 已声明 `name = "billiard-ws"`、`main = "src/index.js"`、`ROOM` Durable Object 绑定及 `v1` 迁移；在 `worker/` 下执行 `npx wrangler deploy` 即可上线。
+  - **Pages 静态前端**：根目录包含 `index.html`、`styles.css`、`js/`、`assets/` 与 `vendor/`，无构建步骤，可直接部署至 Cloudflare Pages；将同域 `/ws*` 与 `/room/*` 路由绑定到 `billiard-ws` Worker 即可开箱支持 `wss://<host>/ws` 联机，跨域名测试时可通过 `?ws=wss://...` 指定服务端。

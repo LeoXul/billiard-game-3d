@@ -1,5 +1,5 @@
 import {
-  CUE_MAP, ELEVATION_LIMITS, isValidBallList, speedFromPower,
+  BOTTLE_DEFAULT_HEIGHT, BOTTLE_DEFAULT_RADIUS, CUE_MAP, ELEVATION_LIMITS, isValidBallList, speedFromPower,
   SNOOKER_BALL_INFO, SNOOKER_COLOR_IDS, isInsideSnookerD, getInitialRackPositions, getVariantSpec,
 } from './config.js';
 
@@ -162,6 +162,24 @@ function ballTime(a, b, span) {
     Math.hypot(dx, dz) <= diameter ? descent : Infinity;
 }
 
+// y is the centre height above the felt (R at rest). The playable clearance
+// is 8.2 cm by default, independent of the full 23 cm decorative bottle.
+function bottleTime(ball, obstacle, span) {
+  const clearance = obstacle.clearHeight ?? 0.082;
+  if (obstacle.knocked || clearance <= ball.radius) return Infinity;
+  const x = ball.x - obstacle.x, z = ball.z - obstacle.z;
+  const radius = ball.radius + obstacle.radius;
+  const t = x * x + z * z < radius * radius ? 0 :
+    circleTime(x, z, ball.vx, ball.vz, ball.ax, ball.az, radius, span);
+  if (t === Infinity || !airborne(ball)) return t;
+  const height = position(ball.y, ball.vy, -G, t);
+  if (height < clearance) return t;
+  // A jump that clears the near side may still land inside the cylinder.
+  const descent = t + planeTime(height - clearance, ball.vy - G * t, -G);
+  if (descent > span) return Infinity;
+  return Math.hypot(x + ball.vx * descent, z + ball.vz * descent) < radius ? descent : Infinity;
+}
+
 // Used for live motion and for a unit-speed aim ray. All surfaces are
 // expanded by the moving ball's radius, so the hit is the ghost's centre.
 function traceTable(ball, span, table) {
@@ -243,6 +261,10 @@ function aim(balls, angle, table, maxLength = Infinity, options = {}) {
       if (t !== Infinity) { end = t; hit = b; }
     }
     hitType = hit ? 'ball' : rail ? 'cushion' : 'none';
+    for (const obstacle of table.obstacles) {
+      const t = bottleTime(ray, obstacle, end);
+      if (t !== Infinity) { end = t; hit = null; hitType = 'bottle'; }
+    }
 
     // Samples are only for rendering and clipping. Collision times above
     // use the same continuous trajectories as the live shot.
@@ -442,7 +464,8 @@ function prepareContact(c, table) {
   a.moving = true;
   c.speed = Math.max(0, ((b?.vx ?? 0) - a.vx) * c.nx + ((b?.vz ?? 0) - a.vz) * c.nz);
   // Interpolate to the fast-rail COR at 5 m/s of normal impact speed.
-  const railCor = table.cushionCorBase + (table.cushionCorFast - table.cushionCorBase) * Math.min(1, c.speed / 5);
+  const railCor = table.cushionCOR ??
+    (table.cushionCorBase + (table.cushionCorFast - table.cushionCorBase) * Math.min(1, c.speed / 5));
   const restitution = b ? 0.94 : c.jaw ? railCor * 0.88 : railCor;
   c.target = restitution * c.speed;
   if (b) {
@@ -523,6 +546,10 @@ function findContacts(balls, span, contacts, table) {
     if (a.moving) {
       const hit = traceTable(a, horizon, table);
       if (hit) add({ ...hit, a });
+      for (const obstacle of table.obstacles) {
+        const t = bottleTime(a, obstacle, horizon);
+        if (t !== Infinity) add({ a, obstacle, t });
+      }
     }
     for (let j = a.id + 1; j < balls.length; j++) {
       const b = balls[j];
@@ -556,6 +583,21 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
   const contacts = [];
   let accumulator, shot, nextBreak, breaking;
 
+  function setObstacles(list = []) {
+    table.obstacles = list.map(o => ({
+      type: 'bottle', knocked: false, hitSpeed: 0, fallAngle: 0, fallDirX: 0, fallDirZ: 1,
+      ...o, radius: o.radius ?? BOTTLE_DEFAULT_RADIUS, height: o.height ?? BOTTLE_DEFAULT_HEIGHT,
+    }));
+  }
+
+  function getObstacles() {
+    return table.obstacles.map(o => ({ ...o }));
+  }
+
+  function setShotModifiers(mods = null) {
+    table.cushionCOR = Number.isFinite(mods?.cushionCOR) ? clamp(mods.cushionCOR, 0, 1) : null;
+  }
+
   function place(b, x, z) {
     stop(b);
     Object.assign(b, { x, y: R, z, qx: 0, qy: 0, qz: 0, qw: 1,
@@ -581,6 +623,8 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
     }
     accumulator = 0;
     contacts.length = 0;
+    setObstacles();
+    setShotModifiers();
     shot = newShot(balls);
     nextBreak = isBreak;
     breaking = false;
@@ -597,8 +641,9 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
   }
 
   function exportState() {
-    return { variant: table.variant, balls: balls.map(({ id, x, z, pocketed, dropping }) =>
-      ({ id, x, z, pocketed: pocketed || dropping })) };
+    return { variant: table.variant, ...(table.obstacles.length ? { obstacles: getObstacles() } : {}),
+      balls: balls.map(({ id, x, z, pocketed, dropping }) =>
+        ({ id, x, z, pocketed: pocketed || dropping })) };
   }
 
   function getRollingSpeedSum() {
@@ -617,6 +662,7 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
     if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > table.halfW - R ||
         Math.abs(z) > table.halfH - R) return false;
     if (table.pockets.some(p => Math.hypot(p.x - x, p.z - z) <= p.captureR)) return false;
+    if (table.obstacles.some(o => !o.knocked && Math.hypot(o.x - x, o.z - z) <= R + o.radius)) return false;
     return !balls.some(b => b.id !== id && !b.pocketed && !b.dropping &&
       Math.hypot(b.x - x, b.z - z) <= 2 * R);
   }
@@ -720,11 +766,32 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
       pocketId: pocket.id, x: b.x, z: b.z });
   }
 
+  function knockBottle(ball, obstacle, onEvent) {
+    if (obstacle.knocked) return;
+    let dx = obstacle.x - ball.x, dz = obstacle.z - ball.z;
+    // Descending onto the far half of a bottle tips it in the direction of travel.
+    if (dx * ball.vx + dz * ball.vz <= 0) { dx = ball.vx; dz = ball.vz; }
+    const dist = Math.hypot(dx, dz), speed = Math.hypot(ball.vx, ball.vz);
+    const nx = dist ? dx / dist : 0, nz = dist ? dz / dist : 1;
+    obstacle.knocked = true;
+    obstacle.hitSpeed = speed;
+    obstacle.fallDirX = nx;
+    obstacle.fallDirZ = nz;
+    // The bottle gives way. Preserve tangential velocity on glancing hits
+    // and transfer 35% of the incoming normal component to the bottle.
+    const impulse = 0.35 * Math.max(0, ball.vx * nx + ball.vz * nz);
+    ball.vx -= impulse * nx;
+    ball.vz -= impulse * nz;
+    onEvent?.({ type: 'bottle_hit', obstacleId: obstacle.id, ballId: ball.id, speed,
+      x: obstacle.x, z: obstacle.z });
+  }
+
   function resolve(onEvent) {
     for (const c of contacts) {
       if (c.pocket) capture(c.a, c.pocket, onEvent);
+      else if (c.obstacle) knockBottle(c.a, c.obstacle, onEvent);
     }
-    const impacts = contacts.filter(c => !c.a.dropping && !c.b?.dropping);
+    const impacts = contacts.filter(c => !c.obstacle && !c.a.dropping && !c.b?.dropping);
     for (const c of impacts) {
       prepareContact(c, table);
       const { a, b, nx, nz } = c;
@@ -790,7 +857,7 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
     while (accumulator + TIME_EPS >= DT) {
       accumulator -= DT;
       tick(onEvent);
-      if (!isMoving()) { accumulator = 0; break; }
+      if (!isMoving()) { accumulator = 0; setShotModifiers(); break; }
     }
   }
 
@@ -798,6 +865,7 @@ export async function createPhysicsWorld(initialVariant = '8ball') {
   return {
     resetRack, setVariant: resetRack, getVariant: () => table.variant, getBallRadius: () => R,
     shootCueBall, step, isMoving, canPlaceCueBall, placeCueBall, respotBall,
+    setObstacles, getObstacles, setShotModifiers,
     loadCustomState, exportState, getTableSpec: () => getVariantSpec(table.variant), getRollingSpeedSum,
     getBallStates: () => balls.map(state),
     getBall: id => Number.isInteger(id) && balls[id] ? state(balls[id]) : null,

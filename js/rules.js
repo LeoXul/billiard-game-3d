@@ -1,11 +1,13 @@
 import {
   GAME_MODES, getBallGroup, isSolid, getVariantSpec, AI_DIFFICULTY_PROFILES, speedFromPower,
   SNOOKER_BALL_INFO, SNOOKER_COLOR_IDS, SNOOKER_RED_IDS, SNOOKER_SPOTS,
-  isInsideSnookerD,
+  isInsideSnookerD, PARTY_CARDS,
 } from './config.js';
 
 const SOLIDS = [1, 2, 3, 4, 5, 6, 7];
 const STRIPES = [9, 10, 11, 12, 13, 14, 15];
+const BOTTLE_FOUL = '撞倒酒瓶犯规！';
+const reasonPrefix = reason => reason.endsWith('！') ? reason : reason + '，';
 
 const COLOR_KEYS = Object.keys(SNOOKER_SPOTS);
 const profileFor = id => Object.hasOwn(AI_DIFFICULTY_PROFILES, id)
@@ -38,7 +40,8 @@ function challengeOpening(state, live) {
 }
 
 export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', initialDifficulty = 'amateur') {
-  let state, reds;
+  let state, reds, bottleHit;
+  let partyMode = false, activePartyCard = null;
   const name = player => state.mode === GAME_MODES.AI && player === 2 ? '电脑' : '玩家 ' + player;
 
   function targets() {
@@ -54,6 +57,8 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
   function reset(mode = state?.mode ?? initialMode, variant = state?.variant ?? initialVariant,
                  difficulty = state?.difficulty ?? initialDifficulty) {
     reds = [...SNOOKER_RED_IDS];
+    bottleHit = false;
+    clearActivePartyCard();
     state = {
       variant: getVariantSpec(variant).variant, difficulty: profileFor(difficulty).id,
       scores: { 1: 0, 2: 0 }, currentBreak: 0, highBreak: { 1: 0, 2: 0 },
@@ -70,9 +75,40 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
     state.difficulty = profileFor(difficulty).id;
   }
 
+  function recordBottleHit(obstacleId) {
+    // Multiple bottles in one stroke still count as a single foul.
+    bottleHit = true;
+  }
+
+  function setPartyMode(enabled) {
+    partyMode = Boolean(enabled);
+    if (!partyMode) clearActivePartyCard();
+  }
+
+  function clearActivePartyCard() {
+    activePartyCard = null;
+  }
+
+  function getActivePartyCard() {
+    return activePartyCard && { ...activePartyCard };
+  }
+
+  function setActivePartyCard(card, extra = {}) {
+    activePartyCard = card ? { ...card, ...extra } : null;
+    return getActivePartyCard();
+  }
+
+  function drawPartyCard(forceId = null) {
+    const card = forceId === null ? PARTY_CARDS[Math.floor(Math.random() * PARTY_CARDS.length)] :
+      PARTY_CARDS.find(c => c.id === forceId);
+    return setActivePartyCard(card, card?.id === 'golden_pocket' ?
+      { goldenPocketIndex: Math.floor(Math.random() * 6) } : {});
+  }
+
   function getState() {
     const legalTargets = [...targets()];
     return { ...state, groups: { ...state.groups }, legalTargets,
+      partyMode, activePartyCard: getActivePartyCard(), shotCounter: state.shotCount,
       scores: { ...state.scores }, highBreak: { ...state.highBreak }, redsRemaining: reds.length,
       snookerTargetIds: state.variant === 'snooker' ? [...legalTargets] : [],
       colorsRemaining: [...state.colorsRemaining], respotIds: [...state.respotIds],
@@ -122,23 +158,37 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
     const sunk = [...new Set(pocketedIds)];
     const down = new Set(sunk);
     for (const b of ballStates) if (b.pocketed || b.dropping) down.add(b.id);
+    // Match a real pot against the pre-shot targets. An opponent's ball
+    // can go down without being a foul, but cannot earn the bonus.
+    const goldenPocket = activePartyCard?.id === 'golden_pocket' &&
+      Number.isInteger(activePartyCard.goldenPocketIndex) &&
+      (telemetry.pocketedDetails ?? []).some(({ ballId, pocketId }) =>
+        pocketId === activePartyCard.goldenPocketIndex && sunk.includes(ballId) && legal.includes(ballId));
     const stroke = { legal, player, opening, opponent: 3 - player, practice: state.mode === GAME_MODES.PRACTICE,
-      first, sunk, down, cushionHit, scratch: telemetry.cueScratched || down.has(0) };
+      first, sunk, down, cushionHit, scratch: telemetry.cueScratched || down.has(0), bottleHit, goldenPocket };
+    bottleHit = false;
+    clearActivePartyCard();
     state.shotCount++;
     state.isBreakShot = false;
     state.ballInHand = state.kitchenOnly = state.dZoneOnly = false;
     state.respotIds = [];
     const { foul, message } = state.variant === 'snooker' ? snooker(stroke) : eightBall(stroke);
-    state.foulReason = state.foulMessage = foul;
-    return { state: getState(), message, isFoul: !!foul, gameOver: state.gameOver };
+    state.foulReason = stroke.bottleHit ? BOTTLE_FOUL : foul;
+    state.foulMessage = foul;
+    const goldenPocketHit = goldenPocket && !foul;
+    return { state: getState(), message, isFoul: !!foul, gameOver: state.gameOver,
+      foul: !!foul, foulReason: state.foulReason, bottleHit: stroke.bottleHit,
+      goldenPocketHit, bonusHype: goldenPocketHit && state.variant === '8ball' };
   }
 
-  function eightBall({ legal, player, opening, opponent, practice, first, sunk, down, cushionHit, scratch }) {
+  function eightBall({ legal, player, opening, opponent, practice, first, sunk, down, cushionHit, scratch, bottleHit }) {
     state.remainingSolids = state.remainingSolids.filter(id => !down.has(id));
     state.remainingStripes = state.remainingStripes.filter(id => !down.has(id));
-    state.eightPocketed = down.has(8);
+    // Partial layouts mark omitted balls as down. Only this shot's pots can end the rack.
+    state.eightPocketed = sunk.includes(8);
     let foul = '';
-    if (scratch) foul = '母球落袋';
+    if (bottleHit) foul = BOTTLE_FOUL;
+    else if (scratch) foul = '母球落袋';
     else if (!opening || !state.eightPocketed) {
       if (!first) foul = '未碰到目标球';
       else if (!legal.includes(first)) foul = first === 8 ? '先碰到黑 8' : '首碰球不合法';
@@ -147,11 +197,11 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
 
     let message;
     if (state.eightPocketed) {
-      if (!opening && !legal.includes(8) && !scratch) foul = '提前打进黑 8';
-      const reason = scratch ? '黑 8 与母球同时落袋' : foul || (opening ? '开球打进黑 8' : '合法打进黑 8');
+      if (!opening && !legal.includes(8) && !scratch && !bottleHit) foul = '提前打进黑 8';
+      const reason = scratch && !bottleHit ? '黑 8 与母球同时落袋' : foul || (opening ? '开球打进黑 8' : '合法打进黑 8');
       state.gameOver = true;
       state.winner = practice ? null : foul ? opponent : player;
-      message = reason + (practice ? '，练习结束' : '，' + name(state.winner) + ' 获胜');
+      message = reasonPrefix(reason) + (practice ? '练习结束' : name(state.winner) + ' 获胜');
       state.turnMessage = state.winReason = message;
     } else if (foul) {
       state.currentPlayer = practice ? 1 : opponent;
@@ -159,7 +209,7 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
       state.kitchenOnly = opening && scratch;
       state.turnMessage = name(state.currentPlayer) + (state.kitchenOnly ? ' 在开球线后摆球' :
         state.ballInHand ? ' 自由摆球' : ' 继续击球');
-      message = foul + '，' + state.turnMessage;
+      message = reasonPrefix(foul) + state.turnMessage;
     } else {
       let assignment = '';
       const made = sunk.find(id => legal.includes(id));
@@ -175,7 +225,7 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
     return { foul, message };
   }
 
-  function snooker({ legal, player, opponent, practice, first, sunk, down, scratch }) {
+  function snooker({ legal, player, opponent, practice, first, sunk, down, scratch, bottleHit, goldenPocket }) {
     const target = state.snookerTarget;
     const onRed = target === 'red', choice = target === 'color';
     const objects = sunk.filter(id => id !== 0);
@@ -183,7 +233,8 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
     const on = choice ? first : legal[0];
     const points = id => SNOOKER_BALL_INFO[id]?.points ?? 0;
     let foul = '';
-    if (scratch) foul = '母球落袋';
+    if (bottleHit) foul = BOTTLE_FOUL;
+    else if (scratch) foul = '母球落袋';
     else if (!first) foul = '未碰到目标球';
     else if (!legal.includes(first)) foul = '首碰球不合法';
     else if (objects.some(id => onRed ? !legal.includes(id) : id !== on)) foul = '非目标球落袋';
@@ -197,7 +248,7 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
     const scored = !foul && objects.length > 0;
     let message = '';
     if (scored) {
-      const score = onRed ? objects.length : points(on);
+      const score = (onRed ? objects.length : points(on)) * (goldenPocket ? 2 : 1);
       state.scores[player] += score;
       state.currentBreak += score;
       state.highBreak[player] = Math.max(state.highBreak[player], state.currentBreak);
@@ -209,7 +260,7 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
       if (foul) {
         const penalty = Math.max(4, points(on), points(first), ...objects.map(points));
         state.scores[opponent] += penalty;
-        foul += '，罚 ' + penalty + ' 分';
+        foul = reasonPrefix(foul) + '罚 ' + penalty + ' 分';
         message = foul + '，';
       }
       state.ballInHand = state.dZoneOnly = scratch;
@@ -248,7 +299,10 @@ export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', 
 
   reset();
   return {
-    reset, setDifficulty, getState, evaluateShot, consumeBallInHand, isClutchMoment,
+    reset, setDifficulty, getState, evaluateShot, consumeBallInHand, isClutchMoment, recordBottleHit,
+    setPartyMode, isPartyMode: () => partyMode,
+    setActivePartyCard, getActivePartyCard, drawPartyCard, clearActivePartyCard,
+    get shotCounter() { return state.shotCount; },
     computeAIShot: (physics, difficulty) => computeAIShot(physics.getBallStates(), getState(), physics, difficulty),
   };
 }
@@ -258,6 +312,26 @@ const angle = (a, b) => Math.atan2(b.z - a.z, b.x - a.x);
 const clamp = (value, lo, hi) => Math.max(lo, Math.min(value, hi));
 // A triangular distribution keeps small execution errors more common than outliers.
 const noise = magnitude => (Math.random() + Math.random() - 1) * magnitude;
+
+export function computeSpectatorAssistShot(ballStates, rulesState, physics, persona = null) {
+  if (persona === null) persona = Math.random() < 0.7 ? 'pro' : 'drunk';
+  if (persona === 'pro') {
+    const plan = computeAIShot(ballStates, rulesState, physics, 'master');
+    return { persona, name: '隐藏老球痞', angle: plan.angleRad, power: plan.power01,
+      spinX: plan.spinX, spinY: plan.spinY, elevationDeg: 4, chalkLevel: 95, forceMiscue: false };
+  }
+
+  const spec = physics?.getTableSpec?.() ?? getVariantSpec(rulesState.variant);
+  const live = ballStates.filter(b => !b.pocketed && !b.dropping);
+  const cue = live.find(b => b.id === 0) ?? spec.cueStart;
+  const objects = live.filter(b => b.id !== 0);
+  const target = objects[Math.floor(Math.random() * objects.length)] ?? spec.footSpot;
+  const error = (Math.random() < 0.5 ? -1 : 1) * (0.18 + Math.random() * 0.2);
+  const spinAngle = Math.random() * 2 * Math.PI;
+  return { persona: 'drunk', name: '微醺酒鬼', angle: angle(cue, target) + error,
+    power: 0.78 + Math.random() * 0.22, spinX: 0.95 * Math.cos(spinAngle), spinY: 0.95 * Math.sin(spinAngle),
+    elevationDeg: 8, chalkLevel: 12, forceMiscue: Math.random() < 0.55 };
+}
 
 function poolTargets(state) {
   const group = state.groups?.[state.currentPlayer];

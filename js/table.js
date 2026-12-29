@@ -22,6 +22,8 @@ import {
   createChalkCubeTextures,
   createChalkDustTexture,
   createChalkSmudgeTexture,
+  createBeerLabelTexture,
+  createSparkleTexture,
 } from './textures.js';
 import { createPlayerHands } from './hands.js';
 import { createBarScene } from './bar_scene.js';
@@ -1151,6 +1153,9 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   const chalkCubeTex = createChalkCubeTextures();
   const chalkDustTex = createChalkDustTexture();
   const chalkSmudgeTex = createChalkSmudgeTexture();
+  const beerLabelGreenTex = createBeerLabelTexture('green');
+  const beerLabelAmberTex = createBeerLabelTexture('amber');
+  const sparkleTex = createSparkleTexture();
 
   const initialCloth = clothTexByVariant[initialVariant === 'snooker' ? 'snooker' : '8ball'];
 
@@ -2161,6 +2166,521 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     barScene.setSpotlightDim?.(b);
   }
 
+  // 5e. 3D Beer Bottle Obstacles (setObstacles & knockBottle) + Golden Pocket Halo (setGoldenPocket)
+  const obstaclesGroup = new THREE.Group();
+  obstaclesGroup.name = 'TableObstacles';
+  scene.add(obstaclesGroup);
+
+  const obstacleMap = new Map();
+  let obstacleList = [];
+
+  // Shared materials for realistic green/amber glass beer bottles
+  const bottleMats = {
+    greenGlass: new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(0x136a30),
+      roughness: 0.08,
+      metalness: 0.02,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      ior: 1.52,
+      reflectivity: 0.96,
+      transparent: true,
+      opacity: 0.84,
+      envMapIntensity: 1.55,
+    }),
+    amberGlass: new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(0x7c360d),
+      roughness: 0.09,
+      metalness: 0.02,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      ior: 1.52,
+      reflectivity: 0.94,
+      transparent: true,
+      opacity: 0.86,
+      envMapIntensity: 1.50,
+    }),
+    greenLiquid: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xd99b26),
+      roughness: 0.25,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x4a2c04),
+      emissiveIntensity: 0.22,
+    }),
+    amberLiquid: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x521d08),
+      roughness: 0.28,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x2e0e02),
+      emissiveIntensity: 0.20,
+    }),
+    foam: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xf6ecd3),
+      roughness: 0.85,
+      metalness: 0.0,
+    }),
+    greenLabel: new THREE.MeshStandardMaterial({
+      map: beerLabelGreenTex,
+      roughness: 0.56,
+      metalness: 0.06,
+      envMapIntensity: 0.55,
+    }),
+    amberLabel: new THREE.MeshStandardMaterial({
+      map: beerLabelAmberTex,
+      roughness: 0.56,
+      metalness: 0.06,
+      envMapIntensity: 0.55,
+    }),
+    goldCap: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xd9b355),
+      roughness: 0.24,
+      metalness: 0.92,
+      envMapIntensity: 1.25,
+    }),
+    copperCap: new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xb84a2a),
+      roughness: 0.26,
+      metalness: 0.88,
+      envMapIntensity: 1.20,
+    }),
+  };
+
+  function createBeerBottleProfile(radius, height) {
+    const r = radius;
+    const h = height;
+    const neckR = r * 0.34;
+    return [
+      new THREE.Vector2(0.0001, 0.003),
+      new THREE.Vector2(r * 0.62, 0.002),
+      new THREE.Vector2(r * 0.94, 0.000),
+      new THREE.Vector2(r * 1.00, 0.008),
+      new THREE.Vector2(r * 1.00, h * 0.50),
+      new THREE.Vector2(r * 0.96, h * 0.57),
+      new THREE.Vector2(r * 0.78, h * 0.65),
+      new THREE.Vector2(r * 0.52, h * 0.73),
+      new THREE.Vector2(neckR * 1.16, h * 0.80),
+      new THREE.Vector2(neckR * 1.02, h * 0.92),
+      new THREE.Vector2(neckR * 1.14, h * 0.955),
+      new THREE.Vector2(neckR * 1.06, h * 0.972),
+      new THREE.Vector2(neckR * 0.96, h * 0.972),
+    ];
+  }
+
+  function buildBeerBottleObstacle(obs) {
+    const r = Number.isFinite(obs.radius) && obs.radius > 0 ? obs.radius : (CFG.BOTTLE_DEFAULT_RADIUS ?? 0.036);
+    const h = Number.isFinite(obs.height) && obs.height > 0 ? obs.height : (CFG.BOTTLE_DEFAULT_HEIGHT ?? 0.23);
+    const isAmber = typeof obs.color === 'string' && /amber|brown|copper|red|ale/i.test(obs.color);
+
+    const root = new THREE.Group();
+    root.name = `BeerBottle_${obs.id}`;
+    const x = Number.isFinite(obs.x) ? obs.x : 0;
+    const z = Number.isFinite(obs.z) ? obs.z : 0;
+    root.position.set(x, 0, z);
+
+    // Contact shadow plane on the felt (stretches along fall axis when knocked over)
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    const shadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(r * 3.1, r * 3.1).rotateX(-Math.PI / 2),
+      shadowMat
+    );
+    shadow.position.set(0, 0.0007, 0);
+    shadow.renderOrder = 2;
+    root.add(shadow);
+
+    // Articulated tumble/roll hierarchy: yawPivot (fall dir) -> tiltPivot (topple) -> spinPivot (axial roll)
+    const yawPivot = new THREE.Group();
+    const tiltPivot = new THREE.Group();
+    const spinPivot = new THREE.Group();
+    yawPivot.add(tiltPivot);
+    tiltPivot.add(spinPivot);
+    root.add(yawPivot);
+
+    // 1. Lathed glass bottle body + tapered neck
+    const glassGeo = new THREE.LatheGeometry(createBeerBottleProfile(r, h), 28);
+    glassGeo.computeVertexNormals();
+    const glassMesh = new THREE.Mesh(glassGeo, isAmber ? bottleMats.amberGlass : bottleMats.greenGlass);
+    glassMesh.castShadow = true;
+    glassMesh.receiveShadow = true;
+    spinPivot.add(glassMesh);
+
+    // 2. Inner beer liquid & foam meniscus
+    const liquidH = h * 0.56;
+    const liquidGeo = new THREE.CylinderGeometry(r * 0.88, r * 0.89, liquidH, 20);
+    const liquidMesh = new THREE.Mesh(liquidGeo, isAmber ? bottleMats.amberLiquid : bottleMats.greenLiquid);
+    liquidMesh.position.y = liquidH * 0.5 + 0.006;
+    spinPivot.add(liquidMesh);
+
+    const foamGeo = new THREE.CylinderGeometry(r * 0.84, r * 0.88, 0.009, 20);
+    const foamMesh = new THREE.Mesh(foamGeo, bottleMats.foam);
+    foamMesh.position.y = liquidH + 0.009;
+    spinPivot.add(foamMesh);
+
+    // 3. Printed craft beer label wrapped around cylindrical lower body
+    const labelH = h * 0.34;
+    const labelGeo = new THREE.CylinderGeometry(r * 1.012, r * 1.012, labelH, 28, 1, true);
+    const labelMesh = new THREE.Mesh(labelGeo, isAmber ? bottleMats.amberLabel : bottleMats.greenLabel);
+    labelMesh.position.y = h * 0.27;
+    labelMesh.castShadow = true;
+    spinPivot.add(labelMesh);
+
+    // 4. Metallic neck foil collar + fluted crown cap
+    const neckR = r * 0.34;
+    const foilGeo = new THREE.CylinderGeometry(neckR * 1.06, neckR * 1.16, h * 0.12, 20, 1, true);
+    const foilMesh = new THREE.Mesh(foilGeo, isAmber ? bottleMats.copperCap : bottleMats.goldCap);
+    foilMesh.position.y = h * 0.87;
+    spinPivot.add(foilMesh);
+
+    const capGeo = new THREE.CylinderGeometry(neckR * 1.15, neckR * 1.24, h * 0.044, 18);
+    const capMesh = new THREE.Mesh(capGeo, isAmber ? bottleMats.copperCap : bottleMats.goldCap);
+    capMesh.position.y = h * 0.985;
+    capMesh.castShadow = true;
+    spinPivot.add(capMesh);
+
+    const entry = {
+      id: obs.id,
+      x,
+      z,
+      radius: r,
+      height: h,
+      root,
+      shadow,
+      shadowMat,
+      yawPivot,
+      tiltPivot,
+      spinPivot,
+      knocked: Boolean(obs.knocked),
+      fallDirX: Number.isFinite(obs.fallDirX) ? obs.fallDirX : 0,
+      fallDirZ: Number.isFinite(obs.fallDirZ) ? obs.fallDirZ : 1,
+      tiltAngle: obs.knocked ? Math.PI * 0.5 : 0,
+      tiltVel: 0,
+      vx: 0,
+      vz: 0,
+      spinAngle: 0,
+      spinVel: 0,
+      bounced: Boolean(obs.knocked),
+      settled: Boolean(obs.knocked),
+    };
+
+    if (entry.knocked) {
+      const fLen = Math.hypot(entry.fallDirX, entry.fallDirZ) || 1;
+      const fx = entry.fallDirX / fLen;
+      const fz = entry.fallDirZ / fLen;
+      entry.yawPivot.rotation.y = Math.atan2(fx, fz);
+      entry.tiltPivot.rotation.x = Math.PI * 0.5;
+      entry.tiltPivot.position.y = r;
+      entry.shadow.rotation.y = Math.atan2(fx, fz);
+      entry.shadow.position.set(fx * h * 0.44, 0.0007, fz * h * 0.44);
+      entry.shadow.scale.set(0.85, 1, 2.35);
+    }
+
+    obstaclesGroup.add(root);
+    return entry;
+  }
+
+  function clearObstacles() {
+    for (const entry of obstacleList) {
+      entry.shadowMat?.dispose?.();
+    }
+    disposeGroupGeometries(obstaclesGroup);
+    obstacleMap.clear();
+    obstacleList = [];
+  }
+
+  function setObstacles(obstacles = []) {
+    clearObstacles();
+    if (!Array.isArray(obstacles) || obstacles.length === 0) return;
+    for (let i = 0; i < obstacles.length; i++) {
+      const obs = obstacles[i];
+      if (!obs || !obs.id) continue;
+      const entry = buildBeerBottleObstacle(obs);
+      obstacleMap.set(obs.id, entry);
+      obstacleList.push(entry);
+    }
+  }
+
+  function knockBottle(obstacleId, dirX = 0, dirZ = 1, speed = 1.6) {
+    const entry = obstacleMap.get(obstacleId);
+    if (!entry) return false;
+
+    const rawDx = Number.isFinite(dirX) ? dirX : 0;
+    const rawDz = Number.isFinite(dirZ) ? dirZ : 1;
+    const dLen = Math.hypot(rawDx, rawDz);
+    const nx = dLen > 1e-4 ? rawDx / dLen : 0;
+    const nz = dLen > 1e-4 ? rawDz / dLen : 1;
+    const spd = clamp(Number.isFinite(speed) ? speed : 1.6, 0.45, 7.0);
+
+    entry.knocked = true;
+    entry.settled = false;
+    entry.bounced = false;
+    entry.fallDirX = nx;
+    entry.fallDirZ = nz;
+    entry.yawPivot.rotation.y = Math.atan2(nx, nz);
+
+    // Initial angular topple kick + sliding/rolling linear velocity
+    entry.tiltVel = Math.max(entry.tiltVel, 3.6 + spd * 1.45);
+    const push = 0.24 + spd * 0.20;
+    entry.vx = nx * push;
+    entry.vz = nz * push;
+    entry.spinVel = (Math.random() < 0.5 ? 1 : -1) * (2.6 + spd * 1.8);
+    return true;
+  }
+
+  function updateObstacles(dt) {
+    if (dt <= 0 || obstacleList.length === 0) return;
+    const maxX = currentSpec.halfW - 0.045;
+    const maxZ = currentSpec.halfH - 0.045;
+
+    for (let i = 0; i < obstacleList.length; i++) {
+      const o = obstacleList[i];
+      if (!o.knocked || o.settled) continue;
+
+      // 1. Gravity-accelerated tip over onto the felt with one realistic glass bounce
+      if (o.tiltAngle < Math.PI * 0.5 || Math.abs(o.tiltVel) > 0.05) {
+        const gravityTorque = 18.5 * Math.sin(Math.max(0.14, o.tiltAngle));
+        o.tiltVel += gravityTorque * dt;
+        o.tiltAngle += o.tiltVel * dt;
+
+        if (o.tiltAngle >= Math.PI * 0.5) {
+          o.tiltAngle = Math.PI * 0.5;
+          if (!o.bounced && o.tiltVel > 1.8) {
+            o.tiltVel = -o.tiltVel * 0.26;
+            o.bounced = true;
+          } else {
+            o.tiltVel = 0;
+          }
+        }
+      }
+
+      // 2. Linear slide & roll across the baize, bouncing softly off table cushions
+      const friction = o.tiltAngle >= Math.PI * 0.46 ? Math.exp(-dt * 2.4) : Math.exp(-dt * 1.3);
+      o.vx *= friction;
+      o.vz *= friction;
+      o.x += o.vx * dt;
+      o.z += o.vz * dt;
+
+      if (o.x > maxX) {
+        o.x = maxX;
+        o.vx = -Math.abs(o.vx) * 0.45;
+      } else if (o.x < -maxX) {
+        o.x = -maxX;
+        o.vx = Math.abs(o.vx) * 0.45;
+      }
+      if (o.z > maxZ) {
+        o.z = maxZ;
+        o.vz = -Math.abs(o.vz) * 0.45;
+      } else if (o.z < -maxZ) {
+        o.z = -maxZ;
+        o.vz = Math.abs(o.vz) * 0.45;
+      }
+
+      // 3. Axial spin & slight lateral roll curve once lying on the felt
+      o.spinVel *= Math.exp(-dt * 2.2);
+      o.spinAngle += o.spinVel * dt;
+      if (o.tiltAngle >= Math.PI * 0.45) {
+        const perpX = -o.fallDirZ;
+        const perpZ = o.fallDirX;
+        const rollStep = o.spinVel * o.radius * 0.45 * dt;
+        o.x = clamp(o.x + perpX * rollStep, -maxX, maxX);
+        o.z = clamp(o.z + perpZ * rollStep, -maxZ, maxZ);
+      }
+
+      // 4. Apply transforms & dynamically elongate contact shadow
+      const sinT = Math.sin(clamp(o.tiltAngle, 0, Math.PI * 0.5));
+      o.root.position.set(o.x, 0, o.z);
+      o.tiltPivot.rotation.x = clamp(o.tiltAngle, 0, Math.PI * 0.5);
+      o.tiltPivot.position.y = o.radius * sinT;
+      o.spinPivot.rotation.y = o.spinAngle;
+
+      const yaw = Math.atan2(o.fallDirX, o.fallDirZ);
+      o.shadow.rotation.y = yaw;
+      o.shadow.position.set(o.fallDirX * o.height * 0.44 * sinT, 0.0007, o.fallDirZ * o.height * 0.44 * sinT);
+      o.shadow.scale.set(lerp(1.0, 0.85, sinT), 1, lerp(1.0, 2.35, sinT));
+      o.shadowMat.opacity = lerp(0.88, 0.72, sinT);
+
+      if (
+        o.tiltAngle >= Math.PI * 0.499 &&
+        Math.abs(o.tiltVel) < 0.04 &&
+        Math.hypot(o.vx, o.vz) < 0.012 &&
+        Math.abs(o.spinVel) < 0.08
+      ) {
+        o.tiltAngle = Math.PI * 0.5;
+        o.tiltVel = 0;
+        o.vx = 0;
+        o.vz = 0;
+        o.spinVel = 0;
+        o.settled = true;
+      }
+    }
+  }
+
+  // Golden Lucky Pocket Halo + Rising Gold Shimmer (Party Twist Card)
+  const goldenPocketGroup = new THREE.Group();
+  goldenPocketGroup.name = 'GoldenLuckyPocketHalo';
+  goldenPocketGroup.visible = false;
+  scene.add(goldenPocketGroup);
+
+  const goldenHaloMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xffe066),
+    emissive: new THREE.Color(0xffb703),
+    emissiveIntensity: 1.9,
+    roughness: 0.22,
+    metalness: 0.85,
+    transparent: true,
+    opacity: 0.96,
+  });
+  const goldenHaloRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.064, 0.0055, 12, 36).rotateX(Math.PI * 0.5),
+    goldenHaloMat
+  );
+  goldenHaloRing.position.y = 0.008;
+  goldenHaloRing.renderOrder = 6;
+  goldenPocketGroup.add(goldenHaloRing);
+
+  const goldenPulseMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xffd447),
+    transparent: true,
+    opacity: 0.52,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const goldenPulseRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.062, 0.088, 36).rotateX(-Math.PI * 0.5),
+    goldenPulseMat
+  );
+  goldenPulseRing.position.y = 0.003;
+  goldenPulseRing.renderOrder = 5;
+  goldenPocketGroup.add(goldenPulseRing);
+
+  const goldenColumnMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xffcf40),
+    transparent: true,
+    opacity: 0.14,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const goldenColumn = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.068, 0.056, 0.18, 24, 1, true),
+    goldenColumnMat
+  );
+  goldenColumn.position.y = 0.095;
+  goldenColumn.renderOrder = 5;
+  goldenPocketGroup.add(goldenColumn);
+
+  const goldenLight = new THREE.PointLight(0xffcb3d, 0.0, 0.85, 2.0);
+  goldenLight.position.set(0, 0.12, 0);
+  goldenPocketGroup.add(goldenLight);
+
+  const GOLDEN_SPARKLE_COUNT = 14;
+  const goldenSparkles = [];
+  for (let i = 0; i < GOLDEN_SPARKLE_COUNT; i++) {
+    const sMat = new THREE.SpriteMaterial({
+      map: sparkleTex,
+      color: i % 3 === 0 ? 0xfff5cc : 0xffd24d,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sp = new THREE.Sprite(sMat);
+    sp.renderOrder = 8;
+    goldenPocketGroup.add(sp);
+    goldenSparkles.push({
+      sprite: sp,
+      phase: (i / GOLDEN_SPARKLE_COUNT),
+      angleOffset: (i / GOLDEN_SPARKLE_COUNT) * Math.PI * 2,
+      radiusScale: 0.72 + (i % 4) * 0.12,
+      speed: 0.55 + (i % 3) * 0.18,
+    });
+  }
+
+  let activeGoldenPocket = -1;
+  let goldenClock = 0;
+
+  function applyGoldenPocketPlacement() {
+    if (activeGoldenPocket < 0 || activeGoldenPocket >= visualPockets.length) {
+      goldenPocketGroup.visible = false;
+      goldenLight.intensity = 0;
+      return;
+    }
+    const pk = visualPockets[activeGoldenPocket];
+    if (!pk) {
+      goldenPocketGroup.visible = false;
+      goldenLight.intensity = 0;
+      return;
+    }
+    const scale = pk.holeR / 0.056;
+    goldenPocketGroup.position.set(pk.vx, 0, pk.vz);
+    goldenHaloRing.scale.setScalar(scale);
+    goldenPulseRing.scale.setScalar(scale);
+    goldenColumn.scale.set(scale, 1, scale);
+    goldenPocketGroup.visible = true;
+    goldenLight.intensity = 1.65;
+  }
+
+  function setGoldenPocket(pocketIndex) {
+    if (
+      pocketIndex === null ||
+      pocketIndex === undefined ||
+      !Number.isInteger(pocketIndex) ||
+      pocketIndex < 0 ||
+      pocketIndex >= visualPockets.length
+    ) {
+      activeGoldenPocket = -1;
+      goldenPocketGroup.visible = false;
+      goldenLight.intensity = 0;
+      return -1;
+    }
+    activeGoldenPocket = pocketIndex;
+    applyGoldenPocketPlacement();
+    return activeGoldenPocket;
+  }
+
+  function updateGoldenPocket(dt) {
+    if (activeGoldenPocket < 0 || !goldenPocketGroup.visible) return;
+    goldenClock += Math.max(0, dt || 0);
+
+    const pk = visualPockets[activeGoldenPocket];
+    const baseScale = pk ? pk.holeR / 0.056 : 1;
+    const breath = 0.5 + 0.5 * Math.sin(goldenClock * 4.2);
+
+    goldenHaloRing.position.y = 0.008 + Math.sin(goldenClock * 3.6) * 0.003;
+    goldenHaloRing.rotation.y = goldenClock * 0.85;
+    goldenHaloMat.emissiveIntensity = 1.55 + breath * 0.85;
+
+    const ringScale = baseScale * (1.0 + breath * 0.16);
+    goldenPulseRing.scale.set(ringScale, 1, ringScale);
+    goldenPulseMat.opacity = 0.28 + (1 - breath) * 0.36;
+
+    goldenColumnMat.opacity = 0.09 + breath * 0.08;
+    goldenLight.intensity = 1.35 + breath * 0.65;
+
+    const ringR = (pk ? pk.holeR : 0.056) * 1.05;
+    for (let i = 0; i < GOLDEN_SPARKLE_COUNT; i++) {
+      const gs = goldenSparkles[i];
+      const u = (gs.phase + goldenClock * gs.speed) % 1.0;
+      const ang = gs.angleOffset + goldenClock * 1.45;
+      const rad = ringR * gs.radiusScale * (1 - u * 0.22);
+      gs.sprite.position.set(
+        Math.cos(ang) * rad,
+        0.012 + u * 0.22,
+        Math.sin(ang) * rad
+      );
+      const fade = u < 0.18 ? (u / 0.18) : Math.pow(Math.max(0, 1 - (u - 0.18) / 0.82), 1.3);
+      const sz = (0.022 + 0.018 * Math.sin(u * Math.PI)) * baseScale;
+      gs.sprite.scale.setScalar(sz);
+      gs.sprite.material.opacity = fade * 0.92;
+    }
+  }
+
   const cueButtTexCache = new Map();
   let activeCue = resolveCue('pro_maple');
 
@@ -2323,6 +2843,9 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const radiusScale = currentRadius / POOL_BALL_RADIUS;
     aimParts.ghostGroup.scale.setScalar(radiusScale);
     placementRing.userData.baseScale = radiusScale;
+
+    // 6. Keep golden pocket halo aligned to updated 9ft/12ft pocket coordinates
+    applyGoldenPocketPlacement();
 
     return currentVariant;
   }
@@ -2861,8 +3384,37 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
 
     updateSpotlightRig(safeDt);
     updateChalkDust(safeDt);
+    updateObstacles(safeDt);
+    updateGoldenPocket(safeDt);
     barScene.update(safeDt, cameraPos);
     barEvents?.update?.(safeDt, eventContext);
+  }
+
+  function update(dt) {
+    const safeDt = Math.min(Math.max(Number.isFinite(dt) ? dt : 0, 0), 0.1);
+    updateObstacles(safeDt);
+    updateGoldenPocket(safeDt);
+    updateChalkDust(safeDt);
+  }
+
+  function triggerWomanCelebration(mode = 'kiss', targetPos = { x: 0, z: 0 }) {
+    return barScene.triggerWomanCelebration?.(mode, targetPos) ?? false;
+  }
+
+  function triggerSightlineWalkPast(cuePos, aimDir) {
+    return barScene.triggerSightlineWalkPast?.(cuePos, aimDir) ?? false;
+  }
+
+  function triggerSpotlightSweep() {
+    return barScene.triggerSpotlightSweep?.() ?? false;
+  }
+
+  function triggerPatronAssistWalk(cuePos, aimAngle, persona = 'pro') {
+    return barScene.triggerPatronAssistWalk?.(cuePos, aimAngle, persona) ?? false;
+  }
+
+  function getCelebrationFocus() {
+    return barScene.getCelebrationFocus?.() ?? null;
   }
 
   function getPatronCount() {
@@ -2900,6 +3452,15 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     setSpotlightMode,
     setVariant,
     setCueStyle,
+    setObstacles,
+    knockBottle,
+    setGoldenPocket,
+    triggerWomanCelebration,
+    triggerSightlineWalkPast,
+    triggerSpotlightSweep,
+    triggerPatronAssistWalk,
+    getCelebrationFocus,
+    update,
     updateEnvironment,
     getPatronCount,
     getBallRadius,

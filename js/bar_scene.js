@@ -3,6 +3,7 @@
 // All furniture and patron waypoints stay outside the 12ft WPBSA snooker clearance envelope.
 
 import * as THREE from 'three';
+import { createHeartGlowTexture, createSparkleTexture } from './textures.js';
 
 const FLOOR_Y = -0.80;
 const WALL_H = 3.60;
@@ -44,6 +45,48 @@ function clampSafePosition(x, z) {
   const maxX = ROOM_HALF_X - 0.48;
   const maxZ = ROOM_HALF_Z - 0.48;
   return { x: clamp(x, -maxX, maxX), z: clamp(z, -maxZ, maxZ) };
+}
+
+// Clamp a temporary near-table v5 choreography position strictly outside the table
+// cabinet & rails (never clipping the table) and safely inside the lounge walls.
+function clampOutsideTableBody(x, z, margin = 0.42) {
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeZ = Number.isFinite(z) ? z : 0;
+  const tx = bounds.halfW + 0.16 + margin;
+  const tz = bounds.halfH + 0.16 + margin;
+  let rx = safeX;
+  let rz = safeZ;
+  if (Math.abs(rx) < tx && Math.abs(rz) < tz) {
+    const dx = tx - Math.abs(rx);
+    const dz = tz - Math.abs(rz);
+    if (dx < dz) rx = (rx >= 0 ? 1 : -1) * tx;
+    else rz = (rz >= 0 ? 1 : -1) * tz;
+  }
+  const maxX = ROOM_HALF_X - 0.52;
+  const maxZ = ROOM_HALF_Z - 0.52;
+  return { x: clamp(rx, -maxX, maxX), z: clamp(rz, -maxZ, maxZ) };
+}
+
+// True 3D extruded & beveled heart geometry for glamorous flying-kiss celebration
+function create3DHeartGeometry() {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.028);
+  s.bezierCurveTo(-0.036, -0.002, -0.042, 0.026, -0.020, 0.034);
+  s.bezierCurveTo(-0.007, 0.038, 0, 0.025, 0, 0.016);
+  s.bezierCurveTo(0, 0.025, 0.007, 0.038, 0.020, 0.034);
+  s.bezierCurveTo(0.042, 0.026, 0.036, -0.002, 0, -0.028);
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.014,
+    bevelEnabled: true,
+    bevelThickness: 0.006,
+    bevelSize: 0.005,
+    bevelSegments: 3,
+    curveSegments: 16,
+  });
+  geo.center();
+  geo.computeVertexNormals();
+  return geo;
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +615,8 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     );
     upper.position.y = -0.135;
     shoulder.add(upper);
+    // Cover the flat end of the upper arm even when it swings straight forward.
+    if (spec.isFemale) shoulder.add(new THREE.Mesh(sharedGeo.femShoulderJoint, skinMat));
 
     const elbow = new THREE.Group();
     elbow.position.y = -0.265;
@@ -670,6 +715,42 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     phone.visible = false;
   }
 
+  // Attachable 3D Waiter Drink Tray (hidden unless carrying tray during sightline walk-past)
+  const drinkTray = new THREE.Group();
+  drinkTray.position.set(0, -0.022, 0.095);
+  drinkTray.rotation.x = Math.PI * 0.44;
+  const trayPlate = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.165, 0.155, 0.012, 20),
+    new THREE.MeshPhysicalMaterial({
+      color: 0x261812,
+      roughness: 0.28,
+      metalness: 0.25,
+      clearcoat: 0.72,
+    })
+  );
+  const trayRim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.164, 0.008, 8, 24).rotateX(Math.PI / 2),
+    goldAccentMat
+  );
+  trayRim.position.y = 0.007;
+  const trayGlassA = new THREE.Mesh(sharedGeo.rocksGlass, glassMat);
+  trayGlassA.position.set(-0.058, 0.048, -0.024);
+  const trayLiqA = new THREE.Mesh(
+    sharedGeo.rocksLiquid,
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.35, roughness: 0.2 })
+  );
+  trayLiqA.position.set(-0.058, 0.036, -0.024);
+  const trayGlassB = new THREE.Mesh(sharedGeo.rocksGlass, glassMat);
+  trayGlassB.position.set(0.056, 0.048, 0.032);
+  const trayLiqB = new THREE.Mesh(
+    sharedGeo.rocksLiquid,
+    new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: 0xe11d48, emissiveIntensity: 0.38, roughness: 0.2 })
+  );
+  trayLiqB.position.set(0.056, 0.036, 0.032);
+  drinkTray.add(trayPlate, trayRim, trayGlassA, trayLiqA, trayGlassB, trayLiqB);
+  drinkTray.visible = false;
+  rightArm.wrist.add(drinkTray);
+
   root.scale.setScalar(spec.scale || 1.0);
 
   return {
@@ -687,6 +768,7 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     rightElbow: rightArm.elbow,
     rightWrist: rightArm.wrist,
     glassGroup,
+    drinkTray,
     phone,
     hipY,
     isFemale: spec.isFemale,
@@ -1378,6 +1460,7 @@ export function createBarScene(scene) {
     femWaist:      new THREE.CylinderGeometry(0.118, 0.132, 0.20, 14),
     femBust:       new THREE.CylinderGeometry(0.145, 0.118, 0.22, 14),
     femShoulders:  new THREE.CylinderGeometry(0.145, 0.152, 0.07, 14),
+    femShoulderJoint: new THREE.SphereGeometry(0.036, 12, 8),
     beltRing:      new THREE.TorusGeometry(0.125, 0.012, 8, 20).rotateX(Math.PI / 2),
     necklace:      new THREE.TorusGeometry(0.064, 0.006, 6, 16),
     pendant:       new THREE.OctahedronGeometry(0.013, 0),
@@ -1659,10 +1742,578 @@ export function createBarScene(scene) {
       actionTag: '',
       homeX: safeStart.x,
       homeZ: safeStart.z,
+      v5Mode: null,
+      returnTarget: null,
     };
   });
 
   const opponent = patrons.find(p => p.isOpponent) || patrons[patrons.length - 1];
+
+  // -------------------------------------------------------------------------
+  // v5 Visual FX Rigs: 3D Hearts & Champagne Gold Sparkles + Club Spotlight Sweep
+  // -------------------------------------------------------------------------
+  const heartGlowTex = createHeartGlowTexture();
+  const sparkleTex = createSparkleTexture();
+  const heart3DGeo = create3DHeartGeometry();
+
+  const celebFxGroup = new THREE.Group();
+  celebFxGroup.name = 'CelebrationHeartsAndSparkles';
+  group.add(celebFxGroup);
+
+  const MAX_HEARTS = 16;
+  const heartParticles = [];
+  const heartColors = [0xff2e6b, 0xff4d88, 0xff1750, 0xff6b9d];
+  for (let i = 0; i < MAX_HEARTS; i++) {
+    const colHex = heartColors[i % heartColors.length];
+    const hMat = new THREE.MeshStandardMaterial({
+      color: colHex,
+      emissive: colHex,
+      emissiveIntensity: 1.45,
+      roughness: 0.22,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0,
+    });
+    const mesh = new THREE.Mesh(heart3DGeo, hMat);
+    mesh.visible = false;
+    mesh.renderOrder = 10;
+
+    const haloMat = new THREE.SpriteMaterial({
+      map: heartGlowTex,
+      color: 0xff7aa8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const halo = new THREE.Sprite(haloMat);
+    halo.scale.setScalar(0.16);
+    mesh.add(halo);
+
+    celebFxGroup.add(mesh);
+    heartParticles.push({
+      mesh,
+      halo,
+      active: false,
+      age: 0,
+      life: 1.8,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      spinY: 0,
+      driftPhase: i * 1.17,
+      baseScale: 1.0,
+    });
+  }
+
+  const MAX_SPARKLES = 44;
+  const sparkleParticles = [];
+  for (let i = 0; i < MAX_SPARKLES; i++) {
+    const isChampagne = i % 5 !== 0;
+    const sMat = new THREE.SpriteMaterial({
+      map: sparkleTex,
+      color: isChampagne ? 0xffe299 : 0xff9ec2,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(sMat);
+    sprite.visible = false;
+    sprite.renderOrder = 11;
+    celebFxGroup.add(sprite);
+    sparkleParticles.push({
+      sprite,
+      active: false,
+      age: 0,
+      life: 1.2,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      baseScale: 0.08,
+      twinklePhase: i * 2.13,
+    });
+  }
+  let heartCursor = 0;
+  let sparkleCursor = 0;
+
+  function spawnHeart3D(ox, oy, oz, towardX, towardY, towardZ, scale = 1.0) {
+    const hp = heartParticles[heartCursor];
+    heartCursor = (heartCursor + 1) % MAX_HEARTS;
+
+    const dx = towardX - ox;
+    const dy = towardY - oy;
+    const dz = towardZ - oz;
+    const len = Math.max(0.2, Math.hypot(dx, dy, dz));
+    const speed = 0.62 + Math.random() * 0.34;
+
+    hp.active = true;
+    hp.age = 0;
+    hp.life = 1.55 + Math.random() * 0.55;
+    hp.vx = (dx / len) * speed + (Math.random() - 0.5) * 0.24;
+    hp.vy = (dy / len) * speed + 0.14 + Math.random() * 0.18;
+    hp.vz = (dz / len) * speed + (Math.random() - 0.5) * 0.18;
+    hp.spinY = (Math.random() - 0.5) * 3.4;
+    hp.baseScale = (0.75 + Math.random() * 0.65) * scale;
+    hp.mesh.position.set(ox, oy, oz);
+    hp.mesh.rotation.set(0, Math.atan2(dx, dz), (Math.random() - 0.5) * 0.25);
+    hp.mesh.scale.setScalar(0.01);
+    hp.mesh.material.opacity = 0;
+    hp.halo.material.opacity = 0;
+    hp.mesh.visible = true;
+  }
+
+  function spawnSparkle(ox, oy, oz, vx, vy, vz, scale = 0.09, life = 1.15, tintHex = 0xffe299) {
+    const sp = sparkleParticles[sparkleCursor];
+    sparkleCursor = (sparkleCursor + 1) % MAX_SPARKLES;
+
+    sp.active = true;
+    sp.age = 0;
+    sp.life = life;
+    sp.vx = vx;
+    sp.vy = vy;
+    sp.vz = vz;
+    sp.baseScale = scale;
+    sp.sprite.material.color.setHex(tintHex);
+    sp.sprite.position.set(ox, oy, oz);
+    sp.sprite.scale.setScalar(scale * 0.2);
+    sp.sprite.material.opacity = 0;
+    sp.sprite.visible = true;
+  }
+
+  function spawnCelebrationSparkleBurst(ox, oy, oz, towardX, towardZ, count = 18, goldOnly = false) {
+    const dx = towardX - ox;
+    const dz = towardZ - oz;
+    const len = Math.max(0.2, Math.hypot(dx, dz));
+    const ux = dx / len;
+    const uz = dz / len;
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.22 + Math.random() * 0.55;
+      const vx = Math.cos(ang) * spd + ux * (0.18 + Math.random() * 0.30);
+      const vy = 0.14 + Math.random() * 0.45;
+      const vz = Math.sin(ang) * spd + uz * (0.18 + Math.random() * 0.30);
+      const tint = goldOnly || Math.random() < 0.72 ? 0xffdf85 : 0xff7eb3;
+      spawnSparkle(
+        ox + (Math.random() - 0.5) * 0.16,
+        oy + (Math.random() - 0.5) * 0.16,
+        oz + (Math.random() - 0.5) * 0.16,
+        vx, vy, vz,
+        0.075 + Math.random() * 0.085,
+        0.95 + Math.random() * 0.75,
+        tint
+      );
+    }
+  }
+
+  function spawnKissParticles(cs, hearts, sparkles, scale) {
+    // Fan out along the close-up camera's horizontal axis, clear of both cheeks.
+    const rightX = Math.cos(cs.faceAngle), rightZ = -Math.sin(cs.faceAngle);
+    const side = heartCursor % 2 ? -1 : 1;
+    for (let i = 0; i < hearts; i++) {
+      const sign = i % 2 ? -side : side;
+      const offset = sign * (0.21 + Math.random() * 0.05);
+      const x = cs.standX + rightX * offset;
+      const z = cs.standZ + rightZ * offset;
+      const y = FLOOR_Y + 1.51 + (i >= 2 ? 0.12 : 0) + Math.random() * 0.04;
+      spawnHeart3D(x, y, z, cs.camBaseX + rightX * sign * 0.72, y + 0.16,
+        cs.camBaseZ + rightZ * sign * 0.72, scale);
+    }
+    for (let i = 0; i < sparkles; i++) {
+      const sign = i % 2 ? -side : side;
+      const offset = sign * (0.19 + Math.random() * 0.14);
+      const drift = sign * (0.08 + Math.random() * 0.32);
+      spawnSparkle(cs.standX + rightX * offset, FLOOR_Y + 1.45 + Math.random() * 0.24,
+        cs.standZ + rightZ * offset, rightX * drift, 0.14 + Math.random() * 0.45, rightZ * drift,
+        0.075 + Math.random() * 0.085, 0.95 + Math.random() * 0.75, Math.random() < 0.72 ? 0xffdf85 : 0xff7eb3);
+    }
+  }
+
+  function updateCelebrationParticles(dt) {
+    if (dt <= 0) return;
+    const drag = Math.exp(-dt * 0.9);
+    for (let i = 0; i < MAX_HEARTS; i++) {
+      const hp = heartParticles[i];
+      if (!hp.active) continue;
+      hp.age += dt;
+      if (hp.age >= hp.life) {
+        hp.active = false;
+        hp.mesh.visible = false;
+        continue;
+      }
+      const u = hp.age / hp.life;
+      hp.vx *= drag;
+      hp.vz *= drag;
+      hp.vy = hp.vy * drag + 0.05 * dt;
+
+      const sway = Math.sin(hp.age * 5.2 + hp.driftPhase) * 0.12 * dt;
+      hp.mesh.position.x += hp.vx * dt + sway;
+      hp.mesh.position.y += hp.vy * dt;
+      hp.mesh.position.z += hp.vz * dt;
+      hp.mesh.rotation.y += hp.spinY * dt;
+      hp.mesh.rotation.z = Math.sin(hp.age * 4.5 + hp.driftPhase) * 0.22;
+
+      const grow = Math.min(1, u * 5.2);
+      const pulse = 1 + Math.sin(hp.age * 9.5 + hp.driftPhase) * 0.12;
+      const fade = u < 0.16 ? (u / 0.16) : Math.pow(Math.max(0, 1 - (u - 0.16) / 0.84), 1.35);
+      hp.mesh.scale.setScalar(hp.baseScale * grow * pulse);
+      hp.mesh.material.opacity = clamp(fade * 0.95, 0, 1);
+      hp.halo.material.opacity = clamp(fade * 0.72, 0, 1);
+    }
+
+    const sDrag = Math.exp(-dt * 1.45);
+    for (let i = 0; i < MAX_SPARKLES; i++) {
+      const sp = sparkleParticles[i];
+      if (!sp.active) continue;
+      sp.age += dt;
+      if (sp.age >= sp.life) {
+        sp.active = false;
+        sp.sprite.visible = false;
+        continue;
+      }
+      const u = sp.age / sp.life;
+      sp.vx *= sDrag;
+      sp.vz *= sDrag;
+      sp.vy = sp.vy * sDrag - 0.08 * dt;
+
+      sp.sprite.position.x += sp.vx * dt;
+      sp.sprite.position.y += sp.vy * dt;
+      sp.sprite.position.z += sp.vz * dt;
+
+      const twinkle = 0.65 + 0.35 * Math.sin(sp.age * 16 + sp.twinklePhase);
+      const fade = u < 0.14 ? (u / 0.14) : Math.pow(Math.max(0, 1 - (u - 0.14) / 0.86), 1.4);
+      sp.sprite.scale.setScalar(sp.baseScale * (0.45 + 0.85 * Math.sin(Math.min(1, u * 2.2) * Math.PI * 0.5)) * twinkle);
+      sp.sprite.material.opacity = clamp(fade * twinkle * 0.95, 0, 1);
+    }
+  }
+
+  // Club Spotlight Sweep Rig (bright colored cone + SpotLight + felt projection disc)
+  const sweepOrigin = new THREE.Vector3(0, 2.48, -0.35);
+  const sweepTarget = new THREE.Vector3(0, 0, 0);
+  const sweepColor = new THREE.Color(0xff4fd8);
+  const sweepNegY = new THREE.Vector3(0, -1, 0);
+  const sweepDirVec = new THREE.Vector3();
+
+  const sweepSpot = new THREE.SpotLight(0xff4fd8, 0.0, 8.0, Math.PI * 0.24, 0.72, 1.1);
+  sweepSpot.position.copy(sweepOrigin);
+  sweepSpot.target.position.copy(sweepTarget);
+  group.add(sweepSpot);
+  group.add(sweepSpot.target);
+
+  const sweepConeGeo = new THREE.ConeGeometry(0.68, 2.55, 28, 1, true);
+  sweepConeGeo.translate(0, -1.275, 0);
+  const sweepConeMat = new THREE.MeshBasicMaterial({
+    color: 0xff4fd8,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const sweepCone = new THREE.Mesh(sweepConeGeo, sweepConeMat);
+  sweepCone.name = 'ClubSpotlightSweepCone';
+  sweepCone.position.copy(sweepOrigin);
+  sweepCone.visible = false;
+  sweepCone.renderOrder = 9;
+  group.add(sweepCone);
+
+  const sweepDiscGeo = new THREE.CircleGeometry(0.56, 32);
+  sweepDiscGeo.rotateX(-Math.PI / 2);
+  const sweepDiscMat = new THREE.MeshBasicMaterial({
+    map: sparkleTex,
+    color: 0xff4fd8,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const sweepDisc = new THREE.Mesh(sweepDiscGeo, sweepDiscMat);
+  sweepDisc.name = 'ClubSpotlightSweepDisc';
+  sweepDisc.position.set(0, 0.0025, 0);
+  sweepDisc.visible = false;
+  sweepDisc.renderOrder = 5;
+  group.add(sweepDisc);
+
+  // Active v5 choreography state slots
+  let celebrationState = null;
+  let sightlineState = null;
+  let spotlightSweepState = null;
+  let assistWalkState = null;
+
+  function beginReturnToPatrol(patron) {
+    if (!patron) return;
+    patron.v5Mode = 'return';
+    if (patron.rig.drinkTray) patron.rig.drinkTray.visible = false;
+    patron.rig.glassGroup.visible = true;
+    const wp = patron.cfg.waypoints[patron.wpIndex] || { x: patron.homeX, z: patron.homeZ };
+    const safe = clampSafePosition(wp.x, wp.z);
+    patron.returnTarget = { x: safe.x, z: safe.z };
+  }
+
+  function releaseExistingPatronState(patron) {
+    if (!patron) return;
+    if (celebrationState && celebrationState.patron === patron) {
+      celebrationState = null;
+    }
+    if (sightlineState && sightlineState.patron === patron) {
+      if (patron.rig.drinkTray) patron.rig.drinkTray.visible = false;
+      sightlineState = null;
+    }
+    if (assistWalkState && assistWalkState.patron === patron) {
+      assistWalkState = null;
+    }
+  }
+
+  function triggerWomanCelebration(mode = 'kiss', tableFocusPos = { x: 0, z: 0 }) {
+    const safeMode = mode === 'hug' ? 'hug' : 'kiss';
+    const fx = Number.isFinite(tableFocusPos?.x) ? tableFocusPos.x : 0;
+    const fz = Number.isFinite(tableFocusPos?.z) ? tableFocusPos.z : 0;
+
+    // Release any previous celebration cleanly
+    if (celebrationState?.patron) {
+      beginReturnToPatrol(celebrationState.patron);
+    }
+
+    const women = patrons.filter(p => p.isFemale && !p.isOpponent);
+    if (!women.length) return false;
+
+    // Stand near the North long rail (warm backlit bar behind her) facing the player/table
+    const standX = clamp(fx * 0.42, -bounds.halfW * 0.55, bounds.halfW * 0.55);
+    const standZ = -(bounds.halfH + 0.56);
+    const stand = clampOutsideTableBody(standX, standZ, 0.36);
+
+    // Pick closest available female patron
+    const candidates = women.filter(p => !p.v5Mode || p.v5Mode === 'return');
+    const pool = candidates.length ? candidates : women;
+    pool.sort((a, b) => Math.hypot(a.x - stand.x, a.z - stand.z) - Math.hypot(b.x - stand.x, b.z - stand.z));
+    const patron = pool[0];
+    releaseExistingPatronState(patron);
+
+    // If she is far across the room, place her approach entry ~1.6m away so she walks in briskly & visibly
+    const dist = Math.hypot(patron.x - stand.x, patron.z - stand.z);
+    let startX = patron.x;
+    let startZ = patron.z;
+    if (dist > 1.85) {
+      const ang = Math.atan2(patron.z - stand.z, patron.x - stand.x);
+      const entry = clampOutsideTableBody(stand.x + Math.cos(ang) * 1.55, stand.z + Math.sin(ang) * 1.55, 0.38);
+      startX = entry.x;
+      startZ = entry.z;
+      patron.x = startX;
+      patron.z = startZ;
+    }
+
+    const camBaseX = clamp(stand.x + (fx >= stand.x ? 0.16 : -0.16), -bounds.halfW * 0.85, bounds.halfW * 0.85);
+    const camBaseZ = stand.z + 1.52;
+    const camBaseY = FLOOR_Y + 1.56; // eye-level warm close-up (~0.76m world Y, clear above felt)
+
+    const faceAngle = Math.atan2(camBaseX - stand.x, camBaseZ - stand.z);
+    patron.v5Mode = 'celebration';
+    patron.returnTarget = null;
+    patron.mood = 'idle';
+    patron.moodTimer = 0;
+    patron.lookTarget = null;
+    if (patron.rig.drinkTray) patron.rig.drinkTray.visible = false;
+
+    celebrationState = {
+      active: true,
+      patron,
+      mode: safeMode,
+      elapsed: 0,
+      duration: 4.5,
+      approachDuration: 0.78,
+      startX,
+      startZ,
+      standX: stand.x,
+      standZ: stand.z,
+      faceAngle,
+      camBaseX,
+      camBaseY,
+      camBaseZ,
+      focusX: fx,
+      focusZ: fz,
+      heartSpawnAccum: 0,
+      burstStage: 0,
+    };
+
+    pulseClubLights(1.85);
+    return true;
+  }
+
+  function getCelebrationFocus() {
+    if (!celebrationState || !celebrationState.active) return null;
+    const remaining = Math.max(0, celebrationState.duration - celebrationState.elapsed);
+    if (remaining <= 0) return null;
+
+    const p = celebrationState.patron;
+    const t = celebrationState.elapsed;
+    const orbit = Math.sin(t * 0.95) * 0.11;
+    const bobY = Math.sin(t * 1.4) * 0.025;
+
+    const cameraPos = {
+      x: celebrationState.camBaseX + orbit,
+      y: celebrationState.camBaseY + bobY,
+      z: celebrationState.camBaseZ - Math.abs(orbit) * 0.25,
+    };
+    const lookAt = {
+      x: p.x,
+      y: FLOOR_Y + 1.44,
+      z: p.z,
+    };
+
+    if (![cameraPos.x, cameraPos.y, cameraPos.z, lookAt.x, lookAt.y, lookAt.z].every(Number.isFinite)) {
+      return null;
+    }
+
+    return {
+      active: true,
+      cameraPos,
+      lookAt,
+      mode: celebrationState.mode,
+      remaining,
+    };
+  }
+
+  function triggerSightlineWalkPast(cuePos = { x: 0, z: 0 }, aimDir = { x: 1, z: 0 }) {
+    if (sightlineState?.patron) {
+      beginReturnToPatrol(sightlineState.patron);
+      sightlineState = null;
+    }
+
+    const cx = Number.isFinite(cuePos?.x) ? cuePos.x : 0;
+    const cz = Number.isFinite(cuePos?.z) ? cuePos.z : 0;
+    let dx = 1;
+    let dz = 0;
+    if (typeof aimDir === 'number' && Number.isFinite(aimDir)) {
+      dx = Math.cos(aimDir);
+      dz = Math.sin(aimDir);
+    } else if (aimDir && Number.isFinite(aimDir.x) && Number.isFinite(aimDir.z)) {
+      const len = Math.hypot(aimDir.x, aimDir.z);
+      if (len > 1e-4) {
+        dx = aimDir.x / len;
+        dz = aimDir.z / len;
+      }
+    }
+
+    // Pick a male waiter/patron not currently celebrating
+    const busyPatron = celebrationState?.patron || assistWalkState?.patron || null;
+    const preferred = patrons.filter(p => !p.isFemale && !p.isOpponent && p !== busyPatron);
+    const fallback = patrons.filter(p => p !== busyPatron);
+    const pool = preferred.length ? preferred : fallback;
+    if (!pool.length) return false;
+    const patron = pool[Math.floor(Math.random() * pool.length)];
+    releaseExistingPatronState(patron);
+
+    // Place a sightline crossing chord just past the table edge along aimDir
+    const reach = Math.max(bounds.halfW, bounds.halfH) + 0.92;
+    const mid = clampOutsideTableBody(cx + dx * reach, cz + dz * reach, 0.50);
+    const perpX = -dz;
+    const perpZ = dx;
+    const halfChord = 1.28;
+    const startPt = clampOutsideTableBody(mid.x - perpX * halfChord, mid.z - perpZ * halfChord, 0.45);
+    const endPt = clampOutsideTableBody(mid.x + perpX * halfChord, mid.z + perpZ * halfChord, 0.45);
+
+    patron.v5Mode = 'sightline';
+    patron.returnTarget = null;
+    patron.mood = 'idle';
+    patron.moodTimer = 0;
+    patron.x = startPt.x;
+    patron.z = startPt.z;
+    patron.facing = Math.atan2(endPt.x - startPt.x, endPt.z - startPt.z);
+    if (patron.rig.drinkTray) patron.rig.drinkTray.visible = true;
+    patron.rig.glassGroup.visible = false;
+
+    sightlineState = {
+      patron,
+      elapsed: 0,
+      duration: 2.8,
+      startX: startPt.x,
+      startZ: startPt.z,
+      endX: endPt.x,
+      endZ: endPt.z,
+      lookX: cx,
+      lookZ: cz,
+    };
+    return true;
+  }
+
+  function triggerSpotlightSweep() {
+    spotlightSweepState = {
+      elapsed: 0,
+      duration: 2.2,
+      phase: Math.random() * Math.PI * 2,
+      dir: Math.random() < 0.5 ? 1 : -1,
+    };
+    pulseClubLights(2.2);
+    return true;
+  }
+
+  function triggerPatronAssistWalk(cuePos = { x: 0, z: 0 }, aimAngle = 0, persona = 'pro') {
+    if (assistWalkState?.patron) {
+      beginReturnToPatrol(assistWalkState.patron);
+      assistWalkState = null;
+    }
+
+    const safePersona = persona === 'drunk' ? 'drunk' : 'pro';
+    const cx = Number.isFinite(cuePos?.x) ? cuePos.x : 0;
+    const cz = Number.isFinite(cuePos?.z) ? cuePos.z : 0;
+    const ang = Number.isFinite(aimAngle) ? aimAngle : 0;
+
+    const busyA = celebrationState?.patron || null;
+    const busyB = sightlineState?.patron || null;
+    const preferredName = safePersona === 'pro' ? 'Julian' : 'Marcus';
+    let patron = patrons.find(p => p.name === preferredName && p !== busyA && p !== busyB);
+    if (!patron) {
+      patron = patrons.find(p => !p.isOpponent && p !== busyA && p !== busyB) || patrons[0];
+    }
+    if (!patron) return false;
+    releaseExistingPatronState(patron);
+
+    // Stand behind the cue ball along the reverse shot line, right beside the table rail
+    const backX = -Math.cos(ang);
+    const backZ = -Math.sin(ang);
+    const stand = clampOutsideTableBody(cx + backX * 0.92, cz + backZ * 0.92, 0.34);
+
+    // Start within ~1.65m if far away so patron strides cleanly up to the table in ~0.72s
+    let startX = patron.x;
+    let startZ = patron.z;
+    const dist = Math.hypot(patron.x - stand.x, patron.z - stand.z);
+    if (dist > 1.75) {
+      const sideX = -backZ;
+      const sideZ = backX;
+      const entry = clampOutsideTableBody(
+        stand.x + backX * 1.15 + sideX * 0.85,
+        stand.z + backZ * 1.15 + sideZ * 0.85,
+        0.42
+      );
+      startX = entry.x;
+      startZ = entry.z;
+      patron.x = startX;
+      patron.z = startZ;
+    }
+
+    patron.v5Mode = 'assist';
+    patron.returnTarget = null;
+    patron.mood = 'idle';
+    patron.moodTimer = 0;
+    if (patron.rig.drinkTray) patron.rig.drinkTray.visible = false;
+
+    assistWalkState = {
+      patron,
+      persona: safePersona,
+      elapsed: 0,
+      duration: 3.2,
+      approachDuration: 0.72,
+      stepBackStart: 2.72,
+      startX,
+      startZ,
+      standX: stand.x,
+      standZ: stand.z,
+      cueX: cx,
+      cueZ: cz,
+      aimFace: Math.atan2(cx - stand.x, cz - stand.z),
+    };
+    return true;
+  }
 
   scene.add(group);
 
@@ -1691,9 +2342,11 @@ export function createBarScene(scene) {
         wp.z = safe.z;
       }
       const safe = clampSafePosition(p.x, p.z);
-      p.x = safe.x;
-      p.z = safe.z;
-      p.rig.root.position.set(p.x, FLOOR_Y, p.z);
+      if (!p.v5Mode) {
+        p.x = safe.x;
+        p.z = safe.z;
+        p.rig.root.position.set(p.x, FLOOR_Y, p.z);
+      }
     }
   }
 
@@ -1765,17 +2418,17 @@ export function createBarScene(scene) {
   }
 
   // -------------------------------------------------------------------------
-  // Animation Update Loop (Patrol, Expressive Moods, Candle/Club Light Pulse)
+  // Animation Update Loop (Patrol, Expressive Moods, v5 Set-Pieces, Club Lights)
   // -------------------------------------------------------------------------
   function update(dt, cameraPos) {
-    const safeDt = Math.min(Math.max(dt || 0, 0), 0.05);
+    const safeDt = Math.min(Math.max(Number.isFinite(dt) ? dt : 0, 0), 0.05);
     elapsed += safeDt;
     dancePulse = Math.max(0, dancePulse - safeDt * 0.55);
     const dimFactor = 1 - spotlightDim * 0.58;
     const energy = 1 + hypeLevel * 0.75 + dancePulse * 1.15;
 
     // Top-down camera softens the club beams so the table stays legible
-    const topTarget = cameraPos && Number.isFinite(cameraPos.y) && cameraPos.y > 2.4 ? 1 : 0;
+    const topTarget = cameraPos && typeof cameraPos === 'object' && Number.isFinite(cameraPos.y) && cameraPos.y > 2.4 ? 1 : 0;
     topViewBlend += (topTarget - topViewBlend) * Math.min(1, safeDt * 5);
 
     // 1. Gentle bartender idle glass-polishing sway
@@ -1814,13 +2467,229 @@ export function createBarScene(scene) {
         dimFactor * (1 - topViewBlend * 0.8);
     }
 
-    // 3. Smooth Animated Walking, Lounge Idling & Expressive Crowd Moods
+    // 2b. Update Club Spotlight Sweep (bright colored sweeping beam across the felt ~2.2s)
+    if (spotlightSweepState) {
+      const ss = spotlightSweepState;
+      ss.elapsed += safeDt;
+      if (ss.elapsed >= ss.duration) {
+        spotlightSweepState = null;
+        sweepSpot.intensity = 0;
+        sweepCone.visible = false;
+        sweepConeMat.opacity = 0;
+        sweepDisc.visible = false;
+        sweepDiscMat.opacity = 0;
+      } else {
+        const u = clamp(ss.elapsed / ss.duration, 0, 1);
+        const envIn = Math.min(1, u / 0.14);
+        const envOut = Math.min(1, (1 - u) / 0.18);
+        const env = envIn * envOut;
+
+        // Smooth vibrant S-curve sweep across the felt
+        const sweepX = Math.sin((u * 1.85 - 0.92) * Math.PI) * bounds.halfW * 0.92 * ss.dir;
+        const sweepZ = Math.sin(u * Math.PI * 2.5 + ss.phase) * bounds.halfH * 0.65;
+        sweepTarget.set(sweepX, 0, sweepZ);
+
+        // Shift through club magenta -> cyan -> gold -> rose
+        const hue = (0.86 + u * 0.58) % 1.0;
+        sweepColor.setHSL(hue, 0.92, 0.60);
+        sweepSpot.color.copy(sweepColor);
+        sweepConeMat.color.copy(sweepColor);
+        sweepDiscMat.color.copy(sweepColor);
+
+        sweepSpot.intensity = env * 7.8;
+        sweepSpot.target.position.copy(sweepTarget);
+        sweepSpot.target.updateMatrixWorld();
+
+        sweepDirVec.subVectors(sweepTarget, sweepOrigin);
+        const beamDist = Math.max(0.5, sweepDirVec.length());
+        sweepCone.visible = true;
+        sweepCone.scale.set(1, beamDist / 2.55, 1);
+        sweepCone.quaternion.setFromUnitVectors(sweepNegY, sweepDirVec.normalize());
+        sweepConeMat.opacity = env * 0.14 * (1 - topViewBlend * 0.55);
+
+        sweepDisc.visible = true;
+        sweepDisc.position.set(sweepX, 0.0025, sweepZ);
+        const discPulse = 0.92 + Math.sin(ss.elapsed * 14) * 0.10;
+        sweepDisc.scale.setScalar(discPulse);
+        sweepDiscMat.opacity = env * 0.42;
+
+        pulseClubLights(1.25 * env);
+      }
+    }
+
+    // 2c. Advance v5 Celebration Particles (3D Hearts & Champagne Gold Sparkles)
+    updateCelebrationParticles(safeDt);
+
+    // 2d. Advance active v5 choreography clocks
+    if (celebrationState) {
+      const cs = celebrationState;
+      cs.elapsed += safeDt;
+      if (cs.elapsed >= cs.duration) {
+        const finishedPatron = cs.patron;
+        cs.active = false;
+        celebrationState = null;
+        beginReturnToPatrol(finishedPatron);
+      } else {
+        const p = cs.patron;
+        if (cs.elapsed < cs.approachDuration) {
+          const u = clamp(cs.elapsed / cs.approachDuration, 0, 1);
+          const ease = u * u * (3 - 2 * u);
+          p.x = cs.startX + (cs.standX - cs.startX) * ease;
+          p.z = cs.startZ + (cs.standZ - cs.startZ) * ease;
+          const moveAng = Math.atan2(cs.standX - cs.startX, cs.standZ - cs.startZ);
+          const desired = u < 0.72 ? moveAng : cs.faceAngle;
+          p.facing = wrapAngle(p.facing + wrapAngle(desired - p.facing) * Math.min(1, safeDt * 9.0));
+          p.walkCycle += safeDt * 7.8;
+        } else {
+          p.x = cs.standX;
+          p.z = cs.standZ;
+          p.facing = wrapAngle(p.facing + wrapAngle(cs.faceAngle - p.facing) * Math.min(1, safeDt * 8.0));
+
+          const poseT = cs.elapsed - cs.approachDuration;
+          if (cs.mode === 'kiss') {
+            if (poseT >= 0.45 && cs.burstStage === 0) {
+              cs.burstStage = 1;
+              spawnKissParticles(cs, 4, 16, 1.05);
+            } else if (poseT >= 1.75 && cs.burstStage === 1) {
+              cs.burstStage = 2;
+              spawnKissParticles(cs, 4, 14, 1.15);
+            }
+            if (poseT >= 0.50 && poseT <= 3.35) {
+              cs.heartSpawnAccum += safeDt;
+              if (cs.heartSpawnAccum >= 0.36) {
+                cs.heartSpawnAccum = 0;
+                spawnKissParticles(cs, 1, 1, 0.92);
+              }
+            }
+          } else {
+            // 'hug' mode: affectionate open-arms hug / cheers + champagne gold sparkle bursts
+            const mouthX = p.x + Math.sin(p.facing) * 0.14;
+            const mouthY = FLOOR_Y + 1.50;
+            const mouthZ = p.z + Math.cos(p.facing) * 0.14;
+            if (poseT >= 0.22 && cs.burstStage === 0) {
+              cs.burstStage = 1;
+              spawnCelebrationSparkleBurst(p.x, FLOOR_Y + 1.38, p.z + 0.16, cs.camBaseX, cs.camBaseZ, 24, true);
+              spawnHeart3D(mouthX, mouthY, mouthZ, cs.camBaseX, cs.camBaseY + 0.06, cs.camBaseZ, 0.85);
+            } else if (poseT >= 1.55 && cs.burstStage === 1) {
+              cs.burstStage = 2;
+              spawnCelebrationSparkleBurst(p.x, FLOOR_Y + 1.45, p.z + 0.18, cs.camBaseX, cs.camBaseZ, 20, true);
+              spawnHeart3D(mouthX, mouthY, mouthZ, cs.camBaseX, cs.camBaseY + 0.04, cs.camBaseZ, 0.95);
+            }
+            if (poseT >= 0.3 && poseT <= 3.3) {
+              cs.heartSpawnAccum += safeDt;
+              if (cs.heartSpawnAccum >= 0.22) {
+                cs.heartSpawnAccum = 0;
+                spawnSparkle(
+                  p.x + (Math.random() - 0.5) * 0.42,
+                  FLOOR_Y + 1.25 + Math.random() * 0.36,
+                  p.z + (Math.random() - 0.5) * 0.32,
+                  (Math.random() - 0.5) * 0.28,
+                  0.22 + Math.random() * 0.28,
+                  (cs.camBaseZ - p.z) * 0.22 + (Math.random() - 0.5) * 0.22,
+                  0.095, 1.1, 0xffdf78
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (sightlineState) {
+      const sl = sightlineState;
+      sl.elapsed += safeDt;
+      if (sl.elapsed >= sl.duration) {
+        const finishedPatron = sl.patron;
+        sightlineState = null;
+        beginReturnToPatrol(finishedPatron);
+      } else {
+        const p = sl.patron;
+        const u = clamp(sl.elapsed / sl.duration, 0, 1);
+        const smooth = u * u * (3 - 2 * u);
+        p.x = sl.startX + (sl.endX - sl.startX) * smooth;
+        p.z = sl.startZ + (sl.endZ - sl.startZ) * smooth;
+        const walkAng = Math.atan2(sl.endX - sl.startX, sl.endZ - sl.startZ);
+        p.facing = wrapAngle(p.facing + wrapAngle(walkAng - p.facing) * Math.min(1, safeDt * 7.5));
+        p.walkCycle += safeDt * 6.4;
+      }
+    }
+
+    if (assistWalkState) {
+      const aw = assistWalkState;
+      aw.elapsed += safeDt;
+      if (aw.elapsed >= aw.duration) {
+        const finishedPatron = aw.patron;
+        assistWalkState = null;
+        beginReturnToPatrol(finishedPatron);
+      } else {
+        const p = aw.patron;
+        if (aw.elapsed < aw.approachDuration) {
+          const u = clamp(aw.elapsed / aw.approachDuration, 0, 1);
+          const ease = u * u * (3 - 2 * u);
+          p.x = aw.startX + (aw.standX - aw.startX) * ease;
+          p.z = aw.startZ + (aw.standZ - aw.startZ) * ease;
+          const moveAng = Math.atan2(aw.standX - aw.startX, aw.standZ - aw.startZ);
+          const desired = u < 0.72 ? moveAng : aw.aimFace;
+          p.facing = wrapAngle(p.facing + wrapAngle(desired - p.facing) * Math.min(1, safeDt * 8.5));
+          p.walkCycle += safeDt * 6.8;
+        } else if (aw.elapsed >= aw.stepBackStart) {
+          const u = clamp((aw.elapsed - aw.stepBackStart) / (aw.duration - aw.stepBackStart), 0, 1);
+          const backDx = aw.standX - aw.cueX;
+          const backDz = aw.standZ - aw.cueZ;
+          const bLen = Math.max(0.1, Math.hypot(backDx, backDz));
+          const stepPos = clampOutsideTableBody(
+            aw.standX + (backDx / bLen) * 0.45 * u,
+            aw.standZ + (backDz / bLen) * 0.45 * u,
+            0.34
+          );
+          p.x = stepPos.x;
+          p.z = stepPos.z;
+          p.walkCycle += safeDt * 5.2;
+        } else {
+          p.x = aw.standX;
+          p.z = aw.standZ;
+          p.facing = wrapAngle(p.facing + wrapAngle(aw.aimFace - p.facing) * Math.min(1, safeDt * 8.0));
+        }
+      }
+    }
+
+    // 3. Smooth Animated Walking, Lounge Idling, Expressive Moods & v5 Choreography Poses
     for (let i = 0; i < patrons.length; i++) {
       const p = patrons[i];
       const { rig, cfg } = p;
-      const special = isSpecialMood(p.mood) && p.moodTimer > 0;
-      const mood = special ? p.mood : (p.mood === 'watch' && p.moodTimer > 0 ? 'watch' : 'idle');
-      if (special || mood === 'watch') {
+      const v5Mode = p.v5Mode;
+
+      // Handle smooth return walk from a v5 near-table choreography back to safe patrol
+      let v5Walking = false;
+      if (v5Mode === 'return') {
+        const rt = p.returnTarget || clampSafePosition(p.homeX, p.homeZ);
+        const dx = rt.x - p.x;
+        const dz = rt.z - p.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.16) {
+          const finalSafe = clampSafePosition(rt.x, rt.z);
+          p.x = finalSafe.x;
+          p.z = finalSafe.z;
+          p.v5Mode = null;
+          p.returnTarget = null;
+          p.state = 'pause';
+          p.pauseTimer = 1.4;
+        } else {
+          v5Walking = true;
+          const desiredAngle = Math.atan2(dx, dz);
+          p.facing = wrapAngle(p.facing + wrapAngle(desiredAngle - p.facing) * Math.min(1, safeDt * 5.5));
+          const step = Math.min(dist, Math.max(1.05, cfg.speed * 1.9) * safeDt);
+          const nextPos = clampOutsideTableBody(p.x + (dx / dist) * step, p.z + (dz / dist) * step, 0.36);
+          p.x = nextPos.x;
+          p.z = nextPos.z;
+          p.walkCycle += safeDt * (cfg.isFemale ? 6.4 : 5.8);
+          p.idleBlend = Math.max(0, p.idleBlend - safeDt * 4.0);
+        }
+      }
+
+      const special = !v5Mode && isSpecialMood(p.mood) && p.moodTimer > 0;
+      const mood = v5Mode ? 'idle' : (special ? p.mood : (p.mood === 'watch' && p.moodTimer > 0 ? 'watch' : 'idle'));
+      if (!v5Mode && (special || mood === 'watch')) {
         p.moodTimer = Math.max(0, p.moodTimer - safeDt);
         p.actionPhase += safeDt;
         if (p.moodTimer <= 0) {
@@ -1831,9 +2700,9 @@ export function createBarScene(scene) {
       }
 
       const targetWp = cfg.waypoints[p.wpIndex];
-      let walking = false;
+      let walking = v5Walking;
 
-      if (!special) {
+      if (!v5Mode && !special) {
         if (p.state === 'walk') {
           const dx = targetWp.x - p.x;
           const dz = targetWp.z - p.z;
@@ -1872,7 +2741,17 @@ export function createBarScene(scene) {
             p.state = 'walk';
           }
         }
-      } else {
+      } else if (v5Mode === 'celebration' && celebrationState) {
+        walking = celebrationState.elapsed < celebrationState.approachDuration;
+        p.idleBlend = walking ? 0 : 1;
+      } else if (v5Mode === 'sightline') {
+        walking = true;
+        p.idleBlend = 0;
+      } else if (v5Mode === 'assist' && assistWalkState) {
+        walking = assistWalkState.elapsed < assistWalkState.approachDuration ||
+          assistWalkState.elapsed >= assistWalkState.stepBackStart;
+        p.idleBlend = walking ? 0 : 1;
+      } else if (special) {
         // Special event mood: events.js may drive p.x/p.z/p.facing (distraction walk, dance)
         p.idleBlend = Math.min(1, p.idleBlend + safeDt * 2.5);
       }
@@ -2057,6 +2936,117 @@ export function createBarScene(scene) {
         headRoll = 0.09 * Math.sin(t * 2.2) * moodAmp;
       }
 
+      // --- v5 Choreographed Set-Piece Pose Overrides ---
+      if (v5Mode === 'celebration' && celebrationState && celebrationState.elapsed >= celebrationState.approachDuration) {
+        const pt = celebrationState.elapsed - celebrationState.approachDuration;
+        if (celebrationState.mode === 'kiss') {
+          // Glamorous flying-kiss pose: raise right hand to lips, blow kiss outward toward camera!
+          const cycle = (pt % 1.65) / 1.65;
+          const toLips = cycle < 0.35 ? (cycle / 0.35) : (cycle < 0.65 ? (1 - (cycle - 0.35) / 0.30) : 0);
+          const blowOut = cycle >= 0.35 && cycle < 0.85 ? Math.sin(((cycle - 0.35) / 0.50) * Math.PI) : 0;
+
+          hipRoll = 0.08 + Math.sin(pt * 2.4) * 0.04;
+          torsoRoll = -0.06;
+          torsoPitch = 0.09 + blowOut * 0.06;
+          pelvisLift = Math.abs(Math.sin(pt * 3.1)) * 0.014;
+
+          // Right hand rises to lips then sweeps gracefully forward toward camera
+          rShoulderX = -0.95 - toLips * 0.62 - blowOut * 0.42;
+          rShoulderZ = -0.18 * toLips + 0.24 * blowOut;
+          rElbowX = -0.95 - toLips * 1.12 + blowOut * 0.65;
+
+          // Left hand rests chicly on hip
+          lShoulderX = 0.16;
+          lShoulderZ = -0.44;
+          lElbowX = -1.28;
+
+          headRoll = 0.13 * Math.sin(pt * 1.8 + 0.4);
+          headPitch = -0.04 - blowOut * 0.06;
+          headYaw = Math.sin(pt * 1.4) * 0.08;
+        } else {
+          // 'hug' mode: warm lean-in open-arms affectionate hug / celebratory cheers!
+          const openWave = 0.5 + 0.5 * Math.sin(pt * 2.6 - 0.5);
+          hipRoll = Math.sin(pt * 3.2) * 0.065;
+          torsoRoll = -hipRoll * 0.6;
+          torsoPitch = 0.14 + openWave * 0.08;
+          pelvisLift = Math.abs(Math.sin(pt * 4.8)) * 0.028;
+
+          lShoulderX = -1.18 - openWave * 0.35;
+          rShoulderX = -1.18 - openWave * 0.35;
+          lShoulderZ = -0.62 - openWave * 0.26;
+          rShoulderZ = 0.62 + openWave * 0.26;
+          lElbowX = -0.48 + openWave * 0.22;
+          rElbowX = -0.48 + openWave * 0.22;
+
+          headRoll = Math.sin(pt * 2.4) * 0.11;
+          headPitch = -0.08;
+          headYaw = Math.sin(pt * 1.9) * 0.10;
+        }
+      } else if (v5Mode === 'sightline' && sightlineState) {
+        // Waiter carrying raised drink tray steadily while striding past player's sightline
+        rShoulderX = -0.95;
+        rShoulderZ = 0.16;
+        rElbowX = -1.32;
+        lShoulderX = strideOpp * 0.22;
+        lElbowX = -0.25;
+        torsoPitch = 0.03;
+        const lookAng = Math.atan2(sightlineState.lookX - p.x, sightlineState.lookZ - p.z);
+        headYaw = clamp(wrapAngle(lookAng - p.facing), -0.95, 0.95);
+        headPitch = 0.04;
+      } else if (v5Mode === 'assist' && assistWalkState &&
+        assistWalkState.elapsed >= assistWalkState.approachDuration &&
+        assistWalkState.elapsed < assistWalkState.stepBackStart) {
+        const st = assistWalkState.elapsed - assistWalkState.approachDuration;
+        if (assistWalkState.persona === 'pro') {
+          // Confident master billiard shot stance: low lean, steady bridge arm, rhythmic stroke arm
+          const stroke = Math.sin(st * 5.2) * 0.22;
+          pelvisLift = -0.065;
+          torsoPitch = 0.44;
+          torsoYaw = -0.26;
+          lLegHipX = -0.22;
+          lKneeX = 0.34;
+          rLegHipX = 0.16;
+          rKneeX = 0.18;
+
+          lShoulderX = -1.08;
+          lShoulderZ = 0.08;
+          lElbowX = -0.22;
+
+          rShoulderX = -0.35 + stroke;
+          rShoulderZ = 0.18;
+          rElbowX = -1.18 - stroke * 0.55;
+
+          headPitch = -0.32;
+          headYaw = 0.22;
+        } else {
+          // Exaggerated tipsy/drunk swaying wobble while attempting a shot!
+          const wob = Math.sin(st * 3.8);
+          const wob2 = Math.cos(st * 2.5);
+          pelvisLift = -0.03 + Math.sin(st * 5.0) * 0.028;
+          hipRoll = wob * 0.22;
+          torsoRoll = -wob * 0.14 + wob2 * 0.16;
+          torsoPitch = 0.24 + Math.sin(st * 4.4) * 0.14;
+          torsoYaw = wob2 * 0.20;
+
+          lLegHipX = -0.14 + Math.max(0, wob) * 0.14;
+          rLegHipX = 0.12 + Math.max(0, -wob) * 0.14;
+          lKneeX = 0.22;
+          rKneeX = 0.20;
+
+          lShoulderX = -0.92 + wob * 0.32;
+          lShoulderZ = -0.38 + wob2 * 0.25;
+          lElbowX = -0.58;
+
+          rShoulderX = -0.68 - wob * 0.42;
+          rShoulderZ = 0.34 + wob * 0.24;
+          rElbowX = -1.05 + wob2 * 0.35;
+
+          headRoll = wob * 0.28;
+          headPitch = -0.10 + wob2 * 0.14;
+          headYaw = wob * 0.24;
+        }
+      }
+
       // Apply lookTarget (head + subtle upper-body turn toward cue ball / player)
       if (p.lookTarget) {
         const lx = p.lookTarget.x - p.x;
@@ -2104,7 +3094,15 @@ export function createBarScene(scene) {
       if (rig.phone) {
         rig.phone.visible = mood === 'distract' && p.actionTag === 'phone';
       }
-      rig.glassGroup.visible = !(mood === 'distract' || (mood === 'dance' && cfg.isFemale === false));
+      if (rig.drinkTray) {
+        rig.drinkTray.visible = v5Mode === 'sightline';
+      }
+      const hideGlass = mood === 'distract' ||
+        (mood === 'dance' && cfg.isFemale === false) ||
+        v5Mode === 'sightline' ||
+        (v5Mode === 'celebration' && celebrationState?.mode === 'kiss') ||
+        (v5Mode === 'assist' && assistWalkState?.persona === 'pro');
+      rig.glassGroup.visible = !hideGlass;
     }
   }
 
@@ -2124,5 +3122,10 @@ export function createBarScene(scene) {
     setCrowdMood,
     clearCrowdMood,
     clampSafePosition,
+    triggerWomanCelebration,
+    getCelebrationFocus,
+    triggerSightlineWalkPast,
+    triggerSpotlightSweep,
+    triggerPatronAssistWalk,
   };
 }

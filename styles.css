@@ -511,8 +511,8 @@ p { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px }
 #gameover-desc { margin-bottom: 20px }
 #btn-play-again { height: 44px; font-size: 14px; width: 110px; margin-left: 10px }
 #cue-list { display: grid; gap: 8px }
-#challenge-list { display: grid; gap: 8px }
-#challenge-list button {
+:is(#challenge-list, #bottle-list) { display: grid; gap: 8px }
+:is(#challenge-list, #bottle-list) button {
   align-items: flex-start;
   flex-direction: column;
   text-align: left;
@@ -521,8 +521,8 @@ p { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px }
   background-color: #ffffff05;
   white-space: normal;
 }
-#challenge-list strong { color: var(--gold) }
-#challenge-list span, #challenge-status { font-size: 12px; color: #bee0d7 }
+:is(#challenge-list, #bottle-list) strong { color: var(--gold) }
+:is(#challenge-list, #bottle-list) span, #challenge-status { font-size: 12px; color: #bee0d7 }
 #btn-copy-challenge, #challenge-url {
   display: block;
   width: 100%;
@@ -662,8 +662,8 @@ meter::-moz-meter-bar { background: var(--mint) }
   #chalk-label { font-size: 10px }
   .spin-widget { display: grid; grid-template-columns: 56px 51px; gap: 0 2px; justify-items: center }
   .spin-header { grid-area: 2 / 1; flex-direction: row; font-size: 10px; gap: 1px; white-space: nowrap }
-  .elevation-widget { grid-area: 1 / 2 / 3 / 3; grid-template-columns: 32px 14px; row-gap: 2px }
-  .elevation-widget label { writing-mode: vertical-rl; font-size: 10px; color: var(--muted) }
+  .elevation-widget { grid-area: 1 / 2 / 3 / 3; grid-template-columns: 1fr; row-gap: 2px }
+  .elevation-widget label { grid-row: 1; white-space: nowrap; font-size: 10px; line-height: 1; color: var(--muted) }
   #elevation-slider { grid-row: auto; width: 32px; height: 46px }
   #elevation-value { grid-column: 1 / -1; padding: 2px 4px; font-size: 10px }
   #btn-spin-reset { border: 0; padding: 4px 3px; font-size: 10px; color: var(--gold) }
@@ -748,4 +748,158 @@ meter::-moz-meter-bar { background: var(--mint) }
   .equipment svg { display: none }
   #btn-chalk { min-width: 46px }
   .control-dock { gap: 5px; padding-inline: 4px }
+}
+
+/* Lounge games and one-shot effects */
+.game-tools { display: flex; gap: 3px }
+.player-meta strong { min-width: 0; white-space: nowrap; overflow: hidden }
+.player-meta span { flex-shrink: 0 }
+#turn-banner { max-width: 100%; text-align: center; overflow-wrap: anywhere }
+#btn-party { color: var(--gold) }
+#btn-party[aria-pressed="true"], #btn-online[aria-expanded="true"] {
+  background: #7ee4b923;
+  box-shadow: inset 0 0 0 1px #7ee4b966;
+  color: var(--mint);
+}
+#btn-online, #bottle-list strong, #room-code { color: var(--mint) }
+.modal-card h3 { margin: 18px 0 10px; font-size: 15px }
+#bottle-list button { border-color: #7ee4b938; background: #275c472b }
+#tipsy-vignette {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse at center, #ffb23e09 28%, #ee8b1724 64%, #ab47067a 100%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .45s;
+}
+.tipsy #tipsy-vignette { opacity: 1 }
+#party-card-banner {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 50%;
+  width: min(380px, 97%);
+  transform: translateX(-50%);
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 12px;
+  border-color: #f2ce8873;
+  padding: 10px 14px;
+  background: linear-gradient(115deg, #463522fa, #171f20fa 70%);
+  pointer-events: none;
+}
+#party-icon { grid-row: span 2; font-size: 28px }
+#party-name { color: var(--gold) }
+#party-desc { font-size: 12px }
+.hud-top:has(#party-card-banner:not([hidden])) #toast-banner { visibility: hidden }
+#assist-prompt {
+  position: absolute;
+  top: 47%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(300px, 92%);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 17px;
+  text-align: center;
+  border-color: #f2ce8873;
+}
+#assist-prompt strong, #assist-prompt .progress-track { grid-column: 1 / -1 }
+#assist-countdown { display: block; height: 100%; transform-origin: left; background: var(--gold) }
+#assist-prompt button, #online-modal button:not(#btn-online-close) {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  font-weight: 600;
+}
+button.primary { color: #122922; background: var(--mint) }
+button.primary:enabled:hover { background: #a4f2d1; color: #112721 }
+
+/* Room controls share the scoreboard's reserved camera area. */
+#room-pill {
+  grid-column: 1 / -1;
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+#room-pill button { min-height: 29px; padding: 0 4px }
+#room-code { font: bold 14px monospace; letter-spacing: 1px }
+#room-code::before { content: ""; width: 6px; height: 6px; background: var(--mint); border-radius: 50% }
+#room-wait, #btn-coin-queue, #room-summary { color: var(--gold) }
+#room-wait:empty, #online-status:empty { display: none }
+#btn-disconnect, #btn-leave-room { color: #ffbda9 }
+#lobby-options, #lobby-connected { display: grid; gap: 12px }
+#online-modal input {
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #04090860;
+  color: inherit;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 16px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#online-name { margin-top: 6px }
+#online-code { text-transform: uppercase; letter-spacing: 2px }
+#join-room, .online-actions { display: flex; gap: 8px }
+.online-actions button { flex: 1 }
+#join-room { border-top: 1px solid var(--line); padding-top: 16px }
+#online-modal small { color: var(--muted); line-height: 1.7 }
+#online-modal #online-status { color: var(--mint); margin-top: 12px }
+
+@media (min-width: 1071px) {
+  .lounge-strip { gap: 9px; padding-inline: 9px }
+  .lounge-strip button { padding-inline: 6px }
+}
+@media (max-width: 1070px) {
+  .lounge-strip { gap: 6px; padding-inline: 6px }
+  .lounge-strip button { padding-inline: 5px }
+  #emote-bar span { display: none }
+}
+@media (min-width: 691px) and (max-width: 840px) {
+  #hype-gauge { width: 38px }
+  #bgm-volume { width: 48px }
+  .music-bar { gap: 2px; padding-left: 4px }
+  .lounge-strip { gap: 4px; font-size: 11px }
+  #emote-bar { padding-inline: 2px }
+}
+@media (max-width: 690px) and (min-height: 541px), (max-width: 690px) and (orientation: portrait), (max-width: 529px) {
+  .lounge-strip { grid-template-columns: 1fr auto auto auto; gap: 1px 5px }
+  .game-tools { grid-area: 1 / 1 / 2 / 3; justify-content: space-between }
+  #emote-bar { grid-area: 1 / 3 / 2 / 5 }
+  #emote-bar button { width: clamp(26px, 8vw, 38px); padding: 0 }
+  .music-bar { grid-area: 2 / 1 / 3 / 3; gap: 2px; padding-right: 0; min-width: 0 }
+  #bgm-volume { min-width: 26px; width: 36px }
+  #hype-meter { grid-area: 2 / 3; justify-self: end }
+  #hype-meter > span { display: none }
+  .distraction-switch { grid-area: 2 / 4; border: 0 }
+  .game-tools button { padding: 0 4px }
+}
+@media (max-width: 360px), (orientation: landscape) and (max-height: 540px) and (max-width: 630px) {
+  #btn-bgm { font-size: 0; gap: 0 }
+  #hype-gauge { width: 25px }
+  .game-tools button { font-size: 10px; padding-inline: 3px }
+}
+@media (max-width: 690px), (max-height: 540px) {
+  #room-pill { gap: 0 5px; font-size: 11px; padding: 0 4px }
+  #room-pill button { padding: 0 2px }
+  #party-card-banner { padding: 6px 10px; font-size: 13px }
+  #party-desc { font-size: 11px }
+}
+@media (orientation: landscape) and (max-height: 540px) and (max-width: 730px) {
+  .lounge-strip { gap: 3px }
+  .game-tools { gap: 0 }
+  .lounge-strip button { padding-inline: 3px }
+  #emote-bar { padding: 0 }
+  #emote-bar button { width: 25px }
+  #bgm-volume { width: 34px }
+  #hype-gauge { width: 25px }
 }

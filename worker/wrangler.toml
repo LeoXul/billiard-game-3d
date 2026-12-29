@@ -1,0 +1,12 @@
+name = "billiard-ws"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# One Durable Object instance per 4-char room code (idFromName(code)).
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["Room"]

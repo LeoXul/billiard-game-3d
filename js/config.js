@@ -33,6 +33,8 @@ export const { ballRadius: BALL_RADIUS, tableW: TABLE_W, tableH: TABLE_H, halfW:
   pocketCaptureCorner: POCKET_CAPTURE_R_CORNER, pocketCaptureSide: POCKET_CAPTURE_R_SIDE,
   pockets: POCKETS, headStringX: HEAD_STRING_X, cueStart: CUE_START, footSpot: FOOT_SPOT } = pool;
 export const POCKET_R = pool.pocketMouthCorner / 2;
+export const BOTTLE_DEFAULT_RADIUS = 0.036;
+export const BOTTLE_DEFAULT_HEIGHT = 0.23;
 
 export const SHOT_SPEED_MIN = 0.45;
 export const SHOT_SPEED_MAX = 6.2;
@@ -259,6 +261,42 @@ export function getInitialRackPositions(variant = '8ball', seed = null) {
 }
 
 const ball = (id, x, z) => ({ id, x, z, pocketed: false });
+const bottle = (id, x, z, color = 'green') => ({ id, type: 'bottle', x, z, color,
+  radius: BOTTLE_DEFAULT_RADIUS, height: BOTTLE_DEFAULT_HEIGHT });
+
+// Shot hints assume the default pro_maple cue and a vertical spin setting of zero.
+export const BOTTLE_CHALLENGES = [
+  {
+    id: 'bottle_masse', name: '弧线绕瓶 (Massé)', variant: '8ball',
+    description: '向右平瞄，抬杆 52°、右塞 85%、力度 32%，绕过双瓶打进右上角袋。',
+    recommendedElevation: 52, recommendedSpinX: 0.85,
+    balls: [ball(0, 0.03, 0.32), ball(1, 0.95, -0.315), ball(8, 0.3, 0.344), ball(9, -0.87, -0.42)],
+    obstacles: [bottle('masse-1', 0.35, 0.099), bottle('masse-2', 0.51, -0.011, 'amber')],
+  },
+  {
+    id: 'bottle_jump', name: '跳球越瓶 (Jump)', variant: '8ball',
+    description: '瞄准 3 号球中心，抬杆 58°、力度 75%，越过酒瓶直进右下角袋。',
+    recommendedElevation: 58, recommendedSpinX: 0,
+    balls: [ball(0, 0.16, -0.475), ball(3, 0.99, 0.355), ball(8, -0.74, -0.407), ball(9, -0.83, 0.38)],
+    obstacles: [bottle('jump-1', 0.322, -0.313, 'amber')],
+  },
+  {
+    id: 'bottle_8ball_combo', name: '双瓶夹击黑八', variant: '8ball',
+    description: '穿过两瓶之间的窄道，抬杆 45°、力度 35%，直击黑八进左下角袋。',
+    recommendedElevation: 45, recommendedSpinX: 0,
+    balls: [ball(0, -0.3, -0.335), ball(8, -0.95, 0.315)],
+    obstacles: [bottle('eight-1', -0.713, -0.048), bottle('eight-2', -0.587, 0.078, 'amber')],
+  },
+];
+
+export const PARTY_CARDS = [
+  { id: 'blind_shot', name: '盲打一杆', icon: '🕶️', desc: '本杆隐藏瞄准辅助线，全凭手感！' },
+  { id: 'tipsy_vision', name: '微醺视野', icon: '🍺', desc: '本杆暖色微醺光晕 + 镜头轻晃！' },
+  { id: 'golden_pocket', name: '黄金幸运袋', icon: '✨', desc: '随机一个袋口变为黄金袋，进洞双倍分/奖励继续击球！' },
+  { id: 'super_cushion', name: '超级弹库', icon: '⚡', desc: '本杆库边弹性飙升至 0.95，翻袋神器！' },
+  { id: 'free_chalk', name: '免费满巧粉', icon: '🧊', desc: '巧粉直接补满 100%，呼吸瞬间平稳！' },
+];
+
 export const CHALLENGE_PRESETS = [
   {
     id: 'rail_8ball_bank', name: '贴库黑八翻袋', variant: '8ball',
@@ -302,11 +340,28 @@ export function isValidBallList(variant, balls) {
   return true;
 }
 
-function challengePayload({ v, variant, seed = null, balls, title }) {
+function isValidObstacleList(obstacles) {
+  if (!Array.isArray(obstacles)) return false;
+  const ids = new Set();
+  for (const o of obstacles) {
+    if (!o || typeof o.id !== 'string' || !o.id || ids.has(o.id) || o.type !== 'bottle' ||
+        !Number.isFinite(o.x) || !Number.isFinite(o.z) ||
+        [o.radius, o.height].some(n => n !== undefined && (!Number.isFinite(n) || n <= 0)) ||
+        (o.clearHeight != null && (!Number.isFinite(o.clearHeight) || o.clearHeight < 0)) ||
+        (o.color !== undefined && typeof o.color !== 'string') ||
+        (o.knocked !== undefined && typeof o.knocked !== 'boolean')) return false;
+    ids.add(o.id);
+  }
+  return true;
+}
+
+function challengePayload({ v, variant, seed = null, balls, title, obstacles }) {
   if (v !== 1 || !isValidBallList(variant, balls) ||
+      (obstacles !== undefined && !isValidObstacleList(obstacles)) ||
       (seed !== null && !Number.isFinite(seed) && typeof seed !== 'string') ||
       (title !== undefined && typeof title !== 'string')) return null;
   return { v, variant, seed, balls: balls.map(({ id, x, z, pocketed = false }) => ({ id, x, z, pocketed })),
+    ...(obstacles === undefined ? {} : { obstacles }),
     ...(title === undefined ? {} : { title }) };
 }
 
