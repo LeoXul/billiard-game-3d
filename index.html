@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>3D 美式 8 球台球 · Championship Billiards</title>
+  <title>台球俱乐部 · 8-Ball &amp; Snooker</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230b0d10'/%3E%3Cellipse cx='22' cy='18' rx='9' ry='5' fill='%23ffffff' opacity='.18' transform='rotate(-28 22 18)'/%3E%3Ccircle cx='32' cy='32' r='14.5' fill='%23f4f1e8'/%3E%3Ccircle cx='32' cy='27.2' r='4.3' fill='none' stroke='%23090a0c' stroke-width='3.2'/%3E%3Ccircle cx='32' cy='36.2' r='5' fill='none' stroke='%23090a0c' stroke-width='3.3'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
   <script type="importmap">
@@ -19,150 +19,134 @@
 </head>
 <body>
   <!-- Full-viewport 3D WebGL Canvas -->
-  <canvas id="webgl-canvas" aria-label="3D 8-Ball Billiards Table"></canvas>
+  <canvas id="webgl-canvas" aria-label="3D 台球桌，拖动瞄准"></canvas>
 
   <!-- Loading Overlay (hidden once app initializes) -->
   <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
     <div class="loading-card">
       <div class="loading-eight"><span>8</span></div>
-      <div class="loading-title">3D 美式 8 球</div>
+      <div class="loading-title">台球俱乐部</div>
       <div class="loading-sub">正在初始化物理引擎与球台材质…</div>
       <div class="loading-bar"><div class="loading-bar-fill"></div></div>
     </div>
   </div>
 
-  <!-- Sleek Edge-Anchored HUD (leaves center table completely unobstructed) -->
+  <svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="sound" viewBox="0 0 24 24">
+      <path d="M11 4 5 9H2v6h3l6 5z"/><path class="waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+    </symbol>
+    <symbol id="restart" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.2 7M3 5v6h6"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14m0 3h.01"/></symbol>
+    <symbol id="camera" viewBox="0 0 24 24"><path d="M4 6.5h3L9 4h6l2 2.5h3q2 0 2 2V18q0 2-2 2H4q-2 0-2-2V8.5q0-2 2-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
+    <symbol id="cue" viewBox="0 0 24 24"><path d="m2 19 3 3L22 3l-1-1L2 19Zm6-5 2 2"/><circle cx="6.5" cy="6.5" r="3.5"/></symbol>
+    <symbol id="focus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="replay" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 .7 6M3 5v5h5"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></symbol>
+    <symbol id="strike" viewBox="0 0 24 24"><circle cx="16" cy="8" r="5"/><path d="m2 22 8-8M2 16l5-5m1 11 5-5"/></symbol>
+  </svg>
   <div class="hud-root">
-    <!-- Top Bar: Scoreboard + Turn Status + Utility Controls -->
     <header class="hud-top">
-      <!-- Left: Player 1 & Player 2 Score Cards -->
-      <div class="players-strip">
+      <div class="settings glass">
+        <span class="brand-ball" aria-hidden="true">8</span>
+        <label><select id="variant-select" aria-label="比赛项目">
+          <option value="8ball">美式8球</option><option value="snooker">斯诺克</option>
+        </select></label>
+        <label><select id="mode-select" aria-label="游戏模式">
+          <option value="ai">人机对战</option><option value="pvp">双人同屏</option><option value="practice">自由练习</option>
+        </select></label>
+        <label><select id="difficulty-select" aria-label="电脑难度">
+          <option value="rookie">新手</option><option value="amateur" selected>业余</option>
+          <option value="pro">职业</option><option value="master">大师</option>
+        </select></label>
+      </div>
+      <div class="players-strip glass">
         <div id="p1-card" class="player-card active">
-          <div class="player-meta">
-            <span id="p1-name" class="player-name">玩家 1</span>
-            <span id="p1-group" class="player-group">未定球组</span>
-          </div>
+          <div class="player-meta"><strong id="p1-name">玩家 1</strong><span id="p1-group"></span></div>
           <div id="p1-balls" class="player-balls" aria-label="玩家1剩余目标球"></div>
+          <div id="p1-break" class="break" hidden></div>
         </div>
-
-        <div id="turn-banner" class="turn-banner">玩家 1 开球</div>
-
+        <div class="status" role="status">
+          <span id="shot-number"></span><span id="target-badge" hidden></span>
+          <strong id="turn-banner">玩家 1 开球</strong>
+        </div>
         <div id="p2-card" class="player-card">
-          <div class="player-meta">
-            <span id="p2-name" class="player-name">电脑 AI</span>
-            <span id="p2-group" class="player-group">未定球组</span>
-          </div>
+          <div class="player-meta"><strong id="p2-name">电脑</strong><span id="p2-group"></span></div>
           <div id="p2-balls" class="player-balls" aria-label="玩家2剩余目标球"></div>
+          <div id="p2-break" class="break" hidden></div>
         </div>
       </div>
-
-      <!-- Right: Mode Selector & Utility Controls -->
-      <div class="toolbar">
-        <select id="mode-select" class="hud-select" aria-label="游戏模式">
-          <option value="ai">人机对战</option>
-          <option value="pvp">双人同屏</option>
-          <option value="practice">自由练习</option>
-        </select>
-        <button id="btn-camera" class="hud-btn" type="button" title="切换视角">瞄准视角</button>
-        <button id="btn-audio" class="hud-btn" type="button" title="切换音效">音效: 开</button>
-        <button id="btn-restart" class="hud-btn" type="button" title="重新开局">重开</button>
-        <button id="btn-help" class="hud-btn hud-btn-icon" type="button" title="操作说明" aria-label="操作说明">?</button>
-      </div>
+      <nav class="utilities glass" aria-label="游戏工具">
+        <button id="btn-replay" disabled title="回放上一杆" aria-label="回放上一杆"><svg><use href="#replay"/></svg><span>回放上一杆</span></button>
+        <button id="btn-audio" title="关闭音效" aria-label="关闭音效" aria-pressed="true"><svg><use href="#sound"/><path class="mute" d="m16 10 5 5m0-5-5 5"/></svg></button>
+        <button id="btn-restart" title="重新开局" aria-label="重新开局"><svg><use href="#restart"/></svg></button>
+        <button id="btn-help" title="操作说明" aria-label="操作说明"><svg><use href="#help"/></svg></button>
+      </nav>
+      <div id="toast-banner" role="status" hidden></div>
     </header>
 
-    <!-- Floating Animated Toast Banner (status / foul / group assignment) -->
-    <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite"></div>
-
-    <!-- Bottom Dock: Spin/English Pad + Shot Power Track + Shoot Button -->
-    <footer class="hud-bottom">
-      <div class="control-dock">
-        <!-- Cue-Ball Tip Offset (Spin / English) -->
-        <div class="spin-widget">
-          <div class="spin-header">
-            <span class="widget-label">加塞</span>
-            <button id="btn-spin-reset" class="mini-btn" type="button" title="重置加塞">居中</button>
-          </div>
-          <div id="spin-pad" class="spin-pad" role="slider" aria-label="母球击打点" tabindex="0">
-            <div class="spin-crosshair-h"></div>
-            <div class="spin-crosshair-v"></div>
-            <div class="spin-safe-ring"></div>
-            <div id="spin-dot" class="spin-dot"></div>
-          </div>
-        </div>
-
-        <div class="dock-divider"></div>
-
-        <!-- Power Track + Shoot Action -->
-        <div class="power-widget">
-          <div class="power-header">
-            <span class="widget-label">击球力度</span>
-            <span id="power-label" class="power-label">55%</span>
-          </div>
-          <div id="power-bar" class="power-bar" role="slider" aria-label="击球力度条" tabindex="0">
-            <div id="power-fill" class="power-fill"></div>
-            <div class="power-ticks" aria-hidden="true">
-              <span></span><span></span><span></span><span></span>
-            </div>
-          </div>
-          <div class="power-hint">拖拽蓄力 · 空格长按释放</div>
-        </div>
-
-        <button id="btn-shoot" class="shoot-btn" type="button">击球</button>
+    <footer class="control-dock glass">
+      <div class="equipment">
+        <button id="btn-cue" title="选择球杆" aria-haspopup="dialog"><svg><use href="#cue"/></svg><span id="cue-label">职业枫木杆</span></button>
+        <button id="btn-camera" title="切换视角"><svg><use href="#camera"/></svg><span id="camera-label">瞄准视角</span></button>
       </div>
+      <div class="spin-widget">
+        <div class="spin-header"><span class="widget-label">加塞</span><button id="btn-spin-reset" title="重置加塞">居中</button></div>
+        <div id="spin-pad" role="slider" aria-label="母球击打点" tabindex="0">
+          <div class="spin-ring"></div><div id="spin-dot"></div>
+        </div>
+      </div>
+      <div class="power-widget">
+        <div class="power-header">击球力度 <strong id="power-label">80%</strong></div>
+        <div id="power-bar" role="slider" aria-label="击球力度" aria-valuemin="5" aria-valuemax="100" tabindex="0">
+          <div id="power-fill"></div>
+        </div>
+        <span class="power-hint">拖动力度条 · 长按空格蓄力</span>
+      </div>
+      <button id="btn-focus" aria-pressed="false" title="按住屏息稳杆 [Shift]">
+        <span><svg><use href="#focus"/></svg>屏息稳杆 <kbd>Shift</kbd></span>
+        <span class="focus-track"><i id="focus-fill"></i></span>
+        <small>偏移 <span id="sway-indicator">0.00°</span></small>
+      </button>
+      <button id="btn-shoot"><svg><use href="#strike"/></svg>击球</button>
     </footer>
   </div>
 
-  <!-- Controls Help Modal -->
-  <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h2 id="help-modal-title">操作指南 &amp; 8 球规则</h2>
-        <button id="btn-help-close" class="modal-close" type="button" aria-label="关闭">&times;</button>
-      </div>
-      <div class="modal-body">
-        <div class="help-grid">
-          <div class="help-item">
-            <span class="help-key">鼠标 / 触屏拖拽</span>
-            <span class="help-desc">旋转瞄准方向；按住 <kbd>Shift</kbd> 微调精度</span>
-          </div>
-          <div class="help-item">
-            <span class="help-key"><kbd>A</kbd> / <kbd>D</kbd> 或 <kbd>&larr;</kbd> / <kbd>&rarr;</kbd></span>
-            <span class="help-desc">键盘精细调整击球角度</span>
-          </div>
-          <div class="help-item">
-            <span class="help-key">力度条 / <kbd>Space</kbd></span>
-            <span class="help-desc">拖拽力度条后点击「击球」，或长按空格蓄力松手出杆</span>
-          </div>
-          <div class="help-item">
-            <span class="help-key">母球加塞盘</span>
-            <span class="help-desc">拖动红点设置高杆（跟球）、低杆（缩杆）及左右偏塞</span>
-          </div>
-          <div class="help-item">
-            <span class="help-key">自由球摆球</span>
-            <span class="help-desc">对方犯规后在台面移动鼠标/手指选择合法落点并点击确认</span>
-          </div>
-          <div class="help-item">
-            <span class="help-key">切换视角</span>
-            <span class="help-desc">在「瞄准视角」「俯视全局」「自由环绕」间平滑切换</span>
-          </div>
-        </div>
-        <div class="help-rules">
-          <strong>美式 8 球要点：</strong>开球后桌面开放，首个合法入袋的非 8 号球决定各自花色（全色 1–7 / 花色 9–15）。清空己方全部目标球后，合法将黑 8 打入袋中即可获胜；提前进 8 号球或打 8 号球时母球摔袋将判负。
-        </div>
-      </div>
+  <section id="replay-overlay" aria-label="精彩回放" hidden>
+    <div class="replay-title"><strong>REPLAY · 精彩回放</strong><span id="replay-tag"></span></div>
+    <div class="replay-footer">
+      <b id="replay-speed">0.35×</b><div class="progress-track"><i id="replay-progress"></i></div>
+      <button id="btn-skip-replay">跳过回放 (Space)</button>
     </div>
+  </section>
+
+  <div id="cue-panel" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cue-title" hidden>
+    <section class="modal-card glass">
+      <header><h2 id="cue-title">选择球杆</h2><button id="btn-cue-close" aria-label="关闭">×</button></header>
+      <div id="cue-list"></div>
+    </section>
   </div>
 
-  <!-- Game Over Modal -->
-  <div id="gameover-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
-    <div class="modal-card gameover-card">
-      <div class="gameover-badge">8</div>
-      <h2 id="gameover-title" class="gameover-title">比赛结束</h2>
-      <p id="gameover-desc" class="gameover-desc">恭喜获胜！</p>
-      <button id="btn-play-again" class="primary-btn" type="button">再来一局</button>
-    </div>
+  <div id="help-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="help-modal-title" hidden>
+    <section class="modal-card glass">
+      <header><h2 id="help-modal-title">操作与规则</h2><button id="btn-help-close" aria-label="关闭">×</button></header>
+      <dl>
+        <dt>瞄准</dt><dd>拖动台面旋转瞄准方向，也可用 Q / E、A / D 或左右方向键。第一人称下左右拖动微调。</dd>
+        <dt>视角</dt><dd>点击相机切换第一人称、瞄准、俯视和自由环绕。自由环绕下拖动旋转镜头，滚轮或双指缩放。</dd>
+        <dt>稳杆</dt><dd>按住 Shift 或「屏息稳杆」减少晃动，最多持续约 3 秒。松开后恢复体力。</dd>
+        <dt>加塞</dt><dd>拖动白球上的红点选择击打位置。上方跟球，下方缩杆，左右产生侧旋。</dd>
+        <dt>击球</dt><dd>拖动力度条后点击「击球」，或长按空格蓄力，松开出杆。自由球时点击台面合法位置摆球。</dd>
+        <dt>回放</dt><dd>精彩进球会自动慢放。按空格跳过，也可点击回放按钮重看上一杆。</dd>
+      </dl>
+      <p><strong>美式 8 球</strong> 开球后，首次合法进球决定全色或花色。清空己方球组后，合法打进黑 8 即可获胜。</p>
+      <p><strong>斯诺克</strong> 红球和彩球交替击打，彩球入袋后复位。清完红球并再打一次彩球后，依次打黄、绿、棕、蓝、粉、黑。母球落袋后在 D 区摆球。</p>
+    </section>
   </div>
 
+  <div id="gameover-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gameover-title" hidden>
+    <section class="modal-card glass">
+      <h2 id="gameover-title">比赛结束</h2><p id="gameover-desc"></p>
+      <button id="btn-final-replay">回放上一杆</button><button id="btn-play-again">再来一局</button>
+    </section>
+  </div>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

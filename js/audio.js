@@ -133,5 +133,12 @@ export function createAudioEngine() {
     }
   }
 
-  return { unlock, setMuted, isMuted: () => muted, playCueStrike, playBallClack, playCushionThud, playPocketDrop };
+  function playFocus() {
+    if (!audible()) return;
+    const start = ctx.currentTime;
+    tone(start, 90, 52, 0.14, 0.16, 0.015);
+    tone(start + 0.18, 78, 48, 0.085, 0.19, 0.015);
+  }
+
+  return { playFocus, unlock, setMuted, isMuted: () => muted, playCueStrike, playBallClack, playCushionThud, playPocketDrop };
 }

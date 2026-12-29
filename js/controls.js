@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Tween, Easing } from 'tween';
-import { BALL_RADIUS, HALF_W, HALF_H, CAMERA_MODES } from './config.js';
+import { HALF_W, HALF_H, CAMERA_MODES, getCueById } from './config.js';
 
 const clamp = THREE.MathUtils.clamp;
-const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+const wrap = a => Math.abs(a) <= Math.PI ? a : Math.atan2(Math.sin(a), Math.cos(a));
 const byId = id => document.getElementById(id);
 
 export function createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot }) {
@@ -12,6 +12,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   const pad = byId('spin-pad'), dot = byId('spin-dot');
   const spinLabel = document.querySelector('.spin-header .widget-label');
   const shoot = byId('btn-shoot'), center = byId('btn-spin-reset');
+  const focus = byId('btn-focus'), meter = byId('focus-fill'), sway = byId('sway-indicator');
   const listeners = new AbortController();
   const bind = (el, type, fn) => el.addEventListener(type, fn, { signal: listeners.signal });
   const keys = new Set();
@@ -19,6 +20,43 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   let aimTarget = 0, pullback = 0;
   let drag = null, placement = null, strike = null, charge = null;
   let cameraMode = CAMERA_MODES.AIM;
+  let activeCue = getCueById('pro_maple'), replayActive = false;
+  let focusPointer = null, focus01 = 1, holdingBreath = false, steadiness = 0;
+  let phase = 0, swayYaw = 0, swayPitch = 0, bob = 0;
+  const effectiveAngle = () => angleRad + swayYaw;
+  const shiftDown = () => keys.has('ShiftLeft') || keys.has('ShiftRight');
+
+  function setCue(id) {
+    const cue = getCueById(id);
+    if (cue.id !== id || strike?.cb) return false;
+    activeCue = cue;
+    sceneApi.setCueStyle(id);
+    return true;
+  }
+
+  function updateBreath(dt, enabled) {
+    const pressed = enabled && (shiftDown() || keys.has('Focus') || focusPointer !== null);
+    focus01 = clamp(focus01 + dt * (pressed ? -1 / 3 : 1 / 4), 0, 1);
+    const steady = pressed && focus01 > 0.05;
+    if (steady && !holdingBreath) audio.playFocus();
+    holdingBreath = steady;
+    steadiness = THREE.MathUtils.damp(steadiness, steady ? 1 : 0, 16, dt);
+    phase += dt;
+    const t = phase;
+    const breath = Math.sin(1.65 * t) + 0.26 * Math.sin(2.89 * t + 1);
+    const amplitude = activeCue.swayFactor * (1 - 0.82 * steadiness) *
+      (0.0036 + power01 ** 2 * 0.0052 + Math.hypot(spinX, spinY) * 0.004);
+    swayYaw = enabled ? amplitude * (0.73 * breath + 0.23 * Math.sin(t * 4.8 + 2) +
+      0.09 * Math.sin(t * 43) + 0.06 * Math.sin(t * 63.1 + 1)) : 0;
+    swayPitch = enabled ? amplitude * (0.62 * Math.cos(t * 1.65) +
+      0.23 * Math.sin(t * 3.5) + 0.1 * Math.sin(t * 54)) : 0;
+    bob = enabled ? 0.003 * breath * (1 - 0.82 * steadiness) : 0;
+    focus.disabled = !enabled;
+    focus.setAttribute('aria-pressed', String(steady));
+    meter.style.transform = 'scaleX(' + focus01 + ')';
+    sway.textContent = Math.abs(THREE.MathUtils.radToDeg(swayYaw)).toFixed(2) + '°';
+  }
+
   // Orbit changes the desired orientation and zoom. The same framing pass
   // positions the render camera in every mode, including during handovers.
   const orbitCamera = camera.clone();
@@ -34,7 +72,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   orbit.saveState();
 
   function canPlay(state = rules.getState()) {
-    return !state.gameOver && !(state.mode === 'ai' && state.currentPlayer === 2) &&
+    return !replayActive && byId('cue-panel').hidden && !state.gameOver && !(state.mode === 'ai' && state.currentPlayer === 2) &&
       byId('help-modal').hidden && !strike && !physics.isMoving();
   }
 
@@ -79,11 +117,13 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   }
 
   function fire() {
-    if (canAim() && charge === null) onShoot(aimTarget, power01, spinX, spinY);
+    if (canAim() && charge === null) onShoot(effectiveAngle(), power01, spinX, spinY);
   }
 
   function cancelInput() {
     keys.clear();
+    focusPointer = null;
+    holdingBreath = false;
     charge = null;
     placement = null;
     const old = drag;
@@ -94,7 +134,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   function syncForNewTurn() {
     cancelInput();
     strike = null;
+    swayYaw = swayPitch = steadiness = bob = 0;
     const { isBreakShot } = rules.getState();
+    if (isBreakShot) focus01 = 1;
     setAimAngle(isBreakShot ? 0 : angleRad);
     power01 = isBreakShot ? 0.8 : 0.55;
     pullback = drawLength();
@@ -107,7 +149,10 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   }
 
   function triggerCueStrikeAnim(power, cb, immediate = false) {
-    if (strike) return;
+    if (strike?.cb) return;
+    // Latch the angle shown on the last aiming frame through impact.
+    setAimAngle(immediate ? angleRad : effectiveAngle());
+    swayYaw = 0;
     cancelInput();
     power01 = clamp(power, 0.05, 1);
     showPower();
@@ -115,7 +160,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const draw = drawLength();
     strike = {
       x, z, cb, elapsed: 0, duration: 0.145 - 0.04 * power01,
-      start: pullback, draw, settle: Math.abs(draw - pullback) * 0.3, angle: angleRad
+      start: pullback, draw, settle: Math.abs(draw - pullback) * 0.3
     };
     if (immediate) return contact();
   }
@@ -132,14 +177,6 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     return result;
   }
 
-  const cueMeshes = [];
-  sceneApi.cueGroup.traverse(mesh => {
-    if (!mesh.isMesh) return;
-    // Compile the alpha-capable shader before the first strike.
-    mesh.material.transparent = true;
-    cueMeshes.push(mesh);
-  });
-
   function updateStroke(dt) {
     if (!strike) {
       pullback = THREE.MathUtils.damp(pullback, drawLength(), 24, dt);
@@ -154,7 +191,6 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
         return 1;
       }
       const t = Math.min(1, (strike.elapsed - strike.settle) / strike.duration);
-      angleRad = strike.angle + wrap(aimTarget - strike.angle) * Easing.Quadratic.Out(t);
       pullback = strike.draw * (1 - t * t);
       if (t === 1) contact();
       return 1;
@@ -168,26 +204,23 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function positionCue(cue, visible, opacity) {
     const cueX = strike?.x ?? cue.x, cueZ = strike?.z ?? cue.z;
-    sceneApi.updateCue({ visible, cueX, cueZ, angleRad, pullback, spinX, spinY });
-    if (!visible) return;
-    const group = sceneApi.cueGroup;
-    // The scene's resting pose clamps the tip behind the ball. Keep its spin
-    // offsets but place the tip along the stroke axis relative to the sphere.
-    const dx = Math.cos(angleRad), dz = Math.sin(angleRad);
+    const angle = effectiveAngle();
+    sceneApi.updateCue({ x: cueX, z: cueZ, spinX, spinY }, angle, pullback, visible, opacity,
+      { yaw: 0, pitch: swayPitch, handX: swayYaw * 0.055, handY: swayPitch * 0.12 });
+    if (!visible || !sceneApi.cueGroup) return;
+    // Preserve the scene's tip offsets, lifting the bridge over a nearby rail
+    // and allowing the follow-through to pass the original centre of the ball.
+    const group = sceneApi.cueGroup, r = physics.getBallRadius();
+    const dx = Math.cos(angle), dz = Math.sin(angle);
     const side = (group.position.z - cueZ) * dx - (group.position.x - cueX) * dz;
-    const height = group.position.y - BALL_RADIUS;
-    const radius = Math.sqrt(Math.max(0, BALL_RADIUS ** 2 - side ** 2 - height ** 2));
+    const height = group.position.y - r;
+    const radius = Math.sqrt(Math.max(0, r * r - side * side - height * height));
     const x = cueX - dx * radius - dz * side, z = cueZ - dz * radius + dx * side;
-    // Raise the butt for a short bridge over the near cushion, especially on draw.
     const toRail = Math.min((HALF_W + Math.sign(dx) * x) / Math.abs(dx),
       (HALF_H + Math.sign(dz) * z) / Math.abs(dz));
     const slope = clamp((0.055 - group.position.y) / Math.max(0.06, toRail), -Math.tan(group.rotation.z), 0.48);
     group.rotation.z = -Math.atan(slope);
     group.position.set(x - dx * pullback, Math.max(0.008, group.position.y + pullback * slope), z - dz * pullback);
-    for (const mesh of cueMeshes) {
-      mesh.material.opacity = opacity;
-      mesh.castShadow = opacity > 0.5;
-    }
   }
 
   const ray = new THREE.Raycaster(), pointer = new THREE.Vector2();
@@ -203,8 +236,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function preview(e) {
     const p = project(e.clientX, e.clientY, 0);
+    const { kitchenOnly, dZoneOnly } = rules.getState();
     placement = p && {
-      x: p.x, z: p.z, valid: physics.canPlaceCueBall(p.x, p.z, rules.getState().kitchenOnly)
+      x: p.x, z: p.z, valid: physics.canPlaceCueBall(p.x, p.z, kitchenOnly, dZoneOnly)
     };
   }
 
@@ -214,17 +248,20 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const x = e.clientX, y = e.clientY;
     if (drag.place) {
       preview(e);
+    } else if (drag.el === canvas && cameraMode === CAMERA_MODES.FPV) {
+      setAimAngle(aimTarget + (x - drag.x) * (e.shiftKey || focusPointer !== null ? 0.00035 : 0.002));
     } else if (drag.el === canvas) {
+      const r = physics.getBallRadius();
       // Reproject both points with the same camera to exclude camera motion.
-      const a = project(drag.x, drag.y, BALL_RADIUS), b = project(x, y, BALL_RADIUS);
+      const a = project(drag.x, drag.y, r), b = project(x, y, r);
       const cue = physics.getBall(0);
       if (a && b) {
         const ax = a.x - cue.x, az = a.z - cue.z, bx = b.x - cue.x, bz = b.z - cue.z;
         const before = Math.hypot(ax, az), after = Math.hypot(bx, bz);
-        drag.fromCue ??= before <= BALL_RADIUS * 1.35;
-        if (drag.fromCue && after > BALL_RADIUS && !e.shiftKey) {
+        drag.fromCue ??= before <= r * 1.35;
+        if (drag.fromCue && after > r && !e.shiftKey) {
           setAimAngle(Math.atan2(bz, bx));
-        } else if (Math.min(before, after) > BALL_RADIUS) {
+        } else if (Math.min(before, after) > r) {
           const delta = Math.atan2(ax * bz - az * bx, ax * bx + az * bz);
           if (e.shiftKey) aimTarget = wrap(aimTarget + delta * 0.12);
           else setAimAngle(aimTarget + delta);
@@ -264,7 +301,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     bind(el, 'pointerup', e => {
       if (drag?.id !== e.pointerId) return;
       move(e);
-      if (drag?.place && placement?.valid && physics.placeCueBall(placement.x, placement.z)) {
+      const { kitchenOnly, dZoneOnly } = rules.getState();
+      if (drag?.place && placement?.valid && physics.placeCueBall(placement.x, placement.z, kitchenOnly, dZoneOnly)) {
         rules.consumeBallInHand();
         placement = null;
       }
@@ -277,15 +315,44 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   bind(canvas, 'pointerleave', () => { if (!drag) placement = null; });
   bind(center, 'click', () => { if (canAim()) setSpin(0, 0); });
   bind(shoot, 'click', fire);
+  bind(focus, 'pointerdown', e => {
+    if (!canAim() || e.button !== 0 || focusPointer !== null) return;
+    e.preventDefault();
+    focusPointer = e.pointerId;
+    focus.setPointerCapture(e.pointerId);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    bind(focus, type, e => { if (focusPointer === e.pointerId) focusPointer = null; });
+  }
+  bind(focus, 'contextmenu', e => e.preventDefault());
+  bind(focus, 'keydown', e => {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (canAim()) keys.add('Focus');
+    }
+  });
+  bind(focus, 'blur', () => keys.delete('Focus'));
   bind(window, 'pointerdown', audio.unlock);
   bind(window, 'pointerup', audio.unlock);
   bind(window, 'keydown', audio.unlock);
   bind(window, 'resize', showPower);
   bind(window, 'blur', cancelInput);
-  const turnKeys = { KeyA: -1, ArrowLeft: -1, KeyD: 1, ArrowRight: 1 };
+  const turnKeys = { KeyQ: -1, KeyE: 1, KeyA: -1, ArrowLeft: -1, KeyD: 1, ArrowRight: 1 };
   bind(window, 'keydown', e => {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('select,input,textarea,[contenteditable]')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('select,input,textarea,[contenteditable]')) return;
     if (!canAim()) return;
+    if ((e.target === pad || e.target === bar) && e.code.startsWith('Arrow')) {
+      e.preventDefault();
+      const delta = ['ArrowLeft', 'ArrowDown'].includes(e.code) ? -1 : 1;
+      if (e.target === pad) {
+        const horizontal = e.code === 'ArrowLeft' || e.code === 'ArrowRight';
+        setSpin(spinX + (horizontal ? delta * 0.05 : 0), spinY + (horizontal ? 0 : delta * 0.05));
+      } else {
+        power01 = clamp(power01 + delta * 0.01, 0.05, 1);
+        showPower();
+      }
+      return;
+    }
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') keys.add(e.code);
     if (e.code !== 'Space' && !turnKeys[e.code]) return;
     e.preventDefault();
@@ -301,6 +368,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   });
   bind(window, 'keyup', e => {
     keys.delete(e.code);
+    if (e.code === 'Space' || e.code === 'Enter') keys.delete('Focus');
     if (e.code === 'Space' && charge !== null) {
       e.preventDefault();
       charge = null;
@@ -308,6 +376,13 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     }
   });
 
+  // Half-extents of rails, cabinet and inset feet, with clearance for trim.
+  const tableBounds = [
+    [HALF_W + 0.14, HALF_H + 0.14, 0.065],
+    [HALF_W + 0.14, HALF_H + 0.14, -0.16],
+    [HALF_W + 0.108, HALF_H + 0.108, -0.31],
+    [HALF_W * 0.9 + 0.08, HALF_H * 0.9 + 0.08, -0.81]
+  ];
   let usableHeight = 1;
   function setViewport(width, height, top, bottom) {
     // Place the optical centre between the HUD edges. Raycaster uses this
@@ -333,9 +408,10 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       };
     }
     const follow = view === 'follow';
-    const weight = cue.dropping || cue.pocketed ? 0 : follow ? 0.035 : 0.1;
+    const weight = cue.dropping || cue.pocketed ? 0 : follow ? 0.02 : 0.05;
     return {
-      yaw: angleRad, elevation: follow ? 0.89 : 0.73, zoom: follow ? 1.085 : 1.02,
+      yaw: angleRad - (view !== CAMERA_MODES.FPV && camera.aspect > 1.2 ? Math.PI / 2 : 0),
+      elevation: follow ? 0.97 : 0.82, zoom: follow ? 1.075 : 1.025,
       x: cue.x * weight, z: cue.z * weight
     };
   }
@@ -351,7 +427,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function updateCamera(dt, cue, moving, inHand) {
     time += dt * 1000;
-    const view = cameraMode !== 'aim' ? cameraMode : inHand ? 'top' : moving ? 'follow' : 'aim';
+    const tracksCue = cameraMode === CAMERA_MODES.AIM || cameraMode === CAMERA_MODES.FPV;
+    const view = inHand ? 'top' : tracksCue && moving ? 'follow' : cameraMode;
     if (view !== lastView && pose) {
       blend?.tween.stop();
       const fraction = { t: 0 };
@@ -360,16 +437,17 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       blend = { from: { ...pose }, fraction, tween };
     }
     lastView = view;
-    orbit.enabled = view === 'free' && !blend && !inHand && byId('help-modal').hidden;
+    orbit.enabled = view === 'free' && !blend && !inHand && byId('help-modal').hidden && byId('cue-panel').hidden;
     if (orbit.enabled) orbit.update(dt);
     if (drag?.fromCue && !blend) return;
 
     const goal = desiredPose(view, cue);
+    goal.fpv = view === CAMERA_MODES.FPV ? 1 : 0;
     if (!pose) pose = { ...goal };
     blend?.tween.update(time);
     const start = blend?.from ?? pose;
     const factor = blend?.fraction.t ?? (1 - Math.exp(-dt * (moving ? 5 : 13)));
-    for (const key of ['x', 'z', 'elevation', 'zoom']) {
+    for (const key of ['x', 'z', 'elevation', 'zoom', 'fpv']) {
       pose[key] = THREE.MathUtils.lerp(start[key], goal[key], factor);
     }
     // Unwrap against the previous goal when the player crosses +/- pi mid-tween.
@@ -384,31 +462,65 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const dx = Math.cos(pose.yaw), dz = Math.sin(pose.yaw);
     const sin = Math.sin(pose.elevation), cos = Math.cos(pose.elevation);
     const tan = Math.tan(camera.fov * Math.PI / 360);
-    const w = HALF_W + 0.14, h = HALF_H + 0.14;
-    const depth = Math.abs(dx) * w + Math.abs(dz) * h;
-    const bias = depth * Math.min(0.32, usableHeight * tan * cos / sin);
-    const x = pose.x - dx * bias, z = pose.z - dz * bias;
-    let fit = 0;
-    for (const u of [-w - x, w - x]) for (const v of [-h - z, h - z]) {
-      const along = u * dx + v * dz;
-      const horizontal = Math.abs(v * dx - u * dz) / (camera.aspect * 0.94);
-      const vertical = (Math.abs(along * sin) + 0.05 * cos) / usableHeight;
-      fit = Math.max(fit, Math.max(horizontal, vertical) / tan - along * cos + 0.05 * sin);
+    const r = physics.getBallRadius();
+    const vertical = tan * usableHeight;
+    const horizontal = tan * camera.aspect * 0.94;
+    // Solve the two vertical frustum constraints separately. Moving the look
+    // point toward the near rail leaves room for the feet below the cloth.
+    let upper = -Infinity, lower = -Infinity, side = 0;
+    for (const [w, h, y] of tableBounds) {
+      const dy = y - r;
+      for (const u of [-w - pose.x, w - pose.x]) for (const v of [-h - pose.z, h - pose.z]) {
+        const along = u * dx + v * dz;
+        const up = (along * sin + dy * cos) / vertical;
+        const depth = along * cos - dy * sin;
+        upper = Math.max(upper, up - depth);
+        lower = Math.max(lower, -up - depth);
+        side = Math.max(side, Math.abs(v * dx - u * dz) / horizontal - depth);
+      }
     }
+    const bias = (lower - upper) * vertical / (2 * sin);
+    const x = pose.x - dx * bias, z = pose.z - dz * bias;
+    const fit = Math.max(side, (upper + lower) / 2) - bias * cos;
     const targetDistance = fit * pose.zoom;
     distance = Math.max(fit, THREE.MathUtils.damp(distance ?? targetDistance, targetDistance, 16, dt));
-    camera.position.set(x - dx * distance * cos, BALL_RADIUS + distance * sin, z - dz * distance * cos);
-    camera.lookAt(x, BALL_RADIUS, z);
+    camera.position.set(x - dx * distance * cos, r + distance * sin, z - dz * distance * cos);
+    lookAt.set(x, r, z);
+    if (pose.fpv > 0) {
+      if (view === CAMERA_MODES.FPV) {
+        const fx = Math.cos(angleRad), fz = Math.sin(angleRad);
+        eye.set(cue.x - 0.68 * fx, r + 0.145 + bob, cue.z - 0.68 * fz);
+        target.set(cue.x + fx * 0.31, r + swayPitch * 0.12, cue.z + fz * 0.31);
+      }
+      camera.position.lerp(eye, pose.fpv);
+      // Keep a world-space point on the cloth in frame throughout the descent.
+      lookAt.lerp(target, pose.fpv);
+    }
+    camera.lookAt(lookAt);
+  }
+
+  const eye = new THREE.Vector3(), target = new THREE.Vector3();
+  const lookAt = new THREE.Vector3();
+
+  function setReplayActive(active) {
+    replayActive = active;
+    if (!active) return;
+    cancelInput();
+    orbit.enabled = false;
+    sceneApi.updateCue(physics.getBall(0), 0, 0, false, 0);
+    sceneApi.updateAim(null, false, activeCue);
+    sceneApi.updatePlacementRing(0, 0, false, false);
   }
 
   function update(dt) {
+    if (replayActive) return;
     const state = rules.getState();
     const enabled = canPlay(state) && !state.ballInHand;
-    if (!enabled && (keys.size || charge !== null || (drag && !drag.place))) cancelInput();
+    if (!enabled && (focusPointer !== null || keys.size || charge !== null || (drag && !drag.place))) cancelInput();
     shoot.disabled = !enabled || charge !== null;
     center.disabled = !enabled;
     if (enabled && keys.size) {
-      const fine = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      const fine = shiftDown() || focusPointer !== null;
       for (const key of keys) {
         if (turnKeys[key]) aimTarget = wrap(aimTarget + turnKeys[key] * dt * (fine ? 0.13 : 1.5));
       }
@@ -419,11 +531,12 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       showPower();
     }
     if (!strike) angleRad = wrap(angleRad + wrap(aimTarget - angleRad) * (1 - Math.exp(-36 * dt)));
+    updateBreath(dt, enabled);
     const opacity = updateStroke(dt);
     const cue = physics.getBall(0), moving = physics.isMoving();
     const guide = !strike && !moving && !state.gameOver && !state.ballInHand && !cue.pocketed;
     positionCue(cue, guide || !!strike, opacity);
-    sceneApi.updateAim(guide ? physics.raycastAim(angleRad) : null, guide);
+    sceneApi.updateAim(guide ? physics.raycastAim(effectiveAngle()) : null, guide, activeCue);
     sceneApi.updatePlacementRing(placement?.x ?? 0, placement?.z ?? 0,
       !!placement?.valid, state.ballInHand && !!placement);
     updateCamera(dt, cue, moving, state.ballInHand);
@@ -437,10 +550,14 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     bar.style.touchAction = pad.style.touchAction = '';
   }
 
+  setCue(activeCue.id);
   syncForNewTurn();
   return {
+    setCue, getCueId: () => activeCue.id, setReplayActive,
     update, setViewport, setCameraMode, getCameraMode: () => cameraMode, setAimAngle,
-    getAimState: () => ({ angleRad, power01, spinX, spinY, striking: !!strike?.cb }),
+    getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch,
+      swayDeg: THREE.MathUtils.radToDeg(swayYaw), focus01, holdingBreath,
+      power01, spinX, spinY, cueId: activeCue.id, striking: !!strike?.cb }),
     triggerCueStrikeAnim, syncForNewTurn, dispose
   };
 }

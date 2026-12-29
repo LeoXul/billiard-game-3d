@@ -1,8 +1,46 @@
-// Procedural photorealistic textures & studio PMREM environment for 3D American 8-Ball Billiards.
+// Procedural photorealistic textures & studio PMREM environment for 3D Billiards (8-Ball & Snooker).
 // Zero external URLs, zero CDN fonts, 100% locally generated CanvasTextures.
 
 import * as THREE from 'three';
-import { BALL_COLORS } from './config.js';
+import * as CFG from './config.js';
+
+const TABLE_W = CFG.TABLE_W ?? 2.24;
+const TABLE_H = CFG.TABLE_H ?? 1.12;
+const HALF_W = CFG.HALF_W ?? TABLE_W / 2;
+const HALF_H = CFG.HALF_H ?? TABLE_H / 2;
+const HEAD_STRING_X = CFG.HEAD_STRING_X ?? -0.56;
+const CUE_START = CFG.CUE_START ?? { x: -0.56, z: 0 };
+const FOOT_SPOT = CFG.FOOT_SPOT ?? { x: 0.56, z: 0 };
+const SNOOKER_BAULK_X = CFG.SNOOKER_BAULK_X ?? -0.64;
+const SNOOKER_D_RADIUS = CFG.SNOOKER_D_RADIUS ?? 0.185;
+const SNOOKER_SPOTS = CFG.SNOOKER_SPOTS ?? {
+  yellow: { x: SNOOKER_BAULK_X, z:  SNOOKER_D_RADIUS },
+  green:  { x: SNOOKER_BAULK_X, z: -SNOOKER_D_RADIUS },
+  brown:  { x: SNOOKER_BAULK_X, z:  0 },
+  blue:   { x: 0,               z:  0 },
+  pink:   { x: 0.52,            z:  0 },
+  black:  { x: 0.92,            z:  0 },
+};
+
+const DEFAULT_BALL_COLORS = {
+  0:  '#f4f1e8',
+  1:  '#e8b923',
+  2:  '#1d4ed8',
+  3:  '#dc2626',
+  4:  '#6d28d9',
+  5:  '#ea580c',
+  6:  '#15803d',
+  7:  '#881337',
+  8:  '#0b0c0e',
+  9:  '#e8b923',
+  10: '#1d4ed8',
+  11: '#dc2626',
+  12: '#6d28d9',
+  13: '#ea580c',
+  14: '#15803d',
+  15: '#881337',
+};
+const BALL_COLORS = CFG.BALL_COLORS ?? DEFAULT_BALL_COLORS;
 
 function hash2(x, y) {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
@@ -45,13 +83,13 @@ function drawCrispEight(ctx, cx, cy, scale = 1.0) {
 
   ctx.fillStyle = '#09090b';
   ctx.beginPath();
-  ctx.ellipse(0, -17.5, 20.5, 19.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, -17.5, 20.8, 19.4, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.beginPath();
-  ctx.ellipse(0, 17.0, 24.2, 22.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 17.0, 24.4, 22.4, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#f5efe0';
+  ctx.fillStyle = '#f7f1e3';
   ctx.beginPath();
   ctx.ellipse(0, -17.5, 9.2, 8.6, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -64,25 +102,98 @@ function drawCrispEight(ctx, cx, cy, scale = 1.0) {
 
 // Rich Aramith phenolic resin hues calibrated to BALL_COLORS
 const PHENOLIC_PALETTE = {
-  1:  '#e8b41c',
-  2:  '#1746b8',
-  3:  '#cc2020',
-  4:  '#55209e',
-  5:  '#e05310',
-  6:  '#136e36',
-  7:  '#78142b',
+  1:  '#eab71c',
+  2:  '#1848be',
+  3:  '#cf1f1f',
+  4:  '#5821a4',
+  5:  '#e45510',
+  6:  '#127238',
+  7:  '#7c142d',
   8:  '#07080a',
-  9:  '#e8b41c',
-  10: '#1746b8',
-  11: '#cc2020',
-  12: '#55209e',
-  13: '#e05310',
-  14: '#136e36',
-  15: '#78142b',
+  9:  '#eab71c',
+  10: '#1848be',
+  11: '#cf1f1f',
+  12: '#5821a4',
+  13: '#e45510',
+  14: '#127238',
+  15: '#7c142d',
 };
 
+// Authentic Aramith Tournament Snooker phenolic hues (0..21)
+const SNOOKER_PHENOLIC_PALETTE = {
+  0:  '#f6f1e4', // Cue ball ivory
+  red: '#b4101a', // 1..15 deep tournament crimson red
+  16: '#eec114', // Yellow (2 pts)
+  17: '#0e783a', // Emerald green (3 pts)
+  18: '#743b18', // Rich chestnut brown (4 pts)
+  19: '#164cc4', // Royal blue (5 pts)
+  20: '#ee6392', // Vibrant tournament pink (6 pts)
+  21: '#0a0b0e', // Obsidian black (7 pts)
+};
+
+// Render an equirectangular spherical 6-dot cue ball texture (Aramith Pro-Cup / Snooker)
+function paintSphericalSixDotCue(ctx, w, h, spotRad, dotRgb, dotStrength = 1.0) {
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+
+  // Slightly tilted orthonormal octahedron so dots are immediately legible and show spin cleanly
+  const ax1 = new THREE.Vector3(0.88, 0.34, 0.33).normalize();
+  const tmp = new THREE.Vector3(-0.32, 0.92, -0.22).normalize();
+  const ax3 = new THREE.Vector3().crossVectors(ax1, tmp).normalize();
+  const ax2 = new THREE.Vector3().crossVectors(ax3, ax1).normalize();
+  const axes = [ax1, ax2, ax3];
+
+  const edgeSoft = 0.011;
+  const cosInner = Math.cos(spotRad - edgeSoft);
+  const cosOuter = Math.cos(spotRad + edgeSoft);
+
+  for (let y = 0; y < h; y++) {
+    const phi = ((y + 0.5) / h) * Math.PI;
+    const sinPhi = Math.sin(phi);
+    const py = Math.cos(phi);
+    // Subtle porcelain-ivory phenolic warmth gradient
+    const shade = 1.0 - (y / h) * 0.028;
+    const baseR = 248 * shade;
+    const baseG = 242 * shade;
+    const baseB = 229 * shade;
+
+    for (let x = 0; x < w; x++) {
+      const theta = ((x + 0.5) / w) * Math.PI * 2;
+      const px = sinPhi * Math.cos(theta);
+      const pz = sinPhi * Math.sin(theta);
+
+      let maxAbsDot = 0;
+      for (let k = 0; k < 3; k++) {
+        const a = axes[k];
+        const ad = Math.abs(px * a.x + py * a.y + pz * a.z);
+        if (ad > maxAbsDot) maxAbsDot = ad;
+      }
+
+      let r = baseR;
+      let g = baseG;
+      let b = baseB;
+
+      if (maxAbsDot > cosOuter) {
+        let t = (maxAbsDot - cosOuter) / (cosInner - cosOuter);
+        t = Math.max(0, Math.min(1, t));
+        t = t * t * (3 - 2 * t) * dotStrength;
+        r = baseR * (1 - t) + dotRgb[0] * t;
+        g = baseG * (1 - t) + dotRgb[1] * t;
+        b = baseB * (1 - t) + dotRgb[2] * t;
+      }
+
+      const idx = (y * w + x) * 4;
+      d[idx] = Math.round(r);
+      d[idx + 1] = Math.round(g);
+      d[idx + 2] = Math.round(b);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 // ---------------------------------------------------------------------------
-// 1. Aramith Phenolic Resin Pool Ball Textures
+// 1. Aramith Phenolic Resin Pool Ball Textures (High-Res Anti-Aliased Medallions)
 //    0 = Pro-Cup 6-Red-Dot Cue Ball, 1-7 = Solids, 8 = Black-8, 9-15 = Stripes
 // ---------------------------------------------------------------------------
 export function createBallTexture(num) {
@@ -92,72 +203,14 @@ export function createBallTexture(num) {
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
-  const ivoryBase = '#f6f0e2';
-  const ivoryCircle = '#f5efe0';
+  const ivoryBase = '#f7f1e3';
+  const ivoryCircle = '#f6f0e1';
 
   if (num === 0) {
-    // Aramith Pro-Cup measles cue ball: warm porcelain-ivory resin with 6 exact spherical
-    // orthogonal crimson orientation dots (slightly tilted orthonormal octahedron so dots
-    // are immediately legible at rest and vividly show topspin, backspin, and sidespin).
-    const img = ctx.createImageData(w, h);
-    const d = img.data;
-
-    // Orthonormal 3-axis basis tilted slightly from world axes so spots avoid the zenith highlight
-    const ax1 = new THREE.Vector3(0.88, 0.34, 0.33).normalize();
-    const tmp = new THREE.Vector3(-0.32, 0.92, -0.22).normalize();
-    const ax3 = new THREE.Vector3().crossVectors(ax1, tmp).normalize();
-    const ax2 = new THREE.Vector3().crossVectors(ax3, ax1).normalize();
-    const axes = [ax1, ax2, ax3];
-
-    const spotRad = 0.168; // ~9.6mm authentic Pro-Cup dot diameter on a 57.15mm ball
-    const edgeSoft = 0.012;
-    const cosInner = Math.cos(spotRad - edgeSoft);
-    const cosOuter = Math.cos(spotRad + edgeSoft);
-
-    for (let y = 0; y < h; y++) {
-      const phi = ((y + 0.5) / h) * Math.PI;
-      const sinPhi = Math.sin(phi);
-      const py = Math.cos(phi);
-      // Subtle organic phenolic ivory warmth from top to bottom
-      const shade = 1.0 - (y / h) * 0.032;
-      const baseR = 247 * shade;
-      const baseG = 241 * shade;
-      const baseB = 228 * shade;
-
-      for (let x = 0; x < w; x++) {
-        const theta = ((x + 0.5) / w) * Math.PI * 2;
-        const px = sinPhi * Math.cos(theta);
-        const pz = sinPhi * Math.sin(theta);
-
-        let maxAbsDot = 0;
-        for (let k = 0; k < 3; k++) {
-          const a = axes[k];
-          const ad = Math.abs(px * a.x + py * a.y + pz * a.z);
-          if (ad > maxAbsDot) maxAbsDot = ad;
-        }
-
-        let r = baseR;
-        let g = baseG;
-        let b = baseB;
-
-        if (maxAbsDot > cosOuter) {
-          let t = (maxAbsDot - cosOuter) / (cosInner - cosOuter);
-          t = Math.max(0, Math.min(1, t));
-          t = t * t * (3 - 2 * t);
-          r = baseR * (1 - t) + 194 * t;
-          g = baseG * (1 - t) + 22 * t;
-          b = baseB * (1 - t) + 28 * t;
-        }
-
-        const idx = (y * w + x) * 4;
-        d[idx] = Math.round(r);
-        d[idx + 1] = Math.round(g);
-        d[idx + 2] = Math.round(b);
-        d[idx + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
+    paintSphericalSixDotCue(ctx, w, h, 0.165, [196, 22, 28], 1.0);
   } else {
     const isStripe = num >= 9;
     const baseColor = PHENOLIC_PALETTE[num] || BALL_COLORS[num] || '#141416';
@@ -167,87 +220,97 @@ export function createBallTexture(num) {
       ctx.fillStyle = ivoryBase;
       ctx.fillRect(0, 0, w, h);
 
-      const stripeTop = Math.round(h * 0.225);
-      const stripeH = Math.round(h * 0.55);
+      // Subtle ivory pole shading for phenolic depth
+      const poleGrad = ctx.createLinearGradient(0, 0, 0, h);
+      poleGrad.addColorStop(0.0, 'rgba(255, 252, 244, 0.08)');
+      poleGrad.addColorStop(0.22, 'rgba(180, 168, 145, 0.04)');
+      poleGrad.addColorStop(0.78, 'rgba(180, 168, 145, 0.05)');
+      poleGrad.addColorStop(1.0, 'rgba(140, 128, 108, 0.10)');
+      ctx.fillStyle = poleGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      const stripeTop = Math.round(h * 0.222);
+      const stripeH = Math.round(h * 0.556);
       ctx.fillStyle = baseColor;
       ctx.fillRect(0, stripeTop, w, stripeH);
 
       // Subtle depth variation across phenolic color band
       const bandGrad = ctx.createLinearGradient(0, stripeTop, 0, stripeTop + stripeH);
-      bandGrad.addColorStop(0.0, 'rgba(0, 0, 0, 0.10)');
-      bandGrad.addColorStop(0.12, 'rgba(255, 255, 255, 0.05)');
+      bandGrad.addColorStop(0.0, 'rgba(0, 0, 0, 0.11)');
+      bandGrad.addColorStop(0.10, 'rgba(255, 255, 255, 0.06)');
       bandGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.0)');
-      bandGrad.addColorStop(0.88, 'rgba(255, 255, 255, 0.04)');
-      bandGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.12)');
+      bandGrad.addColorStop(0.90, 'rgba(255, 255, 255, 0.04)');
+      bandGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.13)');
       ctx.fillStyle = bandGrad;
       ctx.fillRect(0, stripeTop, w, stripeH);
 
-      // Crisp clean stripe borders
-      ctx.fillStyle = 'rgba(22, 16, 12, 0.22)';
-      ctx.fillRect(0, stripeTop, w, 2);
-      ctx.fillRect(0, stripeTop + stripeH - 2, w, 2);
-      ctx.fillStyle = 'rgba(255, 252, 245, 0.35)';
-      ctx.fillRect(0, stripeTop - 1.5, w, 1.5);
-      ctx.fillRect(0, stripeTop + stripeH, w, 1.5);
+      // Razor-crisp anti-aliased stripe borders
+      ctx.fillStyle = 'rgba(20, 14, 10, 0.20)';
+      ctx.fillRect(0, stripeTop, w, 1.5);
+      ctx.fillRect(0, stripeTop + stripeH - 1.5, w, 1.5);
+      ctx.fillStyle = 'rgba(255, 252, 245, 0.40)';
+      ctx.fillRect(0, stripeTop - 1.2, w, 1.2);
+      ctx.fillRect(0, stripeTop + stripeH, w, 1.2);
     } else {
       ctx.fillStyle = baseColor;
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle phenolic tonal depth
+      // Subtle phenolic resin depth
       const depthGrad = ctx.createLinearGradient(0, 0, 0, h);
-      depthGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.04)');
-      depthGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0.0)');
-      depthGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.08)');
+      depthGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.05)');
+      depthGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.0)');
+      depthGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.10)');
       ctx.fillStyle = depthGrad;
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Opposite-hemisphere warm-ivory cream medallions (u = 0.25, u = 0.75)
+    // Opposite-hemisphere high-res anti-aliased warm-ivory cream medallions (u = 0.25, u = 0.75)
+    // Equirectangular projection stretches longitude by ~1.0 at equator (cos(0)=1);
+    // rendering medallions via clean vector arcs & centered typography yields crisp results.
     const centers = [w * 0.25, w * 0.75];
-    const circleR = num === 8 ? 82 : 70;
+    const circleR = num === 8 ? 82 : 71;
 
     for (const cx of centers) {
       const cy = h * 0.5;
       ctx.save();
 
-      // Subtle phenolic ring border around medallion
+      // Subtle crisp outer bevel seam around medallion
       ctx.beginPath();
-      ctx.arc(cx, cy, circleR + 1.8, 0, Math.PI * 2);
-      ctx.fillStyle = num === 8 ? 'rgba(245, 239, 224, 0.18)' : 'rgba(0, 0, 0, 0.18)';
+      ctx.arc(cx, cy, circleR + 2.0, 0, Math.PI * 2);
+      ctx.fillStyle = num === 8 ? 'rgba(248, 242, 228, 0.22)' : 'rgba(0, 0, 0, 0.20)';
       ctx.fill();
 
-      // Warm-ivory cream circle
-      const medGrad = ctx.createRadialGradient(cx - 10, cy - 10, 6, cx, cy, circleR);
-      medGrad.addColorStop(0.0, '#fbf7ec');
-      medGrad.addColorStop(0.75, ivoryCircle);
-      medGrad.addColorStop(1.0, '#ebe3cf');
+      // Warm-ivory cream medallion disk
+      const medGrad = ctx.createRadialGradient(cx - 12, cy - 12, 4, cx, cy, circleR);
+      medGrad.addColorStop(0.0, '#fcf8ee');
+      medGrad.addColorStop(0.76, ivoryCircle);
+      medGrad.addColorStop(1.0, '#e8e0cb');
       ctx.beginPath();
       ctx.arc(cx, cy, circleR, 0, Math.PI * 2);
       ctx.fillStyle = medGrad;
       ctx.fill();
 
-      // Fine Aramith hairline accent ring inside medallion on numbered balls
+      // Fine Aramith hairline accent ring inside medallion
       ctx.beginPath();
-      ctx.arc(cx, cy, circleR - 3.5, 0, Math.PI * 2);
-      ctx.strokeStyle = num === 8 ? 'rgba(12, 12, 14, 0.08)' : 'rgba(20, 18, 16, 0.10)';
-      ctx.lineWidth = 1.4;
+      ctx.arc(cx, cy, circleR - 3.6, 0, Math.PI * 2);
+      ctx.strokeStyle = num === 8 ? 'rgba(12, 12, 14, 0.12)' : 'rgba(22, 18, 15, 0.13)';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
 
       if (num === 8) {
         drawCrispEight(ctx, cx, cy, 1.24);
       } else {
-        ctx.fillStyle = '#0b0c0e';
+        ctx.fillStyle = '#0a0b0d';
         const isTwoDigit = num >= 10;
-        const fontSize = isTwoDigit ? 72 : 88;
+        const fontSize = isTwoDigit ? 74 : 90;
         ctx.font = `800 ${fontSize}px "Helvetica Neue", Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
         if (isTwoDigit) {
-          // Slightly tighten kerning for 10–15 so both digits stay comfortably centered
           ctx.save();
           ctx.translate(cx, cy + 2);
-          ctx.scale(0.90, 1.0);
+          ctx.scale(0.88, 1.0);
           ctx.fillText(String(num), 0, 0);
           ctx.restore();
         } else {
@@ -256,8 +319,10 @@ export function createBallTexture(num) {
 
         // Authentic tournament bar under 6 and 9
         if (num === 6 || num === 9) {
-          ctx.fillStyle = '#0b0c0e';
-          ctx.fillRect(cx - 19, cy + 41, 38, 5.5);
+          ctx.fillStyle = '#0a0b0d';
+          ctx.beginPath();
+          ctx.roundRect ? ctx.roundRect(cx - 20, cy + 40, 40, 5.5, 2) : ctx.rect(cx - 20, cy + 40, 40, 5.5);
+          ctx.fill();
         }
       }
       ctx.restore();
@@ -267,7 +332,88 @@ export function createBallTexture(num) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Authentic High-Gloss Unnumbered Phenolic Snooker Ball Textures (IDs 0..21)
+//     0 = Cue ball (6 subtle red dots), 1-15 = Deep crimson red,
+//     16 = Yellow, 17 = Green, 18 = Brown, 19 = Blue, 20 = Pink, 21 = Black
+// ---------------------------------------------------------------------------
+let cachedSnookerRedTex = null;
+
+export function createSnookerBallTexture(id) {
+  if (id >= 1 && id <= 15 && cachedSnookerRedTex) {
+    return cachedSnookerRedTex;
+  }
+
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  if (id === 0) {
+    // Authentic Aramith Tournament Snooker cue ball: porcelain ivory with 6 subtle crimson dots
+    paintSphericalSixDotCue(ctx, w, h, 0.118, [186, 28, 34], 0.88);
+  } else {
+    const isRed = id >= 1 && id <= 15;
+    const infoColor = CFG.SNOOKER_BALL_INFO?.[id]?.color;
+    const baseHex = isRed
+      ? SNOOKER_PHENOLIC_PALETTE.red
+      : (SNOOKER_PHENOLIC_PALETTE[id] || infoColor || '#b4101a');
+
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, w, h);
+
+    // Rich phenolic subsurface tonal gradient + subtle organic resin micro-depth
+    const depthGrad = ctx.createLinearGradient(0, 0, 0, h);
+    if (id === 21) {
+      // Obsidian black with whisper-subtle warm sheen so highlights read deeply
+      depthGrad.addColorStop(0.0, 'rgba(255, 248, 236, 0.045)');
+      depthGrad.addColorStop(0.5, 'rgba(18, 20, 24, 0.0)');
+      depthGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.18)');
+    } else {
+      depthGrad.addColorStop(0.0, 'rgba(255, 252, 242, 0.08)');
+      depthGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.0)');
+      depthGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.14)');
+    }
+    ctx.fillStyle = depthGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle organic resin translucency mottling (avoids flat single-color CG look)
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const seedOffset = (isRed ? 1 : id) * 13.7;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const n = fbm2D(x * 0.022 + seedOffset, y * 0.022, 2) - 0.5;
+        const delta = n * (id === 21 ? 5 : 10);
+        const idx = (y * w + x) * 4;
+        d[idx]     = Math.max(0, Math.min(255, Math.round(d[idx] + delta)));
+        d[idx + 1] = Math.max(0, Math.min(255, Math.round(d[idx + 1] + delta * 0.85)));
+        d[idx + 2] = Math.max(0, Math.min(255, Math.round(d[idx + 2] + delta * 0.8)));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+
+  if (id >= 1 && id <= 15) {
+    cachedSnookerRedTex = tex;
+  }
   return tex;
 }
 
@@ -313,15 +459,39 @@ export function createLacquerScratchMap(intensity = 0.65) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Simonis 860 Worsted-Wool Emerald Baize Textures
-//    - bedMap (2048x1024, repeat 1x1): directional worsted weave, subtle overhead
-//      3-shade light pool, faint chalk dust smudges, head-string & foot-spot wear,
-//      and subtle cushion-edge ambient occlusion.
-//    - map (512x512, tiled): matching emerald worsted cloth for cushions & jaws.
-//    - normalMap / bumpMap / roughnessMap (512x512, high-freq tiled micro-weave).
+// 3. UPGRADED Tactile Worsted-Wool Baize Textures (8-Ball Simonis 860 & Strachan Snooker)
+//    Unmistakable worsted-wool FUZZ / NAP:
+//    - High-frequency procedural wool fibers + directional nap diffuse
+//    - Detailed micro-fiber normalMap + bumpMap + subtle roughnessMap
+//    - '8ball': Simonis 860 tournament emerald + head string & foot spot
+//    - 'snooker': Strachan West-of-England emerald baize + crisp white baulk line
+//      at SNOOKER_BAULK_X + semi-circle D-zone + 6 color spot markers
 // ---------------------------------------------------------------------------
-export function createFeltTextures() {
-  // --- A. High-frequency tiled worsted-twill micro-weave (512x512) ---
+function drawChalkedLine(ctx, x0, y0, x1, y1, width, alpha = 0.74) {
+  ctx.save();
+  // Soft wool-fiber chalk bleed halo
+  ctx.strokeStyle = `rgba(224, 242, 232, ${(alpha * 0.24).toFixed(3)})`;
+  ctx.lineWidth = width + 2.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+
+  // Core crisp tailor-chalk baize line
+  ctx.strokeStyle = `rgba(238, 248, 242, ${alpha.toFixed(3)})`;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function createClothTextures(variant = '8ball') {
+  const isSnooker = variant === 'snooker';
+
+  // --- A. High-frequency tiled worsted-wool fuzz & twill micro-weave (512x512) ---
   const tile = 512;
   const tileColorCanvas = document.createElement('canvas');
   tileColorCanvas.width = tile;
@@ -343,63 +513,129 @@ export function createFeltTextures() {
   roughCanvas.height = tile;
   const rCtx = roughCanvas.getContext('2d');
 
+  // Pre-build a dense procedural wool-fiber tuft field on a height scratch canvas
+  // so individual curved wool hairs contribute directly to diffuse, normalMap, bumpMap & roughnessMap!
+  const fiberCanvas = document.createElement('canvas');
+  fiberCanvas.width = tile;
+  fiberCanvas.height = tile;
+  const fCtx = fiberCanvas.getContext('2d');
+  fCtx.fillStyle = '#808080';
+  fCtx.fillRect(0, 0, tile, tile);
+
+  // Tileable wrapped wool micro-hairs (oriented mainly along directional X nap with natural curl)
+  const fiberCount = isSnooker ? 3200 : 2800;
+  for (let i = 0; i < fiberCount; i++) {
+    const fx = hash2(i, 1.13) * tile;
+    const fy = hash2(i, 2.71) * tile;
+    const len = 3.5 + hash2(i, 4.39) * (isSnooker ? 9.5 : 8.0);
+    // Directional brushed nap with organic fibrous curl
+    const ang = (hash2(i, 6.17) - 0.5) * (isSnooker ? 0.58 : 0.78);
+    const curl = (hash2(i, 8.93) - 0.5) * 3.0;
+    const bright = hash2(i, 11.41) > 0.44;
+    const v = bright ? Math.round(178 + hash2(i, 14.2) * 72) : Math.round(40 + hash2(i, 14.2) * 58);
+    const a = 0.24 + hash2(i, 17.8) * 0.34;
+    fCtx.strokeStyle = `rgba(${v}, ${v}, ${v}, ${a.toFixed(3)})`;
+    fCtx.lineWidth = 0.75 + hash2(i, 19.6) * 0.95;
+
+    const ex = fx + Math.cos(ang) * len;
+    const ey = fy + Math.sin(ang) * len;
+    const mx = (fx + ex) * 0.5;
+    const my = (fy + ey) * 0.5 + curl;
+
+    // Wrap edges cleanly for seamless repeat tiling
+    for (let ox = -1; ox <= 1; ox++) {
+      if (ox === -1 && Math.max(fx, ex) < tile - 14) continue;
+      if (ox === 1 && Math.min(fx, ex) > 14) continue;
+      for (let oy = -1; oy <= 1; oy++) {
+        if (oy === -1 && Math.max(fy, ey) < tile - 14) continue;
+        if (oy === 1 && Math.min(fy, ey) > 14) continue;
+        fCtx.beginPath();
+        fCtx.moveTo(fx + ox * tile, fy + oy * tile);
+        fCtx.quadraticCurveTo(mx + ox * tile, my + oy * tile, ex + ox * tile, ey + oy * tile);
+        fCtx.stroke();
+      }
+    }
+  }
+  const fiberPixels = fCtx.getImageData(0, 0, tile, tile).data;
+
   const tcImg = tcCtx.createImageData(tile, tile);
   const bImg = bCtx.createImageData(tile, tile);
   const nImg = nCtx.createImageData(tile, tile);
   const rImg = rCtx.createImageData(tile, tile);
   const heightField = new Float32Array(tile * tile);
 
+  // Base baize color calibration:
+  // '8ball' = classic Simonis 860 tournament green
+  // 'snooker' = rich Strachan West-of-England velvety emerald baize
+  const baseR = isSnooker ? 10 : 12;
+  const baseG = isSnooker ? 94 : 84;
+  const baseB = isSnooker ? 43 : 44;
+
   for (let y = 0; y < tile; y++) {
     for (let x = 0; x < tile; x++) {
-      // Simonis 860 directional worsted twill: tight diagonal 2x2 rib + subtle nap along X
-      const twillA = Math.sin((x * 1.55 + y * 1.15) * Math.PI * 0.5);
-      const twillB = Math.sin((x * 0.85 - y * 1.45) * Math.PI * 0.5);
-      const warpX = Math.sin(y * 1.57) * 0.35;
-      const weftY = Math.sin(x * 1.57) * 0.25;
-      const microFiber = (hash2(x, y) - 0.5) * 0.9;
-      const napStreak = (hash2(Math.floor(x * 0.25), y) - 0.5) * 0.55;
-      const macroMottle = (fbm2D(x * 0.035, y * 0.035, 3) - 0.5) * 0.8;
+      const pIdx = (y * tile + x) * 4;
+      const fiberSignal = (fiberPixels[pIdx] - 128) / 128; // -1..+1 micro-wool hair tuft
+
+      // Tight worsted diagonal twill + warp/weft thread structure
+      const twillA = Math.sin((x * 1.65 + y * 1.20) * Math.PI * 0.5);
+      const twillB = Math.sin((x * 0.90 - y * 1.50) * Math.PI * 0.5);
+      const warpX = Math.sin(y * 1.57) * 0.30;
+      const weftY = Math.sin(x * 1.57) * 0.22;
+      // High-frequency individual fuzzy wool pore speckle
+      const woolSpeck = (hash2(x * 1.17, y * 1.31) - 0.5) * 1.15;
+      // Anisotropic brushed nap streaks along table length (+X)
+      const napStreak = (hash2(Math.floor(x * 0.18), y) - 0.5) * (isSnooker ? 0.78 : 0.62);
+      // Organic wool velvet clouding (catches grazing sheen)
+      const macroNap = (fbm2D(x * 0.032, y * 0.048, 3) - 0.5) * 0.95;
 
       const hVal =
-        twillA * 0.30 +
-        twillB * 0.16 +
-        warpX * 0.18 +
-        weftY * 0.12 +
-        microFiber * 0.26 +
-        napStreak * 0.22 +
-        macroMottle * 0.20;
+        fiberSignal * 0.62 +
+        twillA * 0.22 +
+        twillB * 0.12 +
+        warpX * 0.14 +
+        weftY * 0.10 +
+        woolSpeck * 0.34 +
+        napStreak * 0.24 +
+        macroNap * 0.22;
 
       heightField[y * tile + x] = hVal;
 
-      const idx = (y * tile + x) * 4;
-      const g = hVal * 15;
-      // Deep Simonis 860 tournament emerald baize (rich woven wool, zero flat plastic look)
-      tcImg.data[idx]     = Math.max(0, Math.min(255, Math.round(11 + g * 0.30)));
-      tcImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(80 + g * 0.72)));
-      tcImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(41 + g * 0.40)));
-      tcImg.data[idx + 3] = 255;
+      // Rich wool-fiber tonal modulation (warm velvet-green highlighted wool tips vs deep matte pores)
+      const fuzzLight = hVal * (isSnooker ? 21 : 19);
+      const tipSheen = Math.max(0, fiberSignal) * 14;
+      tcImg.data[pIdx]     = Math.max(0, Math.min(255, Math.round(baseR + fuzzLight * 0.34 + tipSheen * 0.42)));
+      tcImg.data[pIdx + 1] = Math.max(0, Math.min(255, Math.round(baseG + fuzzLight * 0.84 + tipSheen * 0.95)));
+      tcImg.data[pIdx + 2] = Math.max(0, Math.min(255, Math.round(baseB + fuzzLight * 0.46 + tipSheen * 0.55)));
+      tcImg.data[pIdx + 3] = 255;
 
-      const bByte = Math.max(0, Math.min(255, Math.round(128 + hVal * 62)));
-      bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bByte;
-      bImg.data[idx + 3] = 255;
+      // High-contrast bumpMap for tactile micro-fiber tooth
+      const bByte = Math.max(0, Math.min(255, Math.round(128 + hVal * 78)));
+      bImg.data[pIdx] = bImg.data[pIdx + 1] = bImg.data[pIdx + 2] = bByte;
+      bImg.data[pIdx + 3] = 255;
 
-      // Roughness variation: 0.80 (sheen on tight fibers) to 0.96 (deep weave troughs)
-      const roughByte = Math.max(198, Math.min(248, Math.round(224 - hVal * 18)));
-      rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = roughByte;
-      rImg.data[idx + 3] = 255;
+      // Subtle roughnessMap: raised fuzzy wool tips ~0.77, deep inter-fiber pores ~0.97
+      const roughByte = Math.max(194, Math.min(250, Math.round(226 - hVal * 24 - fiberSignal * 10)));
+      rImg.data[pIdx] = rImg.data[pIdx + 1] = rImg.data[pIdx + 2] = roughByte;
+      rImg.data[pIdx + 3] = 255;
     }
   }
 
-  // Sobel-derived tangent-space normal map for crisp cloth micro-lighting
-  const strength = 1.65;
+  // Sobel tangent-space normalMap for unmistakable crisp wool micro-fiber grazing highlights
+  const strength = isSnooker ? 2.55 : 2.35;
   for (let y = 0; y < tile; y++) {
     const ym = (y - 1 + tile) & (tile - 1);
     const yp = (y + 1) & (tile - 1);
     for (let x = 0; x < tile; x++) {
       const xm = (x - 1 + tile) & (tile - 1);
       const xp = (x + 1) & (tile - 1);
-      const dx = (heightField[y * tile + xp] - heightField[y * tile + xm]) * strength;
-      const dy = (heightField[yp * tile + x] - heightField[ym * tile + x]) * strength;
+      const dx = (
+        (heightField[ym * tile + xp] + 2 * heightField[y * tile + xp] + heightField[yp * tile + xp]) -
+        (heightField[ym * tile + xm] + 2 * heightField[y * tile + xm] + heightField[yp * tile + xm])
+      ) * 0.25 * strength;
+      const dy = (
+        (heightField[yp * tile + xm] + 2 * heightField[yp * tile + x] + heightField[yp * tile + xp]) -
+        (heightField[ym * tile + xm] + 2 * heightField[ym * tile + x] + heightField[ym * tile + xp])
+      ) * 0.25 * strength;
       const nz = 1.0;
       const invLen = 1.0 / Math.hypot(dx, dy, nz);
       const idx = (y * tile + x) * 4;
@@ -415,17 +651,15 @@ export function createFeltTextures() {
   nCtx.putImageData(nImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
 
-  // --- B. Full-Table Simonis 860 Bed Texture (1536x768, repeat 1x1) ---
-  // Combines crisp directional worsted cloth with subtle overhead light pool,
-  // ultra-subtle chalk dust smudges, head-string & foot-spot wear marks, and cushion edge AO.
-  const bw = 1536;
-  const bh = 768;
+  // --- B. High-Resolution Full-Table Bed Texture (2048x1024, exact 2:1 square pixels) ---
+  const bw = 2048;
+  const bh = 1024;
   const bedCanvas = document.createElement('canvas');
   bedCanvas.width = bw;
   bedCanvas.height = bh;
   const bedCtx = bedCanvas.getContext('2d');
 
-  // Tile the worsted weave cleanly across the full bed (6x3 tiles -> crisp weave)
+  // Tile the crisp fibrous wool base densely (8x4 tiles across the 2.24m x 1.12m playing surface)
   const pat = bedCtx.createPattern(tileColorCanvas, 'repeat');
   bedCtx.save();
   bedCtx.scale(0.5, 0.5);
@@ -433,28 +667,54 @@ export function createFeltTextures() {
   bedCtx.fillRect(0, 0, bw * 2, bh * 2);
   bedCtx.restore();
 
-  // Subtle organic worsted-wool directional nap streaks (short localized fibers, zero scanline banding)
+  // Organic macro-scale brushed wool-nap velvet patches (prevents sterile tile repetition)
   bedCtx.save();
-  for (let i = 0; i < 650; i++) {
+  for (let i = 0; i < 42; i++) {
+    const px = hash2(i, 31.1) * bw;
+    const py = hash2(i, 37.9) * bh;
+    const rx = 90 + hash2(i, 43.3) * 190;
+    const ry = 42 + hash2(i, 47.7) * 95;
+    const bright = hash2(i, 53.2) > 0.48;
+    const g = bedCtx.createRadialGradient(px, py, 8, px, py, rx);
+    if (bright) {
+      g.addColorStop(0.0, 'rgba(92, 185, 126, 0.042)');
+      g.addColorStop(1.0, 'rgba(92, 185, 126, 0.0)');
+    } else {
+      g.addColorStop(0.0, 'rgba(2, 22, 10, 0.046)');
+      g.addColorStop(1.0, 'rgba(2, 22, 10, 0.0)');
+    }
+    bedCtx.save();
+    bedCtx.translate(px, py);
+    bedCtx.scale(1, ry / rx);
+    bedCtx.fillStyle = g;
+    bedCtx.beginPath();
+    bedCtx.arc(0, 0, rx, 0, Math.PI * 2);
+    bedCtx.fill();
+    bedCtx.restore();
+  }
+
+  // Dense localized worsted-wool directional nap fibers across the full table bed
+  const bedFiberCount = isSnooker ? 2400 : 1800;
+  for (let i = 0; i < bedFiberCount; i++) {
     const x = hash2(i, 7.1) * bw;
     const y = hash2(i, 11.3) * bh;
-    const len = 28 + hash2(i, 15.9) * 95;
-    const hLine = 0.9 + hash2(i, 19.7) * 1.4;
-    const alpha = 0.008 + hash2(i, 23.1) * 0.012;
-    bedCtx.fillStyle = hash2(i, 29.4) > 0.5
-      ? `rgba(115, 205, 148, ${alpha.toFixed(3)})`
-      : `rgba(2, 20, 9, ${alpha.toFixed(3)})`;
+    const len = 10 + hash2(i, 15.9) * 34;
+    const hLine = 0.8 + hash2(i, 19.7) * 1.1;
+    const alpha = 0.022 + hash2(i, 23.1) * 0.032;
+    bedCtx.fillStyle = hash2(i, 29.4) > 0.46
+      ? `rgba(136, 224, 166, ${alpha.toFixed(3)})`
+      : `rgba(2, 24, 11, ${alpha.toFixed(3)})`;
     bedCtx.fillRect(x, y, len, hLine);
   }
   bedCtx.restore();
 
-  // Subtle overhead 3-shade tournament lamp illumination pool (brighter warm-neutral center, soft rail falloff)
+  // Subtle overhead 3-shade tournament lamp illumination pool
   bedCtx.save();
   bedCtx.globalCompositeOperation = 'screen';
   const lampCenters = [0.26, 0.50, 0.74];
   for (const lx of lampCenters) {
-    const lg = bedCtx.createRadialGradient(bw * lx, bh * 0.5, bh * 0.06, bw * lx, bh * 0.5, bw * 0.38);
-    lg.addColorStop(0.0, 'rgba(30, 56, 38, 0.22)');
+    const lg = bedCtx.createRadialGradient(bw * lx, bh * 0.5, bh * 0.06, bw * lx, bh * 0.5, bw * 0.36);
+    lg.addColorStop(0.0, isSnooker ? 'rgba(28, 62, 36, 0.24)' : 'rgba(30, 56, 38, 0.22)');
     lg.addColorStop(0.55, 'rgba(16, 34, 21, 0.09)');
     lg.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
     bedCtx.fillStyle = lg;
@@ -464,121 +724,198 @@ export function createFeltTextures() {
 
   // Soft perimeter vignette & K66 cushion-underside ambient occlusion shadow along all 4 rails
   bedCtx.save();
-  const edgeW = 36;
+  const edgeW = 44;
   const topAO = bedCtx.createLinearGradient(0, 0, 0, edgeW);
-  topAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.62)');
-  topAO.addColorStop(0.42, 'rgba(2, 14, 7, 0.22)');
+  topAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.60)');
+  topAO.addColorStop(0.45, 'rgba(2, 14, 7, 0.20)');
   topAO.addColorStop(1.0, 'rgba(2, 14, 7, 0.0)');
   bedCtx.fillStyle = topAO;
   bedCtx.fillRect(0, 0, bw, edgeW);
 
   const botAO = bedCtx.createLinearGradient(0, bh, 0, bh - edgeW);
-  botAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.62)');
-  botAO.addColorStop(0.42, 'rgba(2, 14, 7, 0.22)');
+  botAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.60)');
+  botAO.addColorStop(0.45, 'rgba(2, 14, 7, 0.20)');
   botAO.addColorStop(1.0, 'rgba(2, 14, 7, 0.0)');
   bedCtx.fillStyle = botAO;
   bedCtx.fillRect(0, bh - edgeW, bw, edgeW);
 
   const leftAO = bedCtx.createLinearGradient(0, 0, edgeW, 0);
-  leftAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.62)');
-  leftAO.addColorStop(0.42, 'rgba(2, 14, 7, 0.22)');
+  leftAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.60)');
+  leftAO.addColorStop(0.45, 'rgba(2, 14, 7, 0.20)');
   leftAO.addColorStop(1.0, 'rgba(2, 14, 7, 0.0)');
   bedCtx.fillStyle = leftAO;
   bedCtx.fillRect(0, 0, edgeW, bh);
 
   const rightAO = bedCtx.createLinearGradient(bw, 0, bw - edgeW, 0);
-  rightAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.62)');
-  rightAO.addColorStop(0.42, 'rgba(2, 14, 7, 0.22)');
+  rightAO.addColorStop(0.0, 'rgba(2, 12, 6, 0.60)');
+  rightAO.addColorStop(0.45, 'rgba(2, 14, 7, 0.20)');
   rightAO.addColorStop(1.0, 'rgba(2, 14, 7, 0.0)');
   bedCtx.fillStyle = rightAO;
   bedCtx.fillRect(bw - edgeW, 0, edgeW, bh);
 
-  // Subtle corner/edge table darkening so overhead center glow pops naturally
   const vig = bedCtx.createRadialGradient(bw * 0.5, bh * 0.5, bh * 0.34, bw * 0.5, bh * 0.5, bw * 0.62);
   vig.addColorStop(0.0, 'rgba(0, 0, 0, 0.0)');
-  vig.addColorStop(0.75, 'rgba(2, 12, 6, 0.14)');
-  vig.addColorStop(1.0, 'rgba(1, 8, 4, 0.36)');
+  vig.addColorStop(0.76, 'rgba(2, 12, 6, 0.13)');
+  vig.addColorStop(1.0, 'rgba(1, 8, 4, 0.34)');
   bedCtx.fillStyle = vig;
   bedCtx.fillRect(0, 0, bw, bh);
   bedCtx.restore();
 
-  // Faint head-string & foot-spot wear marks + subtle break-shot track
+  // Helper: convert world (wx, wz) -> canvas (cx, cy) accounting for Three.js flipY=true!
+  // UV in table.js: u = (wx + HALF_W) / TABLE_W, v = (wz + HALF_H) / TABLE_H
+  // With flipY=true, v=0 is canvas bottom (bh), v=1 is canvas top (0).
+  const worldToCanvasX = (wx) => ((wx + HALF_W) / TABLE_W) * bw;
+  const worldToCanvasY = (wz) => (1 - (wz + HALF_H) / TABLE_H) * bh;
+  const pxPerMeter = bw / TABLE_W; // exact square pixel scale (914.2857 px/m)
+
+  // Subtle authentic play wear & chalk smudges
   bedCtx.save();
-  // Head string at u = 0.25 (x = -0.56), Foot spot at u = 0.75 (x = +0.56)
-  const headX = bw * 0.25;
-  const footX = bw * 0.75;
-  const midY = bh * 0.5;
-
-  // Faint circular wear around the break zone (head spot)
-  const headWear = bedCtx.createRadialGradient(headX, midY, 4, headX, midY, 64);
-  headWear.addColorStop(0.0, 'rgba(180, 220, 206, 0.036)');
-  headWear.addColorStop(0.5, 'rgba(165, 206, 194, 0.018)');
-  headWear.addColorStop(1.0, 'rgba(165, 206, 194, 0.0)');
-  bedCtx.fillStyle = headWear;
-  bedCtx.beginPath();
-  bedCtx.arc(headX, midY, 64, 0, Math.PI * 2);
-  bedCtx.fill();
-
-  // Subtle rack triangle footprint & foot-spot burnishing around u = 0.75..0.86
-  const rackWear = bedCtx.createRadialGradient(footX + 38, midY, 10, footX + 38, midY, 114);
-  rackWear.addColorStop(0.0, 'rgba(184, 222, 202, 0.034)');
-  rackWear.addColorStop(0.6, 'rgba(160, 205, 185, 0.016)');
-  rackWear.addColorStop(1.0, 'rgba(160, 205, 185, 0.0)');
-  bedCtx.fillStyle = rackWear;
-  bedCtx.beginPath();
-  bedCtx.ellipse(footX + 40, midY, 124, 88, 0, 0, Math.PI * 2);
-  bedCtx.fill();
-
-  // Faint break-line cloth track from head spot toward foot spot
-  const trackGrad = bedCtx.createLinearGradient(headX, midY, footX, midY);
-  trackGrad.addColorStop(0.0, 'rgba(182, 220, 206, 0.022)');
-  trackGrad.addColorStop(0.5, 'rgba(182, 220, 206, 0.012)');
-  trackGrad.addColorStop(1.0, 'rgba(182, 220, 206, 0.020)');
-  bedCtx.fillStyle = trackGrad;
-  bedCtx.fillRect(headX, midY - 10, footX - headX, 20);
-
-  // Ultra-subtle Master-blue chalk dust smudges & micro ball-impact marks
   const chalkSpots = [
-    [0.24, 0.49, 24, 0.028],
-    [0.26, 0.56, 20, 0.022],
-    [0.22, 0.38, 18, 0.018],
-    [0.44, 0.52, 24, 0.018],
-    [0.61, 0.44, 22, 0.020],
-    [0.74, 0.50, 22, 0.026],
-    [0.80, 0.46, 18, 0.018],
-    [0.82, 0.55, 20, 0.018],
-    [0.34, 0.67, 17, 0.016],
-    [0.68, 0.30, 18, 0.016],
-    [0.52, 0.24, 16, 0.014],
-    [0.14, 0.22, 15, 0.014],
-    [0.89, 0.78, 16, 0.014],
+    [0.24, 0.49, 28, 0.024],
+    [0.26, 0.56, 22, 0.018],
+    [0.44, 0.52, 26, 0.016],
+    [0.61, 0.44, 24, 0.018],
+    [0.74, 0.50, 26, 0.022],
+    [0.80, 0.46, 20, 0.016],
+    [0.34, 0.67, 19, 0.014],
+    [0.68, 0.30, 20, 0.014],
   ];
   for (const [ux, vy, r, a] of chalkSpots) {
     const cx = ux * bw;
     const cy = vy * bh;
     const cg = bedCtx.createRadialGradient(cx, cy, 1, cx, cy, r);
-    cg.addColorStop(0.0, `rgba(176, 212, 232, ${a.toFixed(3)})`);
-    cg.addColorStop(0.45, `rgba(164, 204, 224, ${(a * 0.45).toFixed(3)})`);
+    cg.addColorStop(0.0, `rgba(176, 214, 232, ${a.toFixed(3)})`);
+    cg.addColorStop(0.5, `rgba(164, 204, 224, ${(a * 0.4).toFixed(3)})`);
     cg.addColorStop(1.0, 'rgba(164, 204, 224, 0.0)');
     bedCtx.fillStyle = cg;
     bedCtx.beginPath();
     bedCtx.arc(cx, cy, r, 0, Math.PI * 2);
     bedCtx.fill();
   }
-
-  // Ultra-faint white phenolic break-burn micro-specks near head & foot spots
-  for (let i = 0; i < 18; i++) {
-    const nearHead = i < 10;
-    const bx = (nearHead ? 0.25 : 0.75) * bw + (hash2(i, 41.2) - 0.5) * 95;
-    const by = 0.5 * bh + (hash2(i, 53.8) - 0.5) * (nearHead ? 120 : 80);
-    const br = 1.2 + hash2(i, 61.4) * 1.5;
-    const ba = 0.018 + hash2(i, 73.1) * 0.022;
-    bedCtx.fillStyle = `rgba(225, 240, 234, ${ba.toFixed(3)})`;
-    bedCtx.beginPath();
-    bedCtx.arc(bx, by, br, 0, Math.PI * 2);
-    bedCtx.fill();
-  }
   bedCtx.restore();
+
+  if (isSnooker) {
+    // --- SNOOKER BAIZE MARKINGS: Baulk line, semi-circle D-zone & 6 color spot markers ---
+    const baulkX = worldToCanvasX(SNOOKER_BAULK_X);
+    const centerY = worldToCanvasY(0);
+    const dRadiusPx = SNOOKER_D_RADIUS * pxPerMeter;
+
+    // 1. Crisp white baulk line spanning full table width
+    drawChalkedLine(bedCtx, baulkX, 10, baulkX, bh - 10, 3.0, 0.78);
+
+    // 2. Crisp white semi-circle D-zone extending into x <= SNOOKER_BAULK_X (left arc: PI/2 -> 3*PI/2)
+    bedCtx.save();
+    bedCtx.strokeStyle = 'rgba(224, 242, 232, 0.22)';
+    bedCtx.lineWidth = 5.4;
+    bedCtx.beginPath();
+    bedCtx.arc(baulkX, centerY, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
+    bedCtx.stroke();
+
+    bedCtx.strokeStyle = 'rgba(240, 250, 244, 0.80)';
+    bedCtx.lineWidth = 2.8;
+    bedCtx.beginPath();
+    bedCtx.arc(baulkX, centerY, dRadiusPx, Math.PI * 0.5, Math.PI * 1.5, false);
+    bedCtx.stroke();
+    bedCtx.restore();
+
+    // 3. Six authentic Snooker color spot markers (Yellow, Green, Brown, Blue, Pink, Black)
+    const spotEntries = [
+      { key: 'yellow', pos: SNOOKER_SPOTS.yellow, ring: '#f5d24e' },
+      { key: 'green',  pos: SNOOKER_SPOTS.green,  ring: '#3cd070' },
+      { key: 'brown',  pos: SNOOKER_SPOTS.brown,  ring: '#b87243' },
+      { key: 'blue',   pos: SNOOKER_SPOTS.blue,   ring: '#538cff' },
+      { key: 'pink',   pos: SNOOKER_SPOTS.pink,   ring: '#f58bb0' },
+      { key: 'black',  pos: SNOOKER_SPOTS.black,  ring: '#d4dce0' },
+    ];
+    for (const sp of spotEntries) {
+      if (!sp.pos) continue;
+      const sx = worldToCanvasX(sp.pos.x);
+      const sy = worldToCanvasY(sp.pos.z);
+
+      bedCtx.save();
+      // Subtle dark tournament spot wafer
+      bedCtx.fillStyle = 'rgba(8, 16, 11, 0.72)';
+      bedCtx.beginPath();
+      bedCtx.arc(sx, sy, 7.2, 0, Math.PI * 2);
+      bedCtx.fill();
+
+      // Crisp chalk-white outer ring
+      bedCtx.strokeStyle = 'rgba(242, 250, 245, 0.86)';
+      bedCtx.lineWidth = 1.8;
+      bedCtx.beginPath();
+      bedCtx.arc(sx, sy, 7.5, 0, Math.PI * 2);
+      bedCtx.stroke();
+
+      // Fine cross-hair tick marks (classic tournament baize spot)
+      bedCtx.strokeStyle = 'rgba(242, 250, 245, 0.50)';
+      bedCtx.lineWidth = 1.2;
+      bedCtx.beginPath();
+      bedCtx.moveTo(sx - 11.5, sy);
+      bedCtx.lineTo(sx - 7.5, sy);
+      bedCtx.moveTo(sx + 7.5, sy);
+      bedCtx.lineTo(sx + 11.5, sy);
+      bedCtx.moveTo(sx, sy - 11.5);
+      bedCtx.lineTo(sx, sy - 7.5);
+      bedCtx.moveTo(sx, sy + 7.5);
+      bedCtx.lineTo(sx, sy + 11.5);
+      bedCtx.stroke();
+
+      // Subtle center pin tinted gently to its spot color for instant readability
+      bedCtx.fillStyle = sp.ring;
+      bedCtx.globalAlpha = 0.85;
+      bedCtx.beginPath();
+      bedCtx.arc(sx, sy, 3.0, 0, Math.PI * 2);
+      bedCtx.fill();
+      bedCtx.restore();
+    }
+  } else {
+    // --- 8-BALL BAIZE MARKINGS: Subtle chalked head string, head spot, foot spot & break wear ---
+    const headX = worldToCanvasX(HEAD_STRING_X);
+    const footX = worldToCanvasX(FOOT_SPOT.x);
+    const midY = worldToCanvasY(0);
+
+    // Subtle break-zone & rack footprint burnishing
+    bedCtx.save();
+    const headWear = bedCtx.createRadialGradient(headX, midY, 6, headX, midY, 82);
+    headWear.addColorStop(0.0, 'rgba(182, 224, 206, 0.036)');
+    headWear.addColorStop(1.0, 'rgba(165, 206, 194, 0.0)');
+    bedCtx.fillStyle = headWear;
+    bedCtx.beginPath();
+    bedCtx.arc(headX, midY, 82, 0, Math.PI * 2);
+    bedCtx.fill();
+
+    const rackWear = bedCtx.createRadialGradient(footX + 50, midY, 12, footX + 50, midY, 146);
+    rackWear.addColorStop(0.0, 'rgba(186, 224, 204, 0.034)');
+    rackWear.addColorStop(1.0, 'rgba(160, 205, 185, 0.0)');
+    bedCtx.fillStyle = rackWear;
+    bedCtx.beginPath();
+    bedCtx.ellipse(footX + 52, midY, 160, 114, 0, 0, Math.PI * 2);
+    bedCtx.fill();
+    bedCtx.restore();
+
+    // Subtle chalked head string line
+    drawChalkedLine(bedCtx, headX, 12, headX, bh - 12, 2.2, 0.34);
+
+    // Head spot
+    bedCtx.save();
+    bedCtx.fillStyle = 'rgba(228, 244, 234, 0.42)';
+    bedCtx.beginPath();
+    bedCtx.arc(worldToCanvasX(CUE_START.x), worldToCanvasY(CUE_START.z), 4.2, 0, Math.PI * 2);
+    bedCtx.fill();
+
+    // Tournament foot spot sticker (black disc + ivory center pip)
+    const fx = worldToCanvasX(FOOT_SPOT.x);
+    const fy = worldToCanvasY(FOOT_SPOT.z);
+    bedCtx.fillStyle = 'rgba(10, 14, 12, 0.82)';
+    bedCtx.beginPath();
+    bedCtx.arc(fx, fy, 10.5, 0, Math.PI * 2);
+    bedCtx.fill();
+    bedCtx.fillStyle = 'rgba(240, 235, 220, 0.90)';
+    bedCtx.beginPath();
+    bedCtx.arc(fx, fy, 3.4, 0, Math.PI * 2);
+    bedCtx.fill();
+    bedCtx.restore();
+  }
 
   const bedMap = new THREE.CanvasTexture(bedCanvas);
   bedMap.colorSpace = THREE.SRGBColorSpace;
@@ -594,24 +931,29 @@ export function createFeltTextures() {
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(16, 8);
+  bumpMap.repeat.set(18, 9);
   bumpMap.anisotropy = 8;
 
   const normalMap = new THREE.CanvasTexture(normalCanvas);
   normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
-  normalMap.repeat.set(16, 8);
+  normalMap.repeat.set(18, 9);
   normalMap.anisotropy = 8;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(16, 8);
+  roughnessMap.repeat.set(18, 9);
   roughnessMap.anisotropy = 4;
 
-  return { map, bedMap, bumpMap, normalMap, roughnessMap };
+  return { map, bedMap, bumpMap, normalMap, roughnessMap, variant: isSnooker ? 'snooker' : '8ball' };
+}
+
+// Backward-compatible alias
+export function createFeltTextures(variant = '8ball') {
+  return createClothTextures(variant);
 }
 
 // ---------------------------------------------------------------------------
-// 4. Procedural Wood Grain Textures (Hard-Rock Maple & Rich Warm Walnut/Mahogany)
+// 4. Procedural Wood & Cue Shaft Textures (Maple, Ash, Carbon Weave, Walnut)
 // ---------------------------------------------------------------------------
 export function createMapleWoodTexture() {
   const w = 512;
@@ -647,6 +989,79 @@ export function createMapleWoodTexture() {
   return tex;
 }
 
+// Authentic English Ash Snooker Shaft grain (distinctive rhythmic chevron darts)
+export function createAshWoodTexture() {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      const v = y / h;
+      const chevron = Math.abs(((u * 2.0) % 1) - 0.5) * 2.0;
+      const grain = Math.sin((v * 18 + chevron * 5.2) * Math.PI) * 0.5 + 0.5;
+      const pore = hash2(Math.floor(x * 0.5), Math.floor(y * 0.22)) > 0.88 ? 0.18 : 0.0;
+      const t = Math.max(0, Math.min(1, grain * 0.58 + 0.34 - pore));
+
+      const idx = (y * w + x) * 4;
+      d[idx]     = Math.round(188 + t * 48);
+      d[idx + 1] = Math.round(164 + t * 46);
+      d[idx + 2] = Math.round(118 + t * 40);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 4);
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// Woven 3K Carbon Fiber Shaft/Butt texture for Carbon Break Cue
+export function createCarbonWeaveTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const cellX = Math.floor(x / 8);
+      const cellY = Math.floor(y / 8);
+      const lx = (x % 8) / 8;
+      const ly = (y % 8) / 8;
+      const twill = ((cellX + cellY) & 1) === 0;
+      const sheen = twill
+        ? Math.sin(lx * Math.PI) * 0.72 + 0.28
+        : Math.sin(ly * Math.PI) * 0.50 + 0.15;
+      const v = Math.round(28 + sheen * 44);
+      const idx = (y * size + x) * 4;
+      d[idx] = v;
+      d[idx + 1] = Math.round(v * 1.04);
+      d[idx + 2] = Math.round(v * 1.12);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 14);
+  tex.anisotropy = 8;
+  return tex;
+}
+
 export function createWalnutWoodTextures() {
   const w = 1024;
   const h = 512;
@@ -672,7 +1087,6 @@ export function createWalnutWoodTextures() {
   const bd = bImg.data;
   const rd = rImg.data;
 
-  // Multi-tone fine quarter-sawn American walnut / mahogany heartwood with subtle linear figure & pores
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const nx = x / w;
@@ -691,7 +1105,6 @@ export function createWalnutWoodTextures() {
         Math.min(1, cathedral * 0.34 + fineLinear * 0.28 + richBand * 0.26 + microFiber)
       );
 
-      // Rich deep warm walnut / mahogany palette
       const r = Math.max(0, Math.min(255, Math.round(44 + t * 76 + richBand * 14 - poreMask * 20)));
       const g = Math.max(0, Math.min(255, Math.round(21 + t * 40 + richBand * 6 - poreMask * 12)));
       const b = Math.max(0, Math.min(255, Math.round(12 + t * 20 - poreMask * 7)));
@@ -706,7 +1119,6 @@ export function createWalnutWoodTextures() {
       bd[idx] = bd[idx + 1] = bd[idx + 2] = bVal;
       bd[idx + 3] = 255;
 
-      // Hand-rubbed satin-lacquer walnut finish
       const rVal = Math.max(62, Math.min(198, Math.round(90 + (1 - t) * 32 + poreMask * 62)));
       rd[idx] = rd[idx + 1] = rd[idx + 2] = rVal;
       rd[idx + 3] = 255;
@@ -736,12 +1148,17 @@ export function createWalnutWoodTextures() {
   return { map, bumpMap, roughnessMap };
 }
 
+// Contract alias
+export function createWoodTextures() {
+  return createWalnutWoodTextures();
+}
+
 export function createDarkWoodTexture() {
   return createWalnutWoodTextures().map;
 }
 
 // ---------------------------------------------------------------------------
-// 5. Stitched Dark Leather Pocket Shield Texture & Brushed Bronze Metal Texture
+// 5. Stitched Dark Leather Pocket Shield Texture & Brushed Brass/Bronze Textures
 // ---------------------------------------------------------------------------
 export function createStitchedLeatherTexture() {
   const w = 512;
@@ -759,7 +1176,6 @@ export function createStitchedLeatherTexture() {
   const cImg = cCtx.createImageData(w, h);
   const bImg = bCtx.createImageData(w, h);
 
-  // Pebbled dark espresso leather grain
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const cell = fbm2D(x * 0.16, y * 0.16, 3);
@@ -779,7 +1195,6 @@ export function createStitchedLeatherTexture() {
   cCtx.putImageData(cImg, 0, 0);
   bCtx.putImageData(bImg, 0, 0);
 
-  // Subtle warm-tan saddle double-stitching along upper leather rim
   const stitchYs = [34, 52];
   for (const sy of stitchYs) {
     cCtx.strokeStyle = 'rgba(138, 102, 68, 0.52)';
@@ -813,6 +1228,11 @@ export function createStitchedLeatherTexture() {
   return { map, bumpMap };
 }
 
+// Contract alias
+export function createLeatherTextures() {
+  return createStitchedLeatherTexture();
+}
+
 export function createBrushedBronzeTexture() {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -841,10 +1261,20 @@ export function createBrushedBronzeTexture() {
   return tex;
 }
 
+// Contract export
+export function createBrassTextures() {
+  const brushed = createBrushedBronzeTexture();
+  return {
+    map: brushed,
+    roughnessMap: brushed,
+    bumpMap: brushed,
+  };
+}
+
 // ---------------------------------------------------------------------------
-// 6. Custom Ebony Cue Butt Texture with Inlaid Maple/Ivory Points & Ringwork
+// 6. Custom Cue Forearm / Butt Texture with Configurable Veneer & Inlay Palette
 // ---------------------------------------------------------------------------
-export function createCueButtTexture() {
+export function createCueButtTexture(palette = null) {
   const w = 512;
   const h = 512;
   const canvas = document.createElement('canvas');
@@ -852,26 +1282,28 @@ export function createCueButtTexture() {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
 
-  // Deep Macassar ebony base with subtle warm charcoal-brown grain streaks
-  ctx.fillStyle = '#141110';
+  const baseColor = palette?.buttColor || '#141110';
+  const accentColor = palette?.ringColor || '#a67b43';
+  const inlayColor = palette?.inlayColor || '#e7d9bc';
+
+  ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, w, h);
 
   for (let x = 0; x < w; x += 2) {
     const streak = hash2(x, 7.1);
     ctx.fillStyle = streak > 0.55
-      ? `rgba(48, 32, 22, ${(0.12 + streak * 0.14).toFixed(3)})`
-      : `rgba(8, 7, 7, 0.25)`;
+      ? `rgba(255, 224, 196, ${(0.05 + streak * 0.06).toFixed(3)})`
+      : `rgba(0, 0, 0, 0.22)`;
     ctx.fillRect(x, 0, 2, h);
   }
 
-  // Four traditional inlaid maple/ivory spearhead splice points along the forearm
+  // Four traditional inlaid spearhead splice points along the forearm
   const numPoints = 4;
   for (let i = 0; i < numPoints; i++) {
     const cx = (i + 0.5) * (w / numPoints);
     const halfBase = w / (numPoints * 2.55);
 
-    // Outer brass/amber veneer
-    ctx.fillStyle = '#a67b43';
+    ctx.fillStyle = accentColor;
     ctx.beginPath();
     ctx.moveTo(cx - halfBase, h);
     ctx.lineTo(cx, h * 0.10);
@@ -879,8 +1311,7 @@ export function createCueButtTexture() {
     ctx.closePath();
     ctx.fill();
 
-    // Inner dark ebony hairline veneer
-    ctx.fillStyle = '#151210';
+    ctx.fillStyle = baseColor;
     ctx.beginPath();
     ctx.moveTo(cx - halfBase * 0.80, h);
     ctx.lineTo(cx, h * 0.17);
@@ -888,8 +1319,7 @@ export function createCueButtTexture() {
     ctx.closePath();
     ctx.fill();
 
-    // Cream-ivory & curly-maple inner spearhead
-    ctx.fillStyle = '#e7d9bc';
+    ctx.fillStyle = inlayColor;
     ctx.beginPath();
     ctx.moveTo(cx - halfBase * 0.62, h);
     ctx.lineTo(cx, h * 0.24);
@@ -897,9 +1327,9 @@ export function createCueButtTexture() {
     ctx.closePath();
     ctx.fill();
 
-    // Small ivory diamond inlay centered inside each point
+    // Diamond inlay centered inside each splice point
     const dy = h * 0.66;
-    ctx.fillStyle = '#1b1512';
+    ctx.fillStyle = baseColor;
     ctx.beginPath();
     ctx.moveTo(cx, dy - 26);
     ctx.lineTo(cx + 11, dy);
@@ -908,7 +1338,7 @@ export function createCueButtTexture() {
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = '#f3ebda';
+    ctx.fillStyle = accentColor;
     ctx.beginPath();
     ctx.moveTo(cx, dy - 18);
     ctx.lineTo(cx + 7, dy);
@@ -928,7 +1358,6 @@ export function createCueButtTexture() {
 
 // ---------------------------------------------------------------------------
 // 7. Tight Grounded Contact Shadow Disc Texture
-//    Dual-lobe: crisp dark core right at ball-cloth contact point + soft ambient skirt
 // ---------------------------------------------------------------------------
 export function createContactShadowTexture() {
   const size = 256;
@@ -955,18 +1384,18 @@ export function createContactShadowTexture() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Dark Upscale Billiards Club PMREM Studio Environment
+// 8. Upscale Billiards Bar & Club PMREM Studio Environment
 //    Explicit bright overhead rectangular 3-shade billiard light bar (4200K)
-//    so every glossy phenolic ball displays crisp overhead rectangular lamp reflections!
+//    + warm amber bar-shelf glow so glossy phenolic balls catch crisp overhead
+//    lamp reflections & subtle warm lounge rim highlights!
 // ---------------------------------------------------------------------------
 export function createBilliardStudioEnv(renderer) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x040605);
+  envScene.background = new THREE.Color(0x070605);
 
-  // Overhead rectangular 3-shade billiard light bar housing (dark silhouette frame)
   const barY = 3.85;
   const housing = new THREE.Mesh(
     new THREE.BoxGeometry(6.8, 0.14, 1.42),
@@ -976,9 +1405,8 @@ export function createBilliardStudioEnv(renderer) {
   envScene.add(housing);
 
   // 3 bright rectangular warm-white 4200K diffuser light panels along the X table axis
-  // RGB ~(1.0, 0.94, 0.85) boosted to HDR intensity for razor-crisp phenolic clearcoat reflections
   const shadeLightMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(6.4, 6.02, 5.44),
+    color: new THREE.Color(6.8, 6.4, 5.75),
     side: THREE.DoubleSide,
   });
   const shadeXs = [-2.08, 0.0, 2.08];
@@ -988,11 +1416,10 @@ export function createBilliardStudioEnv(renderer) {
     panel.rotation.x = Math.PI / 2;
     envScene.add(panel);
 
-    // Inner warmer bulb core inside each shade for realistic luminance depth
     const bulbCore = new THREE.Mesh(
       new THREE.PlaneGeometry(1.22, 0.42),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color(8.6, 8.15, 7.35),
+        color: new THREE.Color(9.2, 8.7, 7.8),
         side: THREE.DoubleSide,
       })
     );
@@ -1001,9 +1428,9 @@ export function createBilliardStudioEnv(renderer) {
     envScene.add(bulbCore);
   }
 
-  // Subtle brass shade rim glow strips flanking the 3-shade bar
+  // Brass shade trim glow strips flanking the 3-shade bar
   const trimGlowMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.45, 1.24, 0.88),
+    color: new THREE.Color(1.55, 1.28, 0.86),
     side: THREE.DoubleSide,
   });
   for (const sz of [-0.66, 0.66]) {
@@ -1013,9 +1440,21 @@ export function createBilliardStudioEnv(renderer) {
     envScene.add(strip);
   }
 
-  // Distant warm tungsten billiards-club wall sconces (subtle warm catchlights on rails & balls)
+  // Warm backlit amber liquor-bar glow along North (-Z) side for authentic bar reflection
+  const amberBarGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.8, 1.5),
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(1.85, 1.08, 0.42),
+      side: THREE.DoubleSide,
+    })
+  );
+  amberBarGlow.position.set(0, 1.0, -5.4);
+  amberBarGlow.lookAt(0, 0.2, 0);
+  envScene.add(amberBarGlow);
+
+  // Warm tungsten club sconces around the lounge walls
   const sconceMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.65, 1.22, 0.78),
+    color: new THREE.Color(1.85, 1.28, 0.72),
     side: THREE.DoubleSide,
   });
   const sconcePositions = [
@@ -1023,21 +1462,20 @@ export function createBilliardStudioEnv(renderer) {
     [ 5.6, 1.45,  2.4],
     [-5.6, 1.45, -2.4],
     [-5.6, 1.45,  2.4],
-    [ 0.0, 1.55, -5.2],
     [ 0.0, 1.55,  5.2],
   ];
   for (const [x, y, z] of sconcePositions) {
-    const sconce = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.62), sconceMat);
+    const sconce = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.66), sconceMat);
     sconce.position.set(x, y, z);
     sconce.lookAt(0, 0.4, 0);
     envScene.add(sconce);
   }
 
-  // Subtle emerald baize lower-hemisphere bounce so lower curved sides of phenolic balls glow realistically
+  // Subtle emerald baize lower-hemisphere bounce
   const feltBounce = new THREE.Mesh(
     new THREE.PlaneGeometry(11, 6.5),
     new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.015, 0.115, 0.052),
+      color: new THREE.Color(0.018, 0.125, 0.058),
       side: THREE.DoubleSide,
     })
   );
@@ -1047,7 +1485,7 @@ export function createBilliardStudioEnv(renderer) {
 
   // Subtle warm walnut rail perimeter bounce
   const railBounceMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0.075, 0.038, 0.020),
+    color: new THREE.Color(0.095, 0.048, 0.024),
     side: THREE.DoubleSide,
   });
   for (const sz of [-4.2, 4.2]) {
@@ -1057,28 +1495,26 @@ export function createBilliardStudioEnv(renderer) {
     envScene.add(rb);
   }
 
-  // Tight sigma (0.014) preserves crisp rectangular 3-shade reflections on glossy phenolic clearcoat
   const renderTarget = pmrem.fromScene(envScene, 0.014);
   pmrem.dispose();
   return renderTarget.texture;
 }
 
 // ---------------------------------------------------------------------------
-// 9. Seamless Moody Upscale Billiards Club Backdrop Gradient (Dome)
+// 9. Seamless Moody Upscale Billiards Club Backdrop Gradient (Fallback Outer Dome)
 // ---------------------------------------------------------------------------
 export function createClubBackdropTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
-  // Top = dark club ceiling, Mid = warm-charcoal club horizon matching scene fog (#060807), Bottom = floor
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.00, '#030404');
-  grad.addColorStop(0.24, '#070a09');
-  grad.addColorStop(0.42, '#0c120e');
-  grad.addColorStop(0.49, '#080b09');
-  grad.addColorStop(0.55, '#060807');
-  grad.addColorStop(1.00, '#050706');
+  grad.addColorStop(0.00, '#050404');
+  grad.addColorStop(0.24, '#0c0907');
+  grad.addColorStop(0.42, '#140f0b');
+  grad.addColorStop(0.50, '#0e0b08');
+  grad.addColorStop(0.58, '#090706');
+  grad.addColorStop(1.00, '#060505');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 64, 256);
 

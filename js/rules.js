@@ -1,26 +1,39 @@
 import {
-  BALL_RADIUS as R, CUE_START, FOOT_SPOT, GAME_MODES, HALF_H, HALF_W,
-  HEAD_STRING_X, POCKETS, getBallGroup, isSolid,
+  CUE_START, FOOT_SPOT, GAME_MODES, HALF_H, HALF_W,
+  HEAD_STRING_X, POCKETS, getBallGroup, isSolid, getVariantSpec, AI_DIFFICULTY_PROFILES,
+  SNOOKER_BALL_INFO, SNOOKER_COLOR_IDS, SNOOKER_RED_IDS, SNOOKER_SPOTS,
+  SNOOKER_BAULK_X, SNOOKER_D_RADIUS, isInsideSnookerD,
 } from './config.js';
 
-const DIAMETER = 2 * R;
 const SOLIDS = [1, 2, 3, 4, 5, 6, 7];
 const STRIPES = [9, 10, 11, 12, 13, 14, 15];
 
-export function createRulesEngine(initialMode = 'ai') {
-  let state;
+const COLOR_KEYS = Object.keys(SNOOKER_SPOTS);
+const profileFor = id => Object.hasOwn(AI_DIFFICULTY_PROFILES, id)
+  ? AI_DIFFICULTY_PROFILES[id] : AI_DIFFICULTY_PROFILES.amateur;
+
+export function createRulesEngine(initialMode = 'ai', initialVariant = '8ball', initialDifficulty = 'amateur') {
+  let state, reds;
   const name = player => state.mode === GAME_MODES.AI && player === 2 ? '电脑' : '玩家 ' + player;
 
   function targets() {
     if (state.gameOver) return [];
-    const group = state.groups[state.currentPlayer];
-    const ids = group === 'solid' ? state.remainingSolids : group === 'stripe' ?
-      state.remainingStripes : [...state.remainingSolids, ...state.remainingStripes];
-    return ids.length ? ids : [8];
+    if (state.variant === 'snooker') {
+      if (state.snookerTarget === 'red') return reds;
+      if (state.snookerTarget === 'color') return state.colorsRemaining;
+      return state.colorsRemaining.slice(0, 1);
+    }
+    return poolTargets(state);
   }
 
-  function reset(mode = state?.mode ?? initialMode) {
+  function reset(mode = state?.mode ?? initialMode, variant = state?.variant ?? initialVariant,
+                 difficulty = state?.difficulty ?? initialDifficulty) {
+    reds = [...SNOOKER_RED_IDS];
     state = {
+      variant: getVariantSpec(variant).variant, difficulty: profileFor(difficulty).id,
+      scores: { 1: 0, 2: 0 }, currentBreak: 0, highBreak: { 1: 0, 2: 0 },
+      snookerTarget: 'red', colorsRemaining: [...SNOOKER_COLOR_IDS], respotIds: [],
+      dZoneOnly: false, foulMessage: '',
       mode, currentPlayer: 1, groups: { 1: null, 2: null }, isBreakShot: true,
       ballInHand: false, kitchenOnly: false, gameOver: false, winner: null,
       winReason: '', foulReason: '', turnMessage: '玩家 1 开球', shotCount: 0,
@@ -28,13 +41,21 @@ export function createRulesEngine(initialMode = 'ai') {
     };
   }
 
+  function setDifficulty(difficulty) {
+    state.difficulty = profileFor(difficulty).id;
+  }
+
   function getState() {
-    return { ...state, groups: { ...state.groups }, legalTargets: [...targets()],
+    const legalTargets = [...targets()];
+    return { ...state, groups: { ...state.groups }, legalTargets,
+      scores: { ...state.scores }, highBreak: { ...state.highBreak }, redsRemaining: reds.length,
+      snookerTargetIds: state.variant === 'snooker' ? [...legalTargets] : [],
+      colorsRemaining: [...state.colorsRemaining], respotIds: [...state.respotIds],
       remainingSolids: [...state.remainingSolids], remainingStripes: [...state.remainingStripes] };
   }
 
   function consumeBallInHand() {
-    state.ballInHand = state.kitchenOnly = false;
+    state.ballInHand = state.kitchenOnly = state.dZoneOnly = false;
     if (!state.gameOver) state.turnMessage = name(state.currentPlayer) + ' 击球';
   }
 
@@ -42,21 +63,28 @@ export function createRulesEngine(initialMode = 'ai') {
     if (state.gameOver) {
       return { state: getState(), message: state.winReason, isFoul: !!state.foulReason, gameOver: true };
     }
-    // Legality is fixed before the shot, including when the last group ball and 8 fall together.
+    // Determine legality before removing any balls, including simultaneous pots.
     const legal = targets();
-    const { currentPlayer: player, isBreakShot: opening, mode } = state;
-    const practice = mode === GAME_MODES.PRACTICE;
-    const opponent = 3 - player;
-    const { firstContactBallId: first, pocketedIds: sunk = [], cushionHit } = telemetry;
-    const scratch = telemetry.cueScratched || sunk.includes(0);
+    const { currentPlayer: player, isBreakShot: opening } = state;
+    const { firstContactBallId: first, pocketedIds = [], cushionHit } = telemetry;
+    const sunk = [...new Set(pocketedIds)];
     const down = new Set(sunk);
     for (const b of ballStates) if (b.pocketed || b.dropping) down.add(b.id);
+    const stroke = { legal, player, opening, opponent: 3 - player, practice: state.mode === GAME_MODES.PRACTICE,
+      first, sunk, down, cushionHit, scratch: telemetry.cueScratched || down.has(0) };
+    state.shotCount++;
+    state.isBreakShot = false;
+    state.ballInHand = state.kitchenOnly = state.dZoneOnly = false;
+    state.respotIds = [];
+    const { foul, message } = state.variant === 'snooker' ? snooker(stroke) : eightBall(stroke);
+    state.foulReason = state.foulMessage = foul;
+    return { state: getState(), message, isFoul: !!foul, gameOver: state.gameOver };
+  }
+
+  function eightBall({ legal, player, opening, opponent, practice, first, sunk, down, cushionHit, scratch }) {
     state.remainingSolids = state.remainingSolids.filter(id => !down.has(id));
     state.remainingStripes = state.remainingStripes.filter(id => !down.has(id));
     state.eightPocketed = down.has(8);
-    state.shotCount++;
-    state.isBreakShot = false;
-    state.ballInHand = state.kitchenOnly = false;
     let foul = '';
     if (scratch) foul = '母球落袋';
     else if (!opening || !state.eightPocketed) {
@@ -92,128 +120,303 @@ export function createRulesEngine(initialMode = 'ai') {
       state.turnMessage = name(state.currentPlayer) + (practice || made ? ' 继续击球' : ' 击球');
       message = assignment + state.turnMessage;
     }
-    state.foulReason = foul;
-    return { state: getState(), message, isFoul: !!foul, gameOver: state.gameOver };
+    return { foul, message };
   }
 
-  reset(initialMode);
+  function snooker({ legal, player, opponent, practice, first, sunk, down, scratch }) {
+    const target = state.snookerTarget;
+    const onRed = target === 'red', choice = target === 'color';
+    const objects = sunk.filter(id => id !== 0);
+    // The first color contacted serves as the nomination on a free choice.
+    const on = choice ? first : legal[0];
+    const points = id => SNOOKER_BALL_INFO[id]?.points ?? 0;
+    let foul = '';
+    if (scratch) foul = '母球落袋';
+    else if (!first) foul = '未碰到目标球';
+    else if (!legal.includes(first)) foul = '首碰球不合法';
+    else if (objects.some(id => onRed ? !legal.includes(id) : id !== on)) foul = '非目标球落袋';
+
+    // Reds stay down even on a foul. Return colors in descending value so
+    // the highest has priority when several spots are occupied.
+    reds = reds.filter(id => !down.has(id));
+    if (foul || onRed || choice) {
+      state.respotIds = objects.filter(id => SNOOKER_BALL_INFO[id]?.isColor).sort((a, b) => b - a);
+    }
+    const scored = !foul && objects.length > 0;
+    let message = '';
+    if (scored) {
+      const score = onRed ? objects.length : points(on);
+      state.scores[player] += score;
+      state.currentBreak += score;
+      state.highBreak[player] = Math.max(state.highBreak[player], state.currentBreak);
+      if (!choice && !onRed) state.colorsRemaining.shift();
+      message = name(player) + ' 得 ' + score + ' 分，';
+    } else {
+      state.currentBreak = 0;
+      state.currentPlayer = practice ? player : opponent;
+      if (foul) {
+        const penalty = Math.max(4, points(on), points(first), ...objects.map(points));
+        state.scores[opponent] += penalty;
+        foul += '，罚 ' + penalty + ' 分';
+        message = foul + '，';
+      }
+      state.ballInHand = state.dZoneOnly = scratch;
+    }
+
+    // With only black left, the first pot or foul decides the frame.
+    // A tie starts a separate visit with black respotted and white in hand.
+    if (target === 'black' && (scored || foul)) {
+      if (state.scores[1] === state.scores[2] && !practice) {
+        state.currentPlayer = Math.random() < 0.5 ? 1 : 2;
+        state.currentBreak = 0;
+        state.colorsRemaining = [21];
+        state.respotIds = [21];
+        state.ballInHand = state.dZoneOnly = true;
+        state.turnMessage = '平分，重置黑球，' + name(state.currentPlayer) + ' 在 D 区摆球';
+      } else {
+        state.gameOver = true;
+        state.winner = practice ? null : state.scores[1] > state.scores[2] ? 1 : 2;
+        state.ballInHand = state.dZoneOnly = false;
+        state.respotIds = [];
+        if (down.has(21)) state.colorsRemaining = [];
+        state.winReason = state.turnMessage = state.scores[1] + ' 比 ' + state.scores[2] +
+          (practice ? '，练习结束' : '，' + name(state.winner) + ' 获胜');
+      }
+    } else {
+      // The last legal red still earns one choice of color before yellow.
+      if (onRed && scored) state.snookerTarget = 'color';
+      else if (reds.length) state.snookerTarget = 'red';
+      else state.snookerTarget = COLOR_KEYS[SNOOKER_COLOR_IDS.indexOf(state.colorsRemaining[0])];
+      const label = state.snookerTarget === 'red' ? '红球' : state.snookerTarget === 'color' ?
+        '彩球' : SNOOKER_BALL_INFO[state.colorsRemaining[0]].name;
+      state.turnMessage = name(state.currentPlayer) + (scratch ? ' 在 D 区摆球' : ' 击球') + ' · 目标 ' + label;
+    }
+    return { foul, message: message + state.turnMessage };
+  }
+
+  reset();
   return {
-    reset, getState, evaluateShot, consumeBallInHand,
-    computeAIShot: physics => planShot(physics, getState()),
+    reset, setDifficulty, getState, evaluateShot, consumeBallInHand,
+    computeAIShot: (physics, difficulty) => computeAIShot(physics.getBallStates(), getState(), physics, difficulty),
   };
 }
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const angle = (a, b) => Math.atan2(b.z - a.z, b.x - a.x);
-const noise = magnitude => (Math.random() * 2 - 1) * magnitude;
-const inside = p => Math.abs(p.x) <= HALF_W - R && Math.abs(p.z) <= HALF_H - R &&
-  POCKETS.every(h => distance(p, h) > h.captureR);
+const clamp = (value, lo, hi) => Math.max(lo, Math.min(value, hi));
+// A triangular distribution keeps small execution errors more common than outliers.
+const noise = magnitude => (Math.random() + Math.random() - 1) * magnitude;
 
-function planShot(physics, state) {
-  const active = physics.getBallStates().filter(b => !b.pocketed && !b.dropping &&
-    Number.isFinite(b.x) && Number.isFinite(b.z));
-  const cue = active.find(b => b.id === 0);
-  const objects = active.filter(b => b.id !== 0);
-  const targets = objects.filter(b => state.legalTargets.includes(b.id));
-  const placing = state.ballInHand || !cue;
-  const canPlace = p => inside(p) && (!state.kitchenOnly || p.x <= HEAD_STRING_X) &&
-    objects.every(b => distance(b, p) >= DIAMETER) &&
-    physics.canPlaceCueBall(p.x, p.z, state.kitchenOnly);
+function poolTargets(state) {
+  const group = state.groups?.[state.currentPlayer];
+  const solids = state.remainingSolids ?? SOLIDS, stripes = state.remainingStripes ?? STRIPES;
+  const ids = group === 'solid' ? solids : group === 'stripe' ? stripes : [...solids, ...stripes];
+  return ids.length ? ids : [8];
+}
 
+// Test a swept disc against a point, including both ends of the segment.
+function obstructs(a, b, point, radius) {
+  const x = b.x - a.x, z = b.z - a.z;
+  const rx = point.x - a.x, rz = point.z - a.z;
+  const t = clamp((rx * x + rz * z) / (x * x + z * z || 1), 0, 1);
+  return (rx - t * x) ** 2 + (rz - t * z) ** 2 < radius ** 2 - 1e-12;
+}
+
+function placementOptions(state, canPlace) {
   const starts = [];
-  if (placing) {
-    if (canPlace(CUE_START)) starts.push({ ...CUE_START });
-    for (let x = state.kitchenOnly ? HEAD_STRING_X : HALF_W - 0.1; x > -HALF_W + R; x -= 0.18) {
-      for (let z = -HALF_H + 0.1; z < HALF_H - R; z += 0.18) {
-        if (canPlace({ x, z })) starts.push({ x, z });
+  function add(x, z) {
+    if (canPlace({ x, z })) starts.push({ x, z });
+  }
+  if (state.dZoneOnly) {
+    add(SNOOKER_BAULK_X - 0.08, 0.06);
+    for (let r = 1; r <= 5; r++) {
+      for (let i = -2 * r; i <= 2 * r; i++) {
+        const a = Math.PI * i / (4 * r), d = r * SNOOKER_D_RADIUS / 5;
+        add(SNOOKER_BAULK_X - d * Math.cos(a), d * Math.sin(a));
       }
     }
-  } else starts.push(cue);
-
-  function shot(start, aim, power01, target = null, pocket = null, spinY = 0) {
-    return { placeCue: placing && start ? { x: start.x, z: start.z } : null,
-      angleRad: aim, power01, spinX: 0, spinY, targetBallId: target?.id ?? null,
-      pocketId: pocket?.id ?? null };
-  }
-
-  if (state.isBreakShot || !targets.length || !starts.length) {
-    const apex = targets.find(b => b.id === 1) ?? targets[0];
-    const dir = angle(starts[0] ?? CUE_START, apex ?? FOOT_SPOT);
-    return shot(starts[0], dir + noise(0.003), apex ? 0.95 : 0.3, apex);
-  }
-
-  // Project every other center onto the finite swept path, including both endpoints.
-  function clear(a, b, target) {
-    const x = b.x - a.x, z = b.z - a.z;
-    const d2 = x * x + z * z || 1;
-    function misses(point, radius) {
-      const rx = point.x - a.x, rz = point.z - a.z;
-      const t = Math.max(0, Math.min(1, (rx * x + rz * z) / d2));
-      return (rx - t * x) ** 2 + (rz - t * z) ** 2 >= radius ** 2;
+  } else {
+    add(CUE_START.x, CUE_START.z);
+    for (let x = state.kitchenOnly ? HEAD_STRING_X : HALF_W - 0.1; x > -HALF_W; x -= 0.16) {
+      for (let z = -HALF_H + 0.08; z < HALF_H; z += 0.16) add(x, z);
     }
-    return objects.every(ball => ball === target || misses(ball, DIAMETER)) &&
-      POCKETS.every(p => p === b || misses(p, p.captureR));
+  }
+  return starts;
+}
+
+// Anticipate which balls will be on after the pot when choosing a leave.
+function nextObjects(state, objects, ball) {
+  if (state.variant === 'snooker') {
+    if (ball.id <= 15) return objects.filter(b => b.id > 15);
+    if (state.snookerTarget === 'color') {
+      return objects.filter(b => state.redsRemaining ? b.id <= 15 : b.id === 16);
+    }
+    return objects.filter(b => b.id === ball.id + 1);
+  }
+  if (ball.id === 8) return [];
+  const group = objects.filter(b => b !== ball && getBallGroup(b.id) === getBallGroup(ball.id));
+  return group.length ? group : objects.filter(b => b.id === 8);
+}
+
+// Compare draw, stun and follow. Approximate the post-impact path by the
+// tangent velocity plus the rolling component along the line of centres.
+function chooseLeave(ghost, ux, uz, sine, next, ball, objects, pockets, diameter, skill) {
+  const run = 0.65 * sine;
+  let best = { cost: Infinity };
+  for (const spinY of [-0.44 * skill, -0.08 * skill, 0.34 * skill]) {
+    const follow = 0.09 + 0.65 * spinY;
+    const leave = { x: ghost.x - uz * run + ux * follow, z: ghost.z + ux * run + uz * follow };
+    const risk = pockets.some(p => obstructs(ghost, leave, p, p.captureR)) ? 2 : 0;
+    const rail = Math.max(0, Math.abs(leave.x) - HALF_W + 0.1, Math.abs(leave.z) - HALF_H + 0.1);
+    let route = next.length ? Infinity : 0;
+    for (const b of next) {
+      const blocked = objects.some(o => o !== b && o !== ball && obstructs(leave, b, o, diameter));
+      route = Math.min(route, Math.abs(distance(leave, b) - 0.34) + (blocked ? 0.6 : 0));
+    }
+    const cost = risk + rail * 1.4 + route + 0.08 * Math.abs(spinY);
+    if (cost < best.cost) best = { cost, spinY };
+  }
+  return best;
+}
+
+export function computeAIShot(ballStates, rulesState, physics, difficulty) {
+  const state = rulesState;
+  const profile = profileFor(difficulty ?? state.difficulty ?? 'amateur');
+  const { spinSkill, positionWeight, safetyProb } = profile;
+  const spec = getVariantSpec(state.variant);
+  const snooker = spec.variant === 'snooker';
+  const R = spec.ballRadius, diameter = 2 * R;
+  const pockets = POCKETS.map(p => ({ ...p, captureR: p.corner ? spec.pocketCaptureCorner : spec.pocketCaptureSide }));
+  const inside = p => Math.abs(p.x) <= HALF_W - R && Math.abs(p.z) <= HALF_H - R &&
+    pockets.every(h => distance(p, h) > h.captureR);
+  const active = ballStates.filter(b => !b.pocketed && !b.dropping && Number.isFinite(b.x) && Number.isFinite(b.z));
+  const cue = active.find(b => !b.id);
+  const objects = active.filter(b => b.id);
+  const ids = snooker ? state.snookerTargetIds ?? state.legalTargets ?? SNOOKER_RED_IDS :
+    state.legalTargets ?? poolTargets(state);
+  const targets = objects.filter(b => ids.includes(b.id));
+  const placing = state.ballInHand || !cue;
+  const canPlace = p => inside(p) && (!state.kitchenOnly || p.x <= HEAD_STRING_X) &&
+    (!state.dZoneOnly || isInsideSnookerD(p.x, p.z)) && objects.every(b => distance(b, p) > diameter) &&
+    (physics?.canPlaceCueBall?.(p.x, p.z, state.kitchenOnly, state.dZoneOnly) ?? true);
+  const starts = placing ? placementOptions(state, canPlace) : [cue];
+  const clear = (a, b, target) => objects.every(o => o === target || !obstructs(a, b, o, diameter)) &&
+    pockets.every(p => p === b || !obstructs(a, b, p, p.captureR));
+
+  function shot(type, start, dir, power, ball, pocket = null, spinX = 0, spinY = 0, precision = 1) {
+    const placePos = placing && start ? { x: start.x, z: start.z } : null;
+    return { shotType: type, placePos, placeCue: placePos, targetBallId: ball?.id ?? null, pocketId: pocket?.id ?? null,
+      angleRad: dir + noise(profile.aimNoiseRad * precision),
+      power01: clamp(power * (1 + noise(profile.powerNoise)), 0.05, 1), spinX, spinY };
   }
 
-  let best, cost = Infinity;
-  for (const ball of targets) {
-    for (const pocket of POCKETS) {
+  if (!starts.length || !targets.length) {
+    const start = starts[0] ?? CUE_START;
+    return shot('safety', starts[0], angle(start, targets[0] ?? FOOT_SPOT), 0.24, targets[0]);
+  }
+  if (state.isBreakShot && !snooker) {
+    const apex = targets.find(b => b.id === 1) ?? targets[0];
+    return shot('break', starts[0], angle(starts[0], apex), 0.87 + 0.11 * spinSkill,
+      apex, null, 0, -0.12 * spinSkill, 0.45);
+  }
+
+  const minCos = Math.cos(profile.maxCutAngleDeg * Math.PI / 180);
+  let pot = null;
+  const potTargets = state.isBreakShot ? [] : targets;
+  for (const ball of potTargets) {
+    const next = nextObjects(state, objects, ball);
+    for (const pocket of pockets) {
       const travel = distance(ball, pocket);
       if (travel <= pocket.captureR || !clear(ball, pocket, ball)) continue;
       const ux = (pocket.x - ball.x) / travel, uz = (pocket.z - ball.z) / travel;
-      if (!pocket.corner && Math.abs(uz) < 0.46) continue;
-      const ghost = { x: ball.x - DIAMETER * ux, z: ball.z - DIAMETER * uz };
+      if (!pocket.corner && Math.abs(uz) < (snooker ? 0.62 : 0.46)) continue;
+      const ghost = { x: ball.x - diameter * ux, z: ball.z - diameter * uz };
       if (!inside(ghost)) continue;
-      const positions = placing ? [...starts] : starts;
-      if (placing) {
-        // Include straight-in shots from behind the ghost, even for kitchen placements.
+      let positions = starts;
+      if (placing && !state.dZoneOnly) {
         let gap = 0.22;
         if (state.kitchenOnly && ux > 0) gap = Math.max(gap, (ghost.x - HEAD_STRING_X + 0.002) / ux);
-        const p = { x: ghost.x - gap * ux, z: ghost.z - gap * uz };
-        if (canPlace(p)) positions.push(p);
+        const straight = { x: ghost.x - gap * ux, z: ghost.z - gap * uz };
+        if (canPlace(straight)) positions = [straight, ...starts];
       }
       for (const start of positions) {
         const approach = distance(start, ghost);
         if (approach < 0.001) continue;
-        const cosine = ((ghost.x - start.x) * ux + (ghost.z - start.z) * uz) / approach;
-        if (cosine < 0.32) continue;
-        const score = 1.8 * (1 - cosine) + 0.42 * approach + 0.65 * travel + 0.3 * approach * travel;
-        if (score >= cost || !clear(start, ghost, ball)) continue;
-        best = { start, ball, pocket, ghost, approach, travel, cosine };
-        cost = score;
-      }
-    }
-  }
-  if (best) {
-    const { start, ball, pocket, ghost, approach, travel, cosine } = best;
-    const error = 0.0025 * cosine / (0.5 + approach * travel);
-    const power = 0.1 + 0.06 * approach + (0.08 + 0.08 * travel) / cosine;
-    return shot(start, angle(start, ghost) + noise(error), Math.min(0.83, power), ball, pocket, -0.08);
-  }
-
-  // Prefer a clear legal contact, checking both thin cuts if the center is blocked.
-  let fallback;
-  for (const start of starts) {
-    for (const ball of targets) {
-      const d = distance(start, ball);
-      const center = angle(start, ball);
-      for (const offset of [0, -0.55, 0.55, -0.9, 0.9]) {
-        const dir = center + Math.asin(Math.min(1, DIAMETER / d) * offset);
-        const t = d * Math.cos(dir - center) - DIAMETER * Math.sqrt(1 - offset * offset);
-        const end = { x: start.x + t * Math.cos(dir), z: start.z + t * Math.sin(dir) };
-        if (!clear(start, end, ball)) continue;
-        const score = d + Math.abs(offset);
-        if (score < cost) {
-          cost = score;
-          fallback = shot(start, dir + noise(0.001), 0.36 + 0.06 * d, ball);
+        const dx = (ghost.x - start.x) / approach, dz = (ghost.z - start.z) / approach;
+        const cosine = dx * ux + dz * uz, sine = dz * ux - dx * uz;
+        if (cosine < minCos) continue;
+        const risk = 1.8 * (1 - cosine) + 0.42 * approach + 0.65 * travel + 0.3 * approach * travel;
+        const value = snooker && state.snookerTarget === 'color' ? SNOOKER_BALL_INFO[ball.id].points : 0;
+        const cost = risk - value * (0.025 + 0.045 * spinSkill);
+        if (cost >= (pot?.cost ?? Infinity) || !clear(start, ghost, ball)) continue;
+        const leave = positionWeight ? chooseLeave(ghost, ux, uz, sine, next, ball, objects, pockets, diameter, spinSkill)
+          : { spinY: 0, cost: 0 };
+        const total = cost + positionWeight * leave.cost;
+        if (!pot || total < pot.cost) {
+          pot = { cost: total, risk, start, ball, pocket, ghost, approach, travel, cosine, sine, spinY: leave.spinY };
         }
       }
     }
   }
-  if (fallback) return fallback;
+
+  // Decline a marginal pot more often when there is a viable defensive line.
+  if (pot && (pot.risk < 1.35 || Math.random() >= safetyProb)) {
+    const { start, ball, pocket, ghost, approach, travel, cosine, sine, spinY } = pot;
+    const power = 0.09 + 0.065 * approach + (0.085 + 0.09 * travel) / cosine;
+    // Outside English offsets cut-induced throw. Aim slightly fuller/thinner
+    // for residual tangential impulse, bounded by the contact friction cone.
+    const spinX = -spinSkill * sine * 0.38;
+    const slip = sine + 2.2 * spinX * Math.exp(-0.32 * approach);
+    const throwAngle = clamp(0.19 * slip / cosine, -0.05, 0.05) * spinSkill;
+    const correction = throwAngle * diameter * cosine / approach;
+    return shot('pot', start, angle(start, ghost) + correction, power, ball, pocket, spinX, spinY,
+      0.55 + 0.35 * approach + 0.2 * Math.abs(sine));
+  }
+
+  // A thin safety can send white back towards baulk or hide it behind a
+  // non-target. Consider the opponent's next legal balls, not just ours.
+  const opponentIds = snooker ? (state.redsRemaining ? SNOOKER_RED_IDS : state.colorsRemaining?.slice(0, 1) ?? ids)
+    : poolTargets({ ...state, currentPlayer: 3 - state.currentPlayer });
+  const opponent = objects.filter(b => opponentIds.includes(b.id));
+  const blockers = objects.filter(b => !opponentIds.includes(b.id));
+  const opening = state.isBreakShot;
+  const offsets = opening ? [0.78, -0.78, 0.48, -0.48, 0] : [0, -0.55, 0.55, -0.88, 0.88];
+  let safety;
+  for (const start of starts) {
+    for (const ball of targets) {
+      const d = distance(start, ball), center = angle(start, ball);
+      for (const offset of offsets) {
+        const dir = center + Math.asin(Math.min(1, diameter / d) * offset);
+        const t = d * Math.cos(dir - center) - diameter * Math.sqrt(1 - offset * offset);
+        const dx = Math.cos(dir), dz = Math.sin(dir);
+        const end = { x: start.x + t * dx, z: start.z + t * dz };
+        if (!inside(end) || !clear(start, end, ball)) continue;
+        const nx = (ball.x - end.x) / diameter, nz = (ball.z - end.z) / diameter;
+        const normal = dx * nx + dz * nz;
+        const run = opening ? 1.15 : 0.78;
+        const leave = { x: clamp(end.x + run * (dx - normal * nx), R - HALF_W, HALF_W - R),
+          z: clamp(end.z + run * (dz - normal * nz), R - HALF_H, HALF_H - R) };
+        const hidden = opponent.length && opponent.every(b =>
+          blockers.some(o => o !== ball && obstructs(leave, b, o, diameter)));
+        const scratch = pockets.some(p => obstructs(end, leave, p, p.captureR + 0.01));
+        const separation = distance(leave, ball);
+        const cost = 0.45 * d + 0.32 * Math.abs(offset) + (scratch ? 2 : 0) +
+          positionWeight * (0.25 * Math.abs(leave.x) - separation - (hidden ? 0.8 : 0)) -
+          (opening ? 0.8 * Math.abs(offset) : 0);
+        if (!safety || cost < safety.cost) safety = { cost, start, dir, ball, d, offset };
+      }
+    }
+  }
+  const type = opening ? 'break' : safetyProb ? 'safety' : 'pot';
+  if (safety) {
+    const { start, dir, ball, d, offset } = safety;
+    const power = opening ? 0.54 - 0.14 * spinSkill : (snooker ? 0.18 : 0.27) + 0.065 * d;
+    return shot(type, start, dir, power, ball, null, offset * 0.42 * spinSkill, -0.24 * spinSkill, 0.45);
+  }
 
   // Snookered: reflect the object across each cushion's center-contact line.
   const start = starts[0];
+  let kick;
   for (const ball of targets) {
     for (const axis of ['x', 'z']) {
       const other = axis === 'x' ? 'z' : 'x';
@@ -223,15 +426,13 @@ function planShot(physics, state) {
         if (Math.abs(span) < 1e-6) continue;
         const fraction = (edge - start[axis]) / span;
         const bank = { [axis]: edge, [other]: start[other] + fraction * (ball[other] - start[other]) };
-        if (POCKETS.some(p => distance(p, bank) < p.captureR + R)) continue;
+        if (pockets.some(p => distance(p, bank) < p.captureR + R)) continue;
         if (!clear(start, bank, null) || !clear(bank, ball, ball)) continue;
         const path = distance(start, bank) + distance(bank, ball);
-        if (path < cost) {
-          cost = path;
-          fallback = shot(start, angle(start, bank), 0.54, ball);
-        }
+        if (!kick || path < kick.path) kick = { path, ball, bank };
       }
     }
   }
-  return fallback ?? shot(start, angle(start, targets[0]), 0.42, targets[0]);
+  const target = kick?.ball ?? targets[0];
+  return shot(type, start, angle(start, kick?.bank ?? target), kick ? 0.48 : 0.36, target);
 }
