@@ -41,6 +41,10 @@
     </symbol>
     <symbol id="restart" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.2 7M3 5v6h6"/></symbol>
     <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14m0 3h.01"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+    <symbol id="restore" viewBox="0 0 24 24"><path d="M9 3v6H3m18 0h-6V3m0 18v-6h6M3 15h6v6"/></symbol>
+    <symbol id="trophy" viewBox="0 0 24 24"><path d="M7 3h10v6a5 5 0 0 1-10 0ZM7 5H3v1q0 6 5 6m9-7h4v1q0 6-5 6m-4 2v6m-5 1h10"/></symbol>
+    <symbol id="gyro" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="5" transform="rotate(-35 12 12)"/><ellipse cx="12" cy="12" rx="5" ry="10" transform="rotate(-35 12 12)"/><circle cx="12" cy="12" r="1"/></symbol>
     <symbol id="camera" viewBox="0 0 24 24"><path d="M4 6.5h3L9 4h6l2 2.5h3q2 0 2 2V18q0 2-2 2H4q-2 0-2-2V8.5q0-2 2-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
     <symbol id="cue" viewBox="0 0 24 24"><path d="m2 19 3 3L22 3l-1-1L2 19Zm6-5 2 2"/><circle cx="6.5" cy="6.5" r="3.5"/></symbol>
     <symbol id="focus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/><circle cx="12" cy="12" r="1"/></symbol>
@@ -84,20 +88,45 @@
         <button id="btn-replay" disabled title="回放上一杆" aria-label="回放上一杆"><svg><use href="#replay"/></svg><span>回放上一杆</span></button>
         <button id="btn-audio" title="静音" aria-label="静音" aria-pressed="true"><svg><use href="#sound"/><path class="mute" d="m16 10 5 5m0-5-5 5"/></svg></button>
         <button id="btn-restart" title="重新开局" aria-label="重新开局"><svg><use href="#restart"/></svg></button>
+        <button id="btn-fullscreen" title="全屏 (F)" aria-label="全屏" aria-pressed="false" aria-keyshortcuts="F"><svg><use href="#expand"/></svg></button>
         <button id="btn-help" title="操作说明" aria-label="操作说明"><svg><use href="#help"/></svg></button>
       </nav>
+      <div class="identity glass">
+        <button id="btn-account" aria-haspopup="dialog" title="账号与成就"></button>
+        <button id="btn-leaderboard" aria-haspopup="dialog" title="排行榜" aria-label="排行榜"><svg><use href="#trophy"/></svg><span>排行榜</span></button>
+      </div>
+      <div class="motion-tools glass">
+        <button id="btn-gyro" aria-pressed="false" title="转动手机微调瞄准"><svg><use href="#gyro"/></svg>陀螺仪</button>
+        <button id="btn-gyro-recenter" hidden>校准</button>
+      </div>
       <div id="room-pill" class="glass" hidden>
         <button id="room-code" title="复制邀请链接"></button>
         <span id="room-role"></span><span id="room-spectators"></span>
         <span id="room-wait" role="status"></span>
         <button id="btn-coin-queue" hidden>压硬币排队</button>
+        <button id="btn-chat" aria-expanded="false" aria-controls="chat-panel">聊天<span id="chat-unread" hidden></span></button>
         <button id="btn-disconnect">断开连接</button>
       </div>
       <div id="toast-banner" role="status" hidden></div>
+      <div id="shot-analysis-pill" class="glass" hidden>
+        <span role="status"></span><button id="btn-ideal-line">理想路线</button>
+        <button id="btn-analysis-close" aria-label="关闭复盘">×</button>
+      </div>
+      <button id="chat-toast" class="glass" hidden></button>
       <div id="party-card-banner" class="glass" role="status" hidden>
         <span id="party-icon"></span><strong id="party-name"></strong><span id="party-desc"></span>
       </div>
     </header>
+
+    <aside id="chat-panel" class="glass" aria-label="房间聊天" hidden>
+      <header><strong>房间聊天</strong><button id="btn-chat-close" aria-label="收起聊天">×</button></header>
+      <div id="chat-feed" role="log" aria-label="聊天记录"></div>
+      <div id="chat-phrases"></div>
+      <form id="chat-form">
+        <input id="chat-input" aria-label="聊天内容" placeholder="说点什么…" maxlength="160" autocomplete="off" enterkeyhint="send">
+        <button id="btn-chat-send" class="primary">发送</button>
+      </form>
+    </aside>
 
     <div id="lounge-bubbles" aria-live="polite"></div>
     <section id="assist-prompt" class="glass" aria-labelledby="assist-question" hidden>
@@ -175,6 +204,7 @@
     </div>
   </div>
 
+  <div id="achievement-toast" role="status" hidden></div>
   <section id="replay-overlay" aria-label="精彩回放" hidden>
     <div class="replay-title"><strong>REPLAY · 精彩回放</strong><span id="replay-tag"></span></div>
     <div class="replay-footer">
@@ -236,12 +266,52 @@
     </section>
   </div>
 
+  <div id="account-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="account-title" hidden>
+    <section class="modal-card glass">
+      <header><h2 id="account-title">我的账号</h2><button id="btn-account-close" aria-label="关闭">×</button></header>
+      <nav id="account-tabs" aria-label="账号操作">
+        <button data-tab="stats">战绩与成就</button>
+        <button data-tab="login">登录</button>
+        <button data-tab="register">注册</button>
+        <button data-tab="guest">游客改名</button>
+        <button data-tab="logout">登出</button>
+      </nav>
+      <div id="account-stats">
+        <div id="account-rank"></div>
+        <div id="career-stats" class="stat-grid"></div>
+        <h3 id="achievement-count"></h3>
+        <div id="achievement-grid"></div>
+      </div>
+      <form id="account-form" hidden>
+        <label>用户名<input id="account-username" name="username" autocomplete="username" autocapitalize="none" pattern="[a-zA-Z0-9_]{3,20}" maxlength="20" placeholder="3–20 位字母、数字或下划线" required></label>
+        <label>密码<input id="account-password" name="password" type="password" autocomplete="current-password" minlength="4" placeholder="至少 4 位" required></label>
+        <label>昵称<input id="account-nickname" name="nickname" autocomplete="nickname" maxlength="16" placeholder="昵称"></label>
+        <div id="avatar-options" role="group" aria-label="选择头像"></div>
+        <p id="logout-note" hidden></p>
+        <button id="account-submit" class="primary"></button>
+      </form>
+      <small id="account-status" role="status"></small>
+    </section>
+  </div>
+
+  <div id="leaderboard-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="leaderboard-title" hidden>
+    <section class="modal-card glass">
+      <header><h2 id="leaderboard-title">积分排行榜 · TOP 20</h2><button id="btn-leaderboard-close" aria-label="关闭">×</button></header>
+      <small id="leaderboard-status" role="status"></small>
+      <table><thead><tr><th>排名</th><th>球手</th><th>段位</th><th>积分</th><th>胜率</th><th>最高单杆</th></tr></thead>
+        <tbody id="leaderboard-rows"></tbody>
+      </table>
+    </section>
+  </div>
+
   <div id="help-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="help-modal-title" hidden>
     <section class="modal-card glass">
       <header><h2 id="help-modal-title">操作与规则</h2><button id="btn-help-close" aria-label="关闭">×</button></header>
       <dl>
         <dt>瞄准</dt><dd>拖动台面旋转瞄准方向，也可用 A / D 或左右方向键。第一人称下左右拖动微调。</dd>
         <dt>视角</dt><dd>点击相机切换第一人称、瞄准、俯视和自由环绕。自由环绕下拖动旋转镜头，滚轮或双指缩放。</dd>
+        <dt>陀螺仪</dt><dd>握稳手机后开启，轻轻倾斜或转动手机微调瞄准。点「校准」把当前姿势设为中心。</dd>
+        <dt>全屏</dt><dd>按 F 或点击顶部全屏图标切换全屏与窗口模式。</dd>
         <dt>稳杆</dt><dd>按住 Shift 或「屏息稳杆」减少晃动。超过 2.4 秒会缺氧抖动，松开即可恢复呼吸。</dd>
         <dt>加塞</dt><dd>拖动白球上的红点选择击打位置。上方跟球，下方缩杆，左右产生侧旋。新手瞄准线会显示加塞偏转。</dd>
         <dt>抬杆</dt><dd>拖动竖条或按 Q / E（也可用 [ / ]）降低或抬高球杆，每次 5°。抬杆配合侧旋可打弧线球。抬杆至少 30°，用中低杆大力击球可跳球。点「居中」同时重置加塞与抬杆。</dd>
@@ -259,10 +329,19 @@
     </section>
   </div>
 
-  <div id="gameover-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gameover-title" hidden>
-    <section class="modal-card glass">
-      <h2 id="gameover-title">比赛结束</h2><p id="gameover-desc"></p>
-      <button id="btn-final-replay">回放上一杆</button><button id="btn-play-again">再来一局</button>
+  <div id="scorecard-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gameover-title" hidden>
+    <section id="gameover-modal" class="modal-card glass">
+      <header><h2 id="gameover-title">比赛结束</h2><button id="btn-scorecard-close" aria-label="关闭">×</button></header>
+      <div id="gameover-desc"></div>
+      <div id="scorecard-stats" class="stat-grid"></div>
+      <div id="scorecard-rank"></div>
+      <div class="scorecard-actions">
+        <button id="btn-final-replay">回放上一杆</button>
+        <button id="btn-copy-scorecard">复制战绩</button>
+        <button id="btn-play-again" class="primary">再来一局</button>
+      </div>
+      <input id="scorecard-text" aria-label="战绩文本" readonly hidden>
+      <small id="scorecard-status" role="status"></small>
     </section>
   </div>
   <script type="module" src="./js/app.js"></script>

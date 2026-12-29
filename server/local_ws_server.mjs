@@ -9,8 +9,12 @@
 
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { URL } from 'node:url';
 import { Room, generateRoomCode, normalizeRoomCode, MAX_MESSAGE_BYTES } from '../worker/src/room.js';
+import { AccountsCore, CORS_HEADERS } from '../worker/src/accounts.js';
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.WS_PORT) || 8767;
@@ -19,9 +23,28 @@ const OPCODE = { CONTINUATION: 0x0, TEXT: 0x1, BINARY: 0x2, CLOSE: 0x8, PING: 0x
 const KEEPALIVE_MS = 30000;
 const DEAD_AFTER_MS = 75000;
 
-const CORS = { 'Access-Control-Allow-Origin': '*' };
+const CORS = CORS_HEADERS;
 const rooms = new Map(); // room code -> Room
 const connections = new Set();
+
+// ---- Account persistence (server/data/accounts.json) ---------------------------------------
+
+const ACCOUNTS_FILE = process.env.ACCOUNTS_DATA_FILE ||
+  join(dirname(fileURLToPath(import.meta.url)), 'data', 'accounts.json');
+
+const accounts = new AccountsCore({
+  load: () => {
+    try { return JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8')); }
+    catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+  },
+  save: data => {
+    mkdirSync(dirname(ACCOUNTS_FILE), { recursive: true });
+    const temp = `${ACCOUNTS_FILE}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify(data, null, 2));
+    renameSync(temp, ACCOUNTS_FILE);
+  },
+  digest: (password, salt) => createHash('sha256').update(`${salt}:${password}`).digest('hex'),
+});
 
 // ---- Wire format --------------------------------------------------------------------------
 
@@ -189,9 +212,19 @@ class Connection {
 // ---- HTTP + handshake ----------------------------------------------------------------------
 
 function sendJson(res, status, body) {
-  const data = JSON.stringify(body);
+  const data = body === null ? '' : JSON.stringify(body);
   res.writeHead(status, { ...CORS, 'Content-Type': 'application/json; charset=utf-8' });
   res.end(data);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => resolve(body));
+    req.on('error', reject);
+  });
 }
 
 function rejectUpgrade(socket, status, text) {
@@ -247,11 +280,22 @@ function onUpgrade(req, socket, head) {
   new Connection(socket, getRoom(code), head);
 }
 
-const server = createServer((req, res) => {
-  const pathname = new URL(req.url, `http://${HOST}`).pathname;
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${HOST}`);
+  const pathname = url.pathname;
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, { ...CORS, 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': '*' });
+    res.writeHead(204, CORS);
     return res.end();
+  }
+  if (pathname.startsWith('/api/')) {
+    try {
+      const body = req.method === 'POST' ? await readBody(req) : '';
+      const result = await accounts.handle(req.method, pathname, body, req.headers.authorization);
+      return sendJson(res, result.status, result.body);
+    } catch (err) {
+      console.error('[accounts] request failed', err);
+      return sendJson(res, 500, { error: 'internal_error' });
+    }
   }
   if (pathname === '/health') {
     const live = [...rooms.values()].filter(room => room.occupancy() > 0).length;

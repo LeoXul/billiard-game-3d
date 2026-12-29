@@ -3,11 +3,13 @@ import * as config from './config.js';
 import { createBilliardScene } from './table.js';
 import { createPhysicsWorld } from './physics.js';
 import * as ruleApi from './rules.js';
-import { createControls } from './controls.js';
+import { createControls, editingField } from './controls.js';
+import { createProfileManager } from './profile.js';
 import { createAudioEngine } from './audio.js';
 
 const $ = id => document.getElementById(id);
 const {
+  ACHIEVEMENTS, AVATAR_OPTIONS, QUICK_CHAT_PHRASES, RANK_TIERS, getRankTier,
   BALL_COLORS, GAME_MODES, CAMERA_MODES, GAME_VARIANTS, AI_DIFFICULTY_PROFILES,
   CUES, getCueById, isStripe, SNOOKER_BALL_INFO, getVariantSpec,
   CHALLENGE_PRESETS, encodeChallenge, decodeChallenge, BOTTLE_CHALLENGES = [], PARTY_CARDS = []
@@ -20,6 +22,377 @@ function show(el, visible) {
   el.hidden = !visible;
   el.classList.toggle('hidden', !visible);
   el.setAttribute('aria-hidden', String(!visible));
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function tierBadge({ tier, points }) {
+  const rank = RANK_TIERS.find(t => t.id === tier?.id || t.id === tier || t.label === tier) ?? getRankTier(points);
+  const badge = element('span', rank.label, 'tier-badge');
+  badge.style.setProperty('--tier', rank.color);
+  return badge;
+}
+
+function renderProgress(container, profile) {
+  const { nextTier, points, progressPct } = profile;
+  const label = element('div', null, 'rank-label');
+  label.append(tierBadge(profile), element('strong', points + ' 分'),
+    element('small', nextTier ? '距' + nextTier.label + '还差 ' + (nextTier.minPoints - points) + ' 分' : '已达最高段位'));
+  const progress = element('progress');
+  progress.max = 100;
+  progress.value = progressPct;
+  progress.setAttribute('aria-label', '段位进度');
+  container.replaceChildren(label, progress);
+}
+
+function renderStats(container, values) {
+  container.replaceChildren(...Object.entries(values).map(([label, value]) => {
+    const cell = element('div');
+    cell.append(element('strong', value), element('small', label));
+    return cell;
+  }));
+}
+
+const winRate = p => (p.games ? Math.round(100 * p.wins / p.games) : 0) + '%';
+
+function setupAccounts(profiles, beforeOpen) {
+  const account = $('account-modal'), leaderboard = $('leaderboard-modal');
+  const form = $('account-form'), status = $('account-status'), tabs = [...$('account-tabs').children];
+  const password = $('account-password'), nickname = $('account-nickname'), username = $('account-username');
+  let tab, avatar, leaderboardRequest = 0;
+
+  function renderProfile(p) {
+    const name = element('strong', p.nickname);
+    $('btn-account').replaceChildren(element('span', p.avatar), name, tierBadge(p), element('b', p.points + '分'));
+    $('btn-account').title = p.nickname + ' · 账号与成就';
+    $('online-name').placeholder = p.nickname;
+    if (account.hidden) return;
+    $('account-title').textContent = p.avatar + ' ' + p.nickname;
+    renderProgress($('account-rank'), p);
+    renderStats($('career-stats'), { 总场次: p.games, 胜场: p.wins, 负场: p.losses, 胜率: winRate(p), 最高单杆: p.bestBreak });
+    $('achievement-count').textContent = '成就墙 · ' + p.achievements.length + ' / ' + ACHIEVEMENTS.length;
+    $('achievement-grid').replaceChildren(...ACHIEVEMENTS.map(a => {
+      const unlocked = p.achievements.includes(a.id);
+      const item = element('article', null, 'achievement ' + (unlocked ? 'unlocked' : 'locked'));
+      item.dataset.id = a.id;
+      item.append(element('strong', a.icon + ' ' + a.title), element('small', a.desc),
+        element('b', (unlocked ? '已解锁' : '未解锁') + ' · +' + a.points + '分'));
+      return item;
+    }));
+  }
+
+  function selectTab(value) {
+    const p = profiles.getProfile();
+    tab = tabs.some(btn => btn.dataset.tab === value) ? value : 'stats';
+    if (tab === 'guest' && !p.isGuest) tab = 'stats';
+    for (const btn of tabs) {
+      btn.hidden = btn.dataset.tab === 'guest' && !p.isGuest;
+      btn.setAttribute('aria-pressed', String(btn.dataset.tab === tab));
+    }
+    status.textContent = '';
+    show($('account-stats'), tab === 'stats');
+    show(form, tab !== 'stats');
+    const credentials = tab === 'login' || tab === 'register';
+    const customize = tab === 'guest' || tab === 'register';
+    for (const field of [username, password, nickname]) {
+      field.disabled = field === nickname ? !customize : !credentials;
+      show(field.parentElement, !field.disabled);
+    }
+    username.value = password.value = '';
+    password.autocomplete = tab === 'register' ? 'new-password' : 'current-password';
+    nickname.value = p.isGuest && p.nickname !== '游客' ? p.nickname : '';
+    nickname.required = tab === 'guest';
+    avatar = p.avatar;
+    show($('avatar-options'), customize);
+    for (const btn of $('avatar-options').children) btn.setAttribute('aria-pressed', String(btn.textContent === avatar));
+    show($('logout-note'), tab === 'logout');
+    $('logout-note').textContent = p.isGuest ? '登出后将清除当前游客进度。注册账号可以保留战绩。' : '确认登出当前账号？';
+    $('account-submit').textContent = { login: '登录', register: '注册', guest: '保存昵称与头像', logout: '确认登出' }[tab] ?? '';
+  }
+
+  for (const icon of AVATAR_OPTIONS) {
+    const btn = element('button', icon);
+    btn.type = 'button';
+    btn.onclick = () => {
+      avatar = icon;
+      for (const item of $('avatar-options').children) item.setAttribute('aria-pressed', String(item === btn));
+    };
+    $('avatar-options').append(btn);
+  }
+  for (const btn of tabs) btn.onclick = () => selectTab(btn.dataset.tab);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if ($('account-submit').disabled || tab === 'stats') return;
+    const action = tab, previous = profiles.getProfile();
+    const data = { username: username.value, password: password.value, nickname: nickname.value.trim(), avatar };
+    if (action === 'guest' && !data.nickname) {
+      status.textContent = '请输入昵称';
+      return;
+    }
+    $('account-submit').disabled = true;
+    status.textContent = '处理中…';
+    try {
+      if (action === 'logout') profiles.logout();
+      else if (action === 'guest') await profiles.updateGuest(data);
+      else if (action === 'register') await profiles.register(data);
+      else await profiles.login(data);
+      if (profiles.getProfile().id !== previous.id || action === 'guest') $('online-name').value = '';
+      if (account.hidden || action !== tab) return;
+      selectTab('stats');
+      status.textContent = { logout: '已登出', guest: '游客资料已保存', login: '已登录', register: '注册成功' }[action];
+    } catch (error) {
+      if (account.hidden || action !== tab) return;
+      status.textContent = ({ username_taken: '用户名已被使用', invalid_credentials: '用户名或密码有误' })[error.message] ??
+        '暂时无法连接账号服务，请稍后重试';
+    } finally {
+      $('account-submit').disabled = false;
+    }
+  };
+
+  function closeAccountModal() {
+    password.value = '';
+    show(account, false);
+  }
+  function closeLeaderboard() {
+    leaderboardRequest++;
+    show(leaderboard, false);
+  }
+  function openAccountModal(value = 'stats') {
+    beforeOpen();
+    closeLeaderboard();
+    show(account, true);
+    renderProfile(profiles.getProfile());
+    selectTab(value);
+    $('btn-account-close').focus();
+  }
+  async function openLeaderboard() {
+    beforeOpen();
+    closeAccountModal();
+    const request = ++leaderboardRequest;
+    const rows = $('leaderboard-rows'), note = $('leaderboard-status');
+    rows.replaceChildren();
+    note.textContent = '正在加载…';
+    show(leaderboard, true);
+    $('btn-leaderboard-close').focus();
+    const result = await profiles.fetchLeaderboard();
+    if (request !== leaderboardRequest) return;
+    note.textContent = result.offline ? '离线模式 · 仅展示本机战绩' : result.leaderboard.length ? '' : '暂无排名';
+    for (const player of result.leaderboard.slice(0, 20)) {
+      const tr = element('tr'), tier = element('td');
+      tier.append(tierBadge(player));
+      tr.append(element('td', ['🥇', '🥈', '🥉'][player.rank - 1] ?? player.rank),
+        element('td', (player.avatar || '🎱') + ' ' + (player.nickname || player.username)), tier,
+        element('td', player.points), element('td', winRate(player)), element('td', player.bestBreak));
+      rows.append(tr);
+    }
+  }
+
+  $('btn-account').onclick = () => openAccountModal();
+  $('btn-leaderboard').onclick = openLeaderboard;
+  $('btn-account-close').onclick = closeAccountModal;
+  $('btn-leaderboard-close').onclick = closeLeaderboard;
+  account.onclick = e => { if (e.target === account) closeAccountModal(); };
+  leaderboard.onclick = e => { if (e.target === leaderboard) closeLeaderboard(); };
+  profiles.onChange(renderProfile);
+  profiles.init();
+  renderProfile(profiles.getProfile());
+  return { openAccountModal, closeAccountModal, openLeaderboard, closeLeaderboard };
+}
+
+function setupFullscreen(announce, refreshViewport) {
+  const root = document.documentElement, button = $('btn-fullscreen');
+  const nativeActive = () => !!(document.fullscreenElement || document.webkitFullscreenElement || document.webkitIsFullScreen);
+  let pending = false, fallbackTimer;
+  function sync() {
+    if (nativeActive()) {
+      clearTimeout(fallbackTimer);
+      root.classList.remove('pseudo-fullscreen');
+    }
+    const active = nativeActive() || root.classList.contains('pseudo-fullscreen');
+    button.setAttribute('aria-pressed', String(active));
+    button.setAttribute('aria-label', active ? '退出全屏' : '全屏');
+    button.title = button.getAttribute('aria-label') + ' (F)';
+    button.querySelector('use').setAttribute('href', active ? '#restore' : '#expand');
+    requestAnimationFrame(refreshViewport);
+    return active;
+  }
+  function fallback() {
+    if (!nativeActive()) {
+      root.classList.add('pseudo-fullscreen');
+      announce('浏览器限制全屏，已切换到沉浸模式');
+    }
+    return sync();
+  }
+  async function toggleFullscreen() {
+    if (pending) return;
+    clearTimeout(fallbackTimer);
+    if (root.classList.contains('pseudo-fullscreen')) {
+      root.classList.remove('pseudo-fullscreen');
+      return sync();
+    }
+    const exiting = nativeActive();
+    pending = true;
+    try {
+      if (exiting) await (document.exitFullscreen ?? document.webkitExitFullscreen).call(document);
+      else {
+        const request = root.requestFullscreen ?? root.webkitRequestFullscreen;
+        if (!request || document.fullscreenEnabled === false || document.webkitFullscreenEnabled === false) return fallback();
+        await request.call(root);
+        // Older WebKit returns void and may silently ignore the request.
+        if (!nativeActive()) fallbackTimer = setTimeout(fallback, 600);
+      }
+    } catch {
+      if (!exiting) return fallback();
+      announce('请使用浏览器的退出全屏按钮');
+    } finally {
+      pending = false;
+    }
+    return sync();
+  }
+  button.onclick = toggleFullscreen;
+  for (const name of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(name, sync);
+  return toggleFullscreen;
+}
+
+function setupGyro(controls, announce) {
+  const button = $('btn-gyro');
+  let timer;
+  function setGyroEnabled(enabled) {
+    clearTimeout(timer);
+    return controls.setGyroEnabled(enabled);
+  }
+  button.onclick = async () => {
+    if (controls.getAimState().gyroEnabled) return setGyroEnabled(false);
+    const orientation = window.DeviceOrientationEvent;
+    if (!orientation) return announce('此设备不支持陀螺仪，请使用拖动瞄准');
+    button.disabled = true;
+    try {
+      if (typeof orientation.requestPermission === 'function' && await orientation.requestPermission() !== 'granted') {
+        return announce('未获运动权限，仍可拖动瞄准');
+      }
+      setGyroEnabled(true);
+      announce('陀螺仪已开启 · 握稳手机，轻轻转动瞄准');
+      timer = setTimeout(() => {
+        if (!controls.hasGyroSample()) {
+          setGyroEnabled(false);
+          announce('未检测到方向数据，请检查运动权限或使用拖动瞄准');
+        }
+      }, 3500);
+    } catch {
+      setGyroEnabled(false);
+      announce('无法使用陀螺仪，请检查运动权限与安全连接');
+    } finally {
+      button.disabled = false;
+    }
+  };
+  $('btn-gyro-recenter').onclick = () => {
+    controls.recenterGyro();
+    announce('已按当前姿势校准');
+  };
+  return { setGyroEnabled, recenterGyro: controls.recenterGyro, injectGyroSample: controls.injectGyroSample };
+}
+
+function setupChat(transmit, announce) {
+  const panel = $('chat-panel'), button = $('btn-chat'), input = $('chat-input');
+  const badge = $('chat-unread'), toast = $('chat-toast'), feed = $('chat-feed');
+  let history = [], unread = 0, toastTimer, lastSent = -Infinity;
+
+  function clearUnread() {
+    unread = 0;
+    clearTimeout(toastTimer);
+    show(badge, false);
+    show(toast, false);
+  }
+  function sizeChat() {
+    if (panel.hidden || !window.visualViewport) return;
+    const { height, offsetTop } = window.visualViewport;
+    panel.style.top = (offsetTop + height / 2) + 'px';
+    panel.style.maxHeight = Math.max(0, height - 12) + 'px';
+  }
+  window.visualViewport?.addEventListener('resize', sizeChat);
+  window.visualViewport?.addEventListener('scroll', sizeChat);
+  function openChat() {
+    clearUnread();
+    show(panel, true);
+    sizeChat();
+    button.setAttribute('aria-expanded', 'true');
+    feed.scrollTop = feed.scrollHeight;
+    input.focus({ preventScroll: true });
+  }
+  function closeChat() {
+    show(panel, false);
+    button.setAttribute('aria-expanded', 'false');
+  }
+  function onChatHistory(messages) {
+    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+    const next = messages.slice(-30);
+    // Keep existing log nodes so assistive technology only announces new lines.
+    const start = next.length ? history.findIndex(m => m.id === next[0].id) : -1;
+    if (start < 0) feed.replaceChildren();
+    else for (let i = 0; i < start; i++) feed.firstElementChild.remove();
+    for (const message of next.slice(feed.childElementCount)) {
+      const row = element('div', null, 'chat-message');
+      row.append(element('strong', (message.avatar || '🎱') + ' ' + message.nickname), tierBadge(message),
+        element('span', message.text, 'chat-text'));
+      feed.append(row);
+    }
+    history = next;
+    if (atBottom) feed.scrollTop = feed.scrollHeight;
+  }
+  function onChat(message, clientId) {
+    if (!message) return;
+    // Some transports publish the updated history just before the live event.
+    if (!history.some(m => m.id === message.id)) onChatHistory([...history, message]);
+    if (!panel.hidden || message.senderId === clientId) return;
+    badge.textContent = ++unread;
+    show(badge, true);
+    toast.textContent = message.nickname + '：' + message.text;
+    show(toast, true);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => show(toast, false), 3400);
+  }
+  function sendChat(text, phraseId) {
+    const value = String(text ?? '').replace(/[<>\x00-\x1f\x7f]/g, '').trim().slice(0, 160);
+    if (!value) return false;
+    const now = performance.now();
+    if (now - lastSent < 400) {
+      announce('发送太快，请稍等一下');
+      return false;
+    }
+    if (!transmit(value, phraseId)) {
+      announce('请先加入联机房间');
+      return false;
+    }
+    lastSent = now;
+    return true;
+  }
+  for (const phrase of QUICK_CHAT_PHRASES) {
+    const chip = element('button', phrase.text);
+    chip.onclick = () => sendChat(phrase.text, phrase.id);
+    $('chat-phrases').append(chip);
+  }
+  $('chat-form').onsubmit = e => {
+    e.preventDefault();
+    if (sendChat(input.value)) input.value = '';
+    input.focus({ preventScroll: true });
+  };
+  button.onclick = () => panel.hidden ? openChat() : closeChat();
+  toast.onclick = openChat;
+  $('btn-chat-close').onclick = closeChat;
+  function resetChat() {
+    closeChat();
+    clearUnread();
+    input.value = '';
+    lastSent = -Infinity;
+    onChatHistory([]);
+  }
+  return { onChatHistory, onChat, resetChat, openChat, closeChat, sendChat,
+    getChatMessages: () => structuredClone(history) };
 }
 
 function ballDot(id) {
@@ -140,7 +513,7 @@ async function init() {
   const physics = await createPhysicsWorld();
   const rules = createRulesEngine(GAME_MODES.AI);
   const audio = createAudioEngine();
-  const help = $('help-modal'), gameover = $('gameover-modal'), toast = $('toast-banner');
+  const help = $('help-modal'), gameover = $('scorecard-modal'), toast = $('toast-banner');
   show(help, false);
   show(gameover, false);
   show(toast, false);
@@ -170,7 +543,8 @@ async function init() {
   const roomReady = () => !!room?.aiBackfill || !!(room?.players?.player1 && room.players.player2);
   const ownsTurn = s => !room || (roomReady() && room.role !== 'spectator' && room.activeTurn === s.currentPlayer - 1 &&
     (room.role === 'player' + s.currentPlayer || computerTurn(s)));
-  const panelsClosed = () => help.hidden && cuePanel.hidden && challengePanel.hidden && onlineModal.hidden;
+  const panelsClosed = () => help.hidden && cuePanel.hidden && challengePanel.hidden && onlineModal.hidden &&
+    $('account-modal').hidden && $('leaderboard-modal').hidden && gameover.hidden;
   const inputBlocked = s => !!(assist || celebration || pendingCelebration || onlineShot || !ownsTurn(s) || computerTurn(s));
   const header = document.querySelector('.hud-top');
   const dock = document.querySelector('.play-panel');
@@ -192,6 +566,16 @@ async function init() {
     show(toast, !!message);
     if (message) toastTimer = setTimeout(() => show(toast, false), 2600);
   }
+
+  const profiles = createProfileManager();
+  const accounts = setupAccounts(profiles, dismissAssist);
+  const gyro = setupGyro(controls, announce);
+  const toggleFullscreen = setupFullscreen(announce, () => { resize(); frameTable(); });
+  const chat = setupChat((text, phraseId) => {
+    if (!room || !net) return false;
+    net.sendChat(text, phraseId);
+    return true;
+  }, announce);
 
   function getChalkLevel() {
     return coatings[rules.getState().currentPlayer];
@@ -474,11 +858,160 @@ async function init() {
     announce(enabled ? '派对抽卡已开启 · 每三杆抽一张' : '派对抽卡已关闭');
   };
 
+  // The review belongs to the original shot, even after balls move or respot.
+  const review = $('shot-analysis-pill');
+  const path = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({
+    color: 0xffd478, dashSize: 0.045, gapSize: 0.018, transparent: true, opacity: 0.95, toneMapped: false
+  }));
+  const ghost = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 0xffdf8e, transparent: true, opacity: 0.48, depthWrite: false }));
+  const guide = new THREE.Group();
+  guide.add(path, ghost);
+  guide.visible = false;
+  scene.add(guide);
+  let lastAnalysis = null, reviewTimer, guideTimer;
+  function hideReview() {
+    clearTimeout(reviewTimer);
+    clearTimeout(guideTimer);
+    guide.visible = false;
+    show(review, false);
+  }
+  function reviewMiss(shot) {
+    lastAnalysis = ruleApi.analyzeShotDeviation(shot);
+    if (!lastAnalysis) return;
+    const { ghostPos, pocketPos, tipText } = lastAnalysis, r = physics.getBallRadius();
+    const points = [shot.cuePos, ghostPos, pocketPos].map(p => new THREE.Vector3(p.x, r, p.z));
+    path.geometry.setFromPoints(points);
+    path.geometry.computeBoundingSphere();
+    path.computeLineDistances();
+    ghost.scale.setScalar(r);
+    ghost.position.copy(points[1]);
+    review.querySelector('span').textContent = tipText;
+    show(review, true);
+    reviewTimer = setTimeout(hideReview, 8500);
+  }
+  $('btn-analysis-close').onclick = hideReview;
+  $('btn-ideal-line').onclick = () => {
+    clearTimeout(guideTimer);
+    guide.visible = true;
+    guideTimer = setTimeout(() => { guide.visible = false; }, 2400);
+  };
+
+  const unlockQueue = [];
+  function queueUnlocks(achievements) {
+    const banner = $('achievement-toast');
+    unlockQueue.push(...achievements);
+    if (!banner.hidden || !unlockQueue.length) return;
+    function next() {
+      const a = unlockQueue.shift();
+      if (!a) return show(banner, false);
+      banner.textContent = a.icon + '  成就解锁 · ' + a.title + '  +' + a.points + '分';
+      show(banner, true);
+      audio.playAchievementChime();
+      setTimeout(next, 2400);
+    }
+    next();
+  }
+
+  let match, shotContext, scorecard, scorecardDismissed;
+  const localSeat = () => !room || room.role === 'player1' ? 1 : room.role === 'player2' ? 2 : null;
+
+  function trackShot(after, outcome, legalPot, isClutchPot) {
+    if (!shotContext) return;
+    if (!legalPot && !shotContext.opening) reviewMiss(shotContext);
+    if (rulesBefore.currentPlayer !== localSeat()) return;
+    match.shots++;
+    if (legalPot) match.pots++;
+    match.streak = legalPot ? match.streak + 1 : 0;
+    match.maxStreak = Math.max(match.maxStreak, match.streak);
+    match.maxBreak = Math.max(match.maxBreak, after.highBreak[localSeat()]);
+    const trickShotId = challenge?.obstacles?.length ? challenge.id : null;
+    if (trickShotId && legalPot) match.trickShotId = trickShotId;
+    const achievements = profiles.evaluateShotAchievements({
+      legalPot, isClutchPot, isFoul: outcome.isFoul, isMiscue: miscue, bottleHit: outcome.bottleHit,
+      variant: after.variant, streak: match.streak, currentBreak: after.currentBreak,
+      chalkLevel: shotContext.chalkLevel, partyMode: rulesBefore.partyMode,
+      trickShotId, challengeId: challenge?.id, challengeCleared: !!challenge && after.gameOver && legalPot
+    });
+    // Shot rewards have already been credited locally by evaluateShotAchievements.
+    for (const a of achievements) match.bonus += a.points;
+    queueUnlocks(achievements);
+  }
+
+  function renderScorecard(card) {
+    const { title, description, accuracy, maxStreak, maxBreak, earned, profile, demo } = card;
+    $('gameover-title').textContent = title;
+    $('gameover-desc').textContent = description;
+    renderStats($('scorecard-stats'), { 命中率: accuracy + '%', 最高连进: maxStreak,
+      最高单杆: maxBreak, 获得积分: earned == null ? '结算中' : '+' + earned });
+    renderProgress($('scorecard-rank'), profile);
+    $('btn-final-replay').hidden = !!demo || lastShotFrames.length < 2;
+    $('btn-play-again').textContent = room?.role === 'spectator' ? '离开房间' : '再来一局';
+    $('btn-copy-scorecard').disabled = earned == null;
+    $('scorecard-status').textContent = '';
+    $('scorecard-text').hidden = true;
+    $('scorecard-text').value = [profile.nickname, title, '命中率 ' + accuracy + '%', '最高连进 ' + maxStreak,
+      '最高单杆 ' + maxBreak, '积分 +' + earned, profile.tier.label].join(' · ');
+  }
+
+  async function finishMatch(state, restored = false) {
+    if (!state.gameOver || match.finished) return;
+    match.finished = true;
+    const seat = localSeat();
+    const won = state.winner ? state.winner === seat : !state.foulMessage;
+    const { shots, pots, maxStreak, maxBreak, bonus, trickShotId } = match;
+    const card = scorecard = {
+      title: state.winner ? playerName(state, state.winner) + ' 获胜' : '本局结束',
+      description: state.winReason || state.turnMessage,
+      accuracy: shots ? Math.round(100 * pots / shots) : 0, maxStreak, maxBreak,
+      earned: null, profile: profiles.getProfile()
+    };
+    scorecardDismissed = false;
+    if (!seat || restored) card.earned = 0;
+    renderScorecard(card);
+    if (!seat || restored) return;
+    const result = await profiles.recordMatchResult({
+      won, variant: state.variant, mode: room ? 'online' : state.mode, online: !!room,
+      opponentType: room ? 'online' : state.mode, difficulty: state.mode === GAME_MODES.AI ? state.difficulty : undefined,
+      maxStreak, maxBreak, trickShotId
+    });
+    queueUnlocks(result.newAchievements);
+    if (scorecard !== card) return;
+    card.earned = result.awarded + bonus;
+    card.profile = result.profile;
+    renderScorecard(card);
+  }
+
+  function showScorecardDemo() {
+    scorecard = { demo: true, title: '本局战绩 · 示例', description: '美式 8 球 · 玩家 1 获胜',
+      accuracy: 80, maxStreak: 4, maxBreak: 0, earned: 70, profile: profiles.getProfile() };
+    renderScorecard(scorecard);
+    show(gameover, true);
+  }
+  function closeScorecard() {
+    scorecardDismissed = true;
+    show(gameover, false);
+    if (scorecard?.demo) scorecard = null;
+  }
+  $('btn-scorecard-close').onclick = closeScorecard;
+  gameover.onclick = e => { if (e.target === gameover) closeScorecard(); };
+  $('btn-copy-scorecard').onclick = async () => {
+    const field = $('scorecard-text');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      $('scorecard-status').textContent = '已复制战绩';
+    } catch {
+      field.hidden = false;
+      field.select();
+      $('scorecard-status').textContent = '请选择并复制上方战绩';
+    }
+  };
+
   function reactToShot(telemetry, outcome) {
     const pots = telemetry.pocketedIds.filter(id => id !== 0);
-    const scored = rulesBefore.variant === GAME_VARIANTS.SNOOKER || !rulesBefore.groups[rulesBefore.currentPlayer] ||
-      pots.some(id => rulesBefore.legalTargets.includes(id));
-    const legalPot = pots.length > 0 && scored && !outcome.isFoul && !miscue;
+    const targets = shotContext?.legalIds ?? rulesBefore.legalTargets;
+    const scored = pots.some(id => targets.includes(id) || (id === 8 && rulesBefore.isBreakShot && !challenge));
+    const legalPot = pots.length > 0 && scored && !outcome.isFoul;
     const isClutchPot = spotlight && legalPot && pots.some(id => [8, 20, 21].includes(id));
     const isGreatShot = legalPot && !!highlight;
     const pot = pocketEvents.findLast(e => e.ballId !== 0);
@@ -494,6 +1027,8 @@ async function init() {
       if (outcome.isFoul || miscue || jawRattle) audio.playCrowdGroan();
     }
     const after = rules.getState();
+    trackShot(after, outcome, legalPot, isClutchPot);
+    finishMatch(after);
     const won = after.gameOver && (after.winner || legalPot);
     const fifty = after.variant === GAME_VARIANTS.SNOOKER && rulesBefore.currentBreak < 50 && after.currentBreak >= 50;
     if (won || fifty || streak >= 3) pendingCelebration = won ? 'hug' : 'kiss';
@@ -582,13 +1117,8 @@ async function init() {
     else if (challenge && !s.shotCount) banner = '残局挑战';
     else if (s.isBreakShot) banner = actor + ' 开球';
     $('turn-banner').textContent = banner;
-    if (s.gameOver) {
-      $('btn-play-again').textContent = room ? '离开房间' : '再来一局';
-      $('gameover-title').textContent = practice || !s.winner ? '本局结束' : playerName(s, s.winner) + ' 获胜';
-      $('gameover-desc').textContent = s.winReason || s.turnMessage || '';
-      show(help, false);
-    }
-    show(gameover, s.gameOver && !replay && !celebration && !pendingCelebration);
+    if (s.gameOver) show(help, false);
+    if (!scorecard?.demo) show(gameover, s.gameOver && !scorecardDismissed && !replay && !celebration && !pendingCelebration);
   }
 
   function panAt(x) {
@@ -638,12 +1168,30 @@ async function init() {
     const computer = computerTurn(state);
     const chalkLevel = options.chalkLevel ?? (computer ? 1 : getChalkLevel());
     const { x, z } = physics.getBall(0);
+    const before = snapshot(0, physics.getBallStates());
     const result = physics.shootCueBall(angleRad, power01, spinX, spinY,
       { maxSpeed: cue.maxSpeed, spinScale: cue.spinControl, chalkLevel, squirt: cue.squirt, cueId: cue.id,
         elevationDeg, forceMiscue: options.forceMiscue });
     if (!result.speed) return result;
     rulesBefore = state;
-    lastShotFrames = [snapshot(0, physics.getBallStates())];
+    lastShotFrames = [before];
+    shotContext = null;
+    guide.visible = false;
+    if (!computer && !options.remote) {
+      hideReview();
+      lastAnalysis = null;
+      const { variant, legalTargets } = state;
+      const live = before.balls.filter(b => !b.pocketed).map(b => b.id);
+      const partial = state.isBreakShot && live.length < getTableSpec().ballCount;
+      let legalIds = legalTargets;
+      // Partial racks acquire their starting groups only during evaluateShot.
+      if (partial && variant === '8ball' && spotlight) legalIds = [8];
+      if (partial && variant === 'snooker' && !legalTargets.some(id => live.includes(id))) {
+        legalIds = [Math.min(...live.filter(id => id > 0))];
+      }
+      shotContext = { cuePos: { x, z }, angleRad, balls: before.balls, variant, legalIds,
+        opening: state.isBreakShot && !partial, chalkLevel };
+    }
     pocketEvents = [];
     shotTime = 0;
     highlight = null;
@@ -710,6 +1258,7 @@ async function init() {
     const { striking, chalking } = controls.getAimState();
     if (replay || inFlight || assist || celebration || lastShotFrames.length < 2 || striking || chalking) return false;
     dismissAssist();
+    guide.visible = false;
     const spec = getTableSpec();
     const event = info?.event ?? pocketEvents.find(e => e.ballId !== 0) ?? pocketEvents[0];
     const closeStart = event ? Math.max(0, event.t - 1.8) : Infinity;
@@ -874,6 +1423,11 @@ async function init() {
     stopReplay();
     if (layout && physics.loadCustomState(variant, layout.balls) === false) return false;
     dismissAssist();
+    hideReview();
+    lastAnalysis = shotContext = scorecard = null;
+    scorecardDismissed = false;
+    match = { shots: 0, pots: 0, streak: 0, maxStreak: 0, maxBreak: 0, bonus: 0 };
+    show(gameover, false);
     assist = celebration = pendingCelebration = shake = onlineShot = null;
     assistDue = false;
     historyRows = [];
@@ -1057,7 +1611,7 @@ async function init() {
     if (first || (state.variant && state.variant !== physics.getVariant())) {
       reset(GAME_MODES.PVP, state.variant === 'snooker' ? 'snooker' : '8ball');
       openOnlineModal(false);
-      if (state.lastShotResult) receiveResult(state.lastShotResult);
+      if (state.lastShotResult) receiveResult(state.lastShotResult, true);
     }
     if (!computerTurn(rules.getState())) ai = null;
     if (ownsTurn(rules.getState())) controls.applyRemoteAim(null);
@@ -1072,6 +1626,7 @@ async function init() {
     net = room = null;
     connecting = false;
     client?.disconnect?.();
+    chat.resetChat();
     renderRoom();
     onlineStatus.textContent = '';
     openOnlineModal(false);
@@ -1133,10 +1688,15 @@ async function init() {
     onlineShot = null;
   }
 
-  function receiveResult(result) {
+  function receiveResult(result, restored = false) {
     if (!room || !result || result.fromRole === room.role || result.fromRole === 'spectator' ||
         (onlineShot && onlineShot.shotId !== result.shotId)) return;
     const data = result.rulesSnapshot;
+    if (result.rematch && data?.shotCount === 0 && rules.getState().gameOver) {
+      room.activeTurn = 0;
+      reset(GAME_MODES.PVP, physics.getVariant());
+      return;
+    }
     if (!data || !Array.isArray(result.balls) || !Number.isInteger(data.shotCount) ||
         data.shotCount <= rules.getState().shotCount) return;
     const telemetry = physics.getShotTelemetry();
@@ -1166,6 +1726,7 @@ async function init() {
     if (data.gameOver || streak >= 3 || (data.currentBreak >= 50 && rulesBefore?.currentBreak < 50)) {
       pendingCelebration = data.gameOver ? 'hug' : 'kiss';
     }
+    finishMatch(rules.getState(), restored);
     setPartyMode(data.partyMode);
     syncPartyCard(data.activePartyCard?.id, data.activePartyCard?.goldenPocketIndex);
     controls.setInputLocked(inputBlocked(rules.getState()));
@@ -1208,6 +1769,7 @@ async function init() {
     try {
       const { createNetClient } = await import('./net.js');
       client = net = createNetClient({
+        onChatHistory: chat.onChatHistory, onChat: message => chat.onChat(message, room?.clientId),
         onRoomState: receiveRoom, onAimSync: receiveAim, onShotCommit: receiveCommit, onShotResult: receiveResult,
         onEmote: msg => triggerEmote(msg.emoteId, true), onSpectatorNudge: receiveNudge, onAITakeover: receiveTakeover,
         onStatusChange: status => {
@@ -1216,9 +1778,12 @@ async function init() {
           }
         }
       });
-      const options = { name: String(name || $('online-name').value).trim().slice(0, 16) || '台球客', variant: physics.getVariant() };
-      const result = await (action === 'join' ? client.joinRoom(code, options) : action === 'quick' ?
-        client.quickMatch({ ...options, timeoutMs: 10000 }) : client.createRoom(options));
+      const { nickname, avatar, points, tier, username } = profiles.getProfile();
+      const options = { name: String(name || $('online-name').value).trim().slice(0, 16) || nickname,
+        variant: physics.getVariant(), avatar, points, tier: tier.label, username };
+      // Use the full join payload for quick matches too. The visible countdown
+      // below owns the single AI backfill request.
+      const result = await (action === 'join' ? client.joinRoom(code, options) : client.createRoom(options));
       if (client !== net) return false;
       if (!room) receiveRoom({ ...client.getState?.(), ...result });
       if (!room) throw new Error('Room unavailable');
@@ -1229,7 +1794,11 @@ async function init() {
         const countdown = () => {
           const seconds = Math.max(0, Math.ceil((end - performance.now()) / 1000));
           roomWait.textContent = seconds ? '匹配中 ' + seconds + ' 秒' : '等待电脑补位';
-          if (!seconds) clearInterval(matchTimer);
+          if (!seconds) {
+            clearInterval(matchTimer);
+            matchTimer = null;
+            if (client === net && !roomReady()) client.requestAITakeover();
+          }
         };
         matchTimer = setInterval(countdown, 250);
         countdown();
@@ -1355,8 +1924,13 @@ async function init() {
     $(id).onchange = e => { change(e.target.value); e.target.blur(); };
   }
   $('btn-restart').onclick = $('btn-play-again').onclick = () => {
-    if (room) disconnectOnline();
-    else reset(undefined, undefined, challenge);
+    if (!room) return reset(undefined, undefined, challenge);
+    if (room.role === 'spectator') return disconnectOnline();
+    if (!rules.getState().gameOver) return closeScorecard();
+    // Send the fresh board through the same room snapshot channel as a turn.
+    room.activeTurn = 0;
+    reset(GAME_MODES.PVP, physics.getVariant());
+    net.sendShotResult({ ...roomSnapshot(rules.getState()), rematch: true });
   };
   $('btn-replay').onclick = $('btn-final-replay').onclick = () => startReplay(highlight);
   $('btn-skip-replay').onclick = stopReplay;
@@ -1375,10 +1949,20 @@ async function init() {
     panel.onclick = e => { if (e.target === panel) show(panel, false); };
   }
   window.addEventListener('keydown', e => {
-    if (replay && (e.code === 'Space' || e.key === 'Escape')) {
+    if (editingField(e) && e.key !== 'Escape') return;
+    const fullscreenKey = e.code === 'KeyF' || (!e.code && e.key?.toLowerCase() === 'f');
+    if (fullscreenKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.defaultPrevented) {
+      e.preventDefault();
+      if (!e.repeat) toggleFullscreen();
+    } else if (replay && (e.code === 'Space' || e.key === 'Escape')) {
       e.preventDefault();
       if (!e.repeat) stopReplay();
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && !e.isComposing) {
+      if (!$('account-modal').hidden) return accounts.closeAccountModal();
+      if (!$('leaderboard-modal').hidden) return accounts.closeLeaderboard();
+      if (!gameover.hidden) return closeScorecard();
+      if (!$('chat-panel').hidden) return chat.closeChat();
+      if (document.documentElement.classList.contains('pseudo-fullscreen')) return toggleFullscreen();
       dismissAssist();
       openOnlineModal(false);
       show(help, false);
@@ -1441,6 +2025,9 @@ async function init() {
     }
   }
   Object.assign(window.__game, {
+    ...accounts, ...gyro, toggleFullscreen, getProfile: profiles.getProfile,
+    openChat: chat.openChat, closeChat: chat.closeChat, sendChat: chat.sendChat, getChatMessages: chat.getChatMessages,
+    getLastShotAnalysis: () => structuredClone(lastAnalysis), showScorecardDemo,
     ready: true, getState, shoot, stepPhysics, setMode: reset, setVariant, setDifficulty, setCue, setCamera,
     reset: () => reset(), triggerReplay: () => startReplay(highlight), skipReplay: stopReplay,
     isReplaying: () => !!replay, getPatronCount: () => sceneApi.getPatronCount?.() ?? 0,

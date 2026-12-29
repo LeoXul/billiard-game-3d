@@ -7,6 +7,11 @@ const clamp = THREE.MathUtils.clamp;
 const wrap = a => Math.abs(a) <= Math.PI ? a : Math.atan2(Math.sin(a), Math.cos(a));
 const byId = id => document.getElementById(id);
 
+export function editingField(event) {
+  const selector = 'input,textarea,select,[contenteditable]';
+  return event.isComposing || !!event.target?.closest?.(selector) || !!document.activeElement?.closest(selector);
+}
+
 export function createControls({ canvas, camera, physics, rules, sceneApi, audio, onShoot, onChalkComplete }) {
   const bar = byId('power-bar'), fill = byId('power-fill'), label = byId('power-label');
   const pad = byId('spin-pad'), dot = byId('spin-dot');
@@ -15,7 +20,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   const shoot = byId('btn-shoot'), center = byId('btn-spin-reset');
   const focus = byId('btn-focus'), meter = byId('focus-fill'), sway = byId('sway-indicator');
   const chalk = byId('btn-chalk');
-  const panels = ['cue-panel', 'help-modal', 'challenge-modal', 'online-modal', 'assist-prompt'].map(byId);
+  const panels = [...document.querySelectorAll('.modal-backdrop'), byId('assist-prompt')];
   const panelOpen = () => panels.some(panel => panel && !panel.hidden);
   const tableSpec = () => physics.getTableSpec?.() ?? { halfW: HALF_W, halfH: HALF_H };
   const listeners = new AbortController();
@@ -166,6 +171,51 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     return !state.ballInHand && canPlay(state);
   }
 
+  // Gyro is a bounded offset, not a velocity. Apply only its change so that
+  // keyboard adjustments and a new drag never snap back to an old heading.
+  let gyroEnabled = false, baseline = null, sample = null, gyroOffset = 0;
+  function recenterGyro() {
+    baseline = sample;
+    gyroOffset = 0;
+    return gyroEnabled;
+  }
+
+  function injectGyroSample({ alpha, beta, gamma } = {}) {
+    if (!gyroEnabled || ![alpha, beta, gamma].some(Number.isFinite)) return false;
+    const screenAngle = window.screen.orientation?.angle ?? window.orientation ?? 0;
+    sample = { alpha, beta, gamma, screenAngle };
+    if (!baseline || baseline.screenAngle !== screenAngle || drag || !canAim()) recenterGyro();
+    return true;
+  }
+
+  function setGyroEnabled(value) {
+    gyroEnabled = !!value;
+    sample = null;
+    recenterGyro();
+    window.removeEventListener('deviceorientation', injectGyroSample);
+    if (gyroEnabled) bind(window, 'deviceorientation', injectGyroSample);
+    byId('btn-gyro').setAttribute('aria-pressed', String(gyroEnabled));
+    byId('btn-gyro-recenter').hidden = !gyroEnabled;
+    return gyroEnabled;
+  }
+
+  function updateGyro(dt, enabled) {
+    if (!gyroEnabled || !sample) return;
+    if (!enabled || drag || document.activeElement?.matches('input,textarea,select')) {
+      recenterGyro();
+      return;
+    }
+    const delta = axis => Number.isFinite(sample[axis]) && Number.isFinite(baseline[axis])
+      ? (sample[axis] - baseline[axis] + 540) % 360 - 180 : 0;
+    const rotation = THREE.MathUtils.degToRad(sample.screenAngle);
+    const tilt = delta('gamma') * Math.cos(rotation) + delta('beta') * Math.sin(rotation);
+    const degrees = tilt - delta('alpha') * 0.6;
+    const target = Math.sign(degrees) * Math.min(5, Math.max(0, Math.abs(degrees) - 0.45) * 0.16);
+    const next = THREE.MathUtils.damp(gyroOffset, THREE.MathUtils.degToRad(target), 12, dt);
+    aimTarget = wrap(aimTarget + next - gyroOffset);
+    gyroOffset = next;
+  }
+
   function showPower() {
     const percent = Math.round(power01 * 100);
     const vertical = bar.clientHeight > bar.clientWidth;
@@ -239,6 +289,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function syncForNewTurn() {
     cancelInput();
+    recenterGyro();
     applyRemoteAim(null);
     calm = spike = 0;
     strike = null;
@@ -433,6 +484,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       if (drag || e.button !== 0 || !canPlay()) return;
       const place = rules.getState().ballInHand;
       if (el === canvas ? (!place && cameraMode === 'free') : (place || charge !== null)) return;
+      if (document.activeElement?.matches('input,textarea,select')) document.activeElement.blur();
+      recenterGyro();
       e.preventDefault();
       el.setPointerCapture(e.pointerId);
       drag = { el, id: e.pointerId, x: e.clientX, y: e.clientY, place };
@@ -479,6 +532,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   }
   bind(focus, 'contextmenu', e => e.preventDefault());
   bind(focus, 'keydown', e => {
+    if (editingField(e)) return;
     if (e.code === 'Space' || e.code === 'Enter') {
       e.preventDefault();
       if (canAim()) keys.add('Focus');
@@ -490,12 +544,13 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   bind(window, 'keydown', audio.unlock);
   bind(window, 'resize', showPower);
   bind(window, 'blur', cancelInput);
+  bind(document, 'focusin', e => {
+    if (editingField(e)) cancelInput();
+  });
   const turnKeys = { KeyA: -1, ArrowLeft: -1, KeyD: 1, ArrowRight: 1 };
   const elevationKeys = { KeyQ: -5, BracketLeft: -5, KeyE: 5, BracketRight: 5 };
   bind(window, 'keydown', e => {
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey ||
-        e.target.closest?.('select,input:not([type=range]),textarea,[contenteditable]')) return;
-    if (e.target.type === 'range' && e.code.startsWith('Arrow')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || editingField(e)) return;
     if (!canAim()) return;
     if (elevationKeys[e.code]) {
       e.preventDefault();
@@ -532,6 +587,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     }
   });
   bind(window, 'keyup', e => {
+    if (editingField(e)) return;
     keys.delete(e.code);
     if (e.code === 'Space' || e.code === 'Enter') keys.delete('Focus');
     if (e.code === 'Space' && charge !== null) {
@@ -691,6 +747,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     updateFov(dt);
     const state = rules.getState();
     const enabled = canPlay(state) && !state.ballInHand;
+    updateGyro(dt, enabled);
     if (!enabled && (focusPointer !== null || keys.size || charge !== null || (drag && !drag.place))) cancelInput();
     shoot.disabled = !enabled || charge !== null;
     chalk.disabled = shoot.disabled;
@@ -765,10 +822,11 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     },
     setTipsyMode(value) { tipsy = !!value; },
     addHeartRateSpike, calmBreath, getAimSnapshot, applyRemoteAim, setInputLocked,
+    setGyroEnabled, recenterGyro, injectGyroSample, hasGyroSample: () => !!sample,
     setCue, getCueId: () => activeCue.id, setReplayActive,
     setElevation, getElevation: () => elevationDeg,
     update, setViewport, setCameraMode, getCameraMode: () => cameraMode, setAimAngle,
-    getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch, blind, tipsy, pullback,
+    getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch, blind, tipsy, pullback, gyroEnabled,
       swayDeg: THREE.MathUtils.radToDeg(swayYaw), focus01, holdingBreath,
       power01, spinX, spinY, elevationDeg, cueId: activeCue.id, striking: !!strike?.cb,
       chalking: chalkTime !== null, chalkingProgress: (chalkTime ?? 0) / 0.95 }),

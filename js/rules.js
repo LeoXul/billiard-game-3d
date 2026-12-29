@@ -313,6 +313,42 @@ const clamp = (value, lo, hi) => Math.max(lo, Math.min(value, hi));
 // A triangular distribution keeps small execution errors more common than outliers.
 const noise = magnitude => (Math.random() + Math.random() - 1) * magnitude;
 
+export function analyzeShotDeviation({ cuePos, angleRad, balls, variant, legalIds }) {
+  if (!Number.isFinite(cuePos?.x) || !Number.isFinite(cuePos.z) ||
+      !Number.isFinite(angleRad) || !Array.isArray(balls)) return null;
+  const { ballRadius, pockets } = getVariantSpec(variant);
+  const legal = legalIds == null ? null : new Set(legalIds);
+  let best = null;
+  for (const ball of balls) {
+    if (!ball?.id || ball.pocketed || ball.dropping || (legal && !legal.has(ball.id)) ||
+        !Number.isFinite(ball.x) || !Number.isFinite(ball.z)) continue;
+    for (const pocket of pockets) {
+      const travel = distance(ball, pocket);
+      if (!travel) continue;
+      // At contact the cue centre is one diameter behind the object on the pocket line.
+      const scale = 2 * ballRadius / travel;
+      const ghostPos = { x: ball.x - (pocket.x - ball.x) * scale, z: ball.z - (pocket.z - ball.z) * scale };
+      // A non-positive projection puts the contact on the far side of the
+      // object ball, or gives a grazing hit with no momentum towards the pocket.
+      if ((ghostPos.x - cuePos.x) * (pocket.x - ball.x) +
+          (ghostPos.z - cuePos.z) * (pocket.z - ball.z) <= 0) continue;
+      const idealAngleRad = angle(cuePos, ghostPos);
+      const error = angleRad - idealAngleRad;
+      // Round away conversion noise at the 0.8° and 35° boundaries.
+      const deltaDeg = Number((Math.atan2(Math.sin(error), Math.cos(error)) * 180 / Math.PI).toFixed(12));
+      const deviation = Math.abs(deltaDeg);
+      if (deviation > 35 || (best && deviation >= Math.abs(best.deltaDeg))) continue;
+      best = { targetBallId: ball.id, pocketId: pocket.id, idealAngleRad, deltaDeg, ghostPos,
+        pocketPos: { x: pocket.x, z: pocket.z } };
+    }
+  }
+  if (!best) return null;
+  const deviation = Math.abs(best.deltaDeg);
+  const directionLabel = deviation < 0.8 ? '偏准' : best.deltaDeg < 0 ? '偏左' : '偏右';
+  const tipText = `偏差复盘：瞄准 #${best.targetBallId} 号球${directionLabel} ${deviation.toFixed(1)}°`;
+  return { ...best, directionLabel, tipText };
+}
+
 export function computeSpectatorAssistShot(ballStates, rulesState, physics, persona = null) {
   if (persona === null) persona = Math.random() < 0.7 ? 'pro' : 'drunk';
   if (persona === 'pro') {

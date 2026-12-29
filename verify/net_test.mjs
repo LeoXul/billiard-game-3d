@@ -3,19 +3,38 @@
 //      (The server loads worker/src/room.js, the same protocol core the Cloudflare worker uses.)
 //   2. Hand-written RFC 6455 frames: fragmentation, masking, 64-bit lengths, ping/pong, close.
 //   3. js/net.js clients: URL detection, throttled aim, quick-match AI backfill, disconnect.
+//   4. Account REST API: tiers, profile shapes, match reports and leaderboard.
+//   5. In-room chat & profile carryover.
 //
 // Run: node verify/net_test.mjs   -> exits 0 only when every check passes.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer as createTcpServer, connect as tcpConnect } from 'node:net';
 import { request as httpRequest } from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createNetClient, resolveWsUrl } from '../js/net.js';
+import {
+  createNetClient, resolveWsUrl, resolveApiBase,
+  apiRegister, apiLogin, apiGuest, apiMe, apiReportMatch, apiLeaderboard,
+} from '../js/net.js';
 
 const WAIT_MS = 3000;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const TIERS = [
+  { min: 0, tier: '青铜', tierId: 'bronze' },
+  { min: 300, tier: '白银', tierId: 'silver' },
+  { min: 700, tier: '黄金', tierId: 'gold' },
+  { min: 1300, tier: '铂金', tierId: 'platinum' },
+  { min: 2100, tier: '钻石', tierId: 'diamond' },
+  { min: 3200, tier: '147宗师', tierId: 'master' },
+];
+const PROFILE_KEYS = [
+  'id', 'username', 'nickname', 'avatar', 'isGuest', 'points', 'tier', 'tierId',
+  'wins', 'losses', 'games', 'bestBreak', 'createdAt',
+].sort();
 let passed = 0;
 
 async function check(label, run) {
@@ -36,6 +55,31 @@ async function until(probe, label, timeout = WAIT_MS) {
   }
 }
 
+function expectedTier(points) {
+  let found = TIERS[0];
+  for (const entry of TIERS) if (points >= entry.min) found = entry;
+  return found;
+}
+
+function assertProfile(profile) {
+  assert.deepEqual(Object.keys(profile).sort(), PROFILE_KEYS);
+  const tier = expectedTier(profile.points);
+  assert.equal(profile.tier, tier.tier);
+  assert.equal(profile.tierId, tier.tierId);
+  assert.ok(profile.id);
+  assert.equal(typeof profile.isGuest, 'boolean');
+  for (const key of ['points', 'wins', 'losses', 'games', 'bestBreak']) {
+    assert.ok(Number.isInteger(profile[key]) && profile[key] >= 0, `${key} is a non-negative integer`);
+  }
+}
+
+function setLocation(base, ws) {
+  globalThis.location = {
+    href: `${base}/index.html?x=1#top`, origin: base, hostname: '127.0.0.1',
+    host: new URL(base).host, pathname: '/index.html', search: `?ws=${ws}`,
+  };
+}
+
 function freePort() {
   return new Promise(resolve => {
     const probe = createTcpServer();
@@ -46,9 +90,9 @@ function freePort() {
   });
 }
 
-function getBody(url) {
+function getBody(url, headers = {}) {
   return new Promise((resolve, reject) => {
-    httpRequest(url, res => {
+    httpRequest(url, { headers }, res => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', chunk => { body += chunk; });
@@ -57,10 +101,33 @@ function getBody(url) {
   });
 }
 
+function requestJson(url, { method = 'GET', body, token } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const headers = {
+      ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    const req = httpRequest(url, { method, headers }, res => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { text += chunk; });
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: text ? JSON.parse(text) : null,
+      }));
+    });
+    req.on('error', reject);
+    if (payload === null) req.end(); else req.end(payload);
+  });
+}
+
 async function startServer() {
   const port = await freePort();
+  const accountsFile = `${tmpdir()}/billiard-accounts-${randomBytes(6).toString('hex')}.json`;
   const child = spawn(process.execPath, [fileURLToPath(new URL('../server/local_ws_server.mjs', import.meta.url))], {
-    env: { ...process.env, WS_PORT: String(port) },
+    env: { ...process.env, WS_PORT: String(port), ACCOUNTS_DATA_FILE: accountsFile },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -74,7 +141,7 @@ async function startServer() {
     child.kill();
     throw new Error(`${error.message}\n${output}`);
   });
-  return { child, exited, port, base, ws: `ws://127.0.0.1:${port}/ws` };
+  return { child, exited, port, base, ws: `ws://127.0.0.1:${port}/ws`, accountsFile };
 }
 
 // ---- Built-in WebSocket client with a per-connection message queue -------------------------
@@ -140,7 +207,7 @@ const rawSockets = []; // hand-written connections (socket only, no frames parse
 function connectRaw(port) {
   return new Promise((resolve, reject) => {
     const conn = { socket: tcpConnect(port, '127.0.0.1'), chunks: [], frames: [], cursor: 0, ended: false };
-  rawSockets.push(conn);
+    rawSockets.push(conn);
     conn.socket.on('data', chunk => conn.chunks.push(chunk));
     conn.socket.on('end', () => { conn.ended = true; });
     conn.socket.on('error', () => { conn.ended = true; });
@@ -265,7 +332,11 @@ async function protocolChecks(server) {
     assert.equal(state.spectatorCount, 0);
     assert.deepEqual(state.spectators, []);
     assert.deepEqual(state.coinQueue, []);
-    assert.deepEqual(state.players, { player1: { id: p1Id, name: '阿强', connected: true, isAI: false }, player2: null });
+    assert.deepEqual(state.players, {
+      player1: { clientId: p1Id, id: p1Id, name: '阿强', connected: true, isAI: false },
+      player2: null,
+    });
+    assert.deepEqual(state.chatHistory, []);
     assert.equal(p1.messages.length, 0, 'no stray messages after joining');
     assert.equal(await liveRooms(), 1);
   });
@@ -285,8 +356,8 @@ async function protocolChecks(server) {
     assert.equal(s3.role, 'spectator');
     specId = s3.clientId;
     assert.equal(s1.spectatorCount, 1);
-    assert.deepEqual(s1.spectators, [{ id: specId, name: '老王' }]);
-    assert.equal(s1.players.player1.id, p1Id);
+    assert.deepEqual(s1.spectators, [{ clientId: specId, id: specId, name: '老王' }]);
+    assert.equal(s1.players.player1.clientId, p1Id);
     assert.equal(s1.players.player2.connected, true);
   });
 
@@ -368,7 +439,11 @@ async function protocolChecks(server) {
       assert.equal(takeover.slot, 'player2');
       assert.equal(takeover.reason, 'disconnect');
       assert.equal(takeover.roomState.clientId, conn === p1 ? p1Id : specId, 'room_state is addressed to its recipient');
-      assert.deepEqual(takeover.roomState.players.player2, { id: takeover.roomState.players.player2.id, name: '小美', connected: false, isAI: true });
+      assert.deepEqual(takeover.roomState.players.player2, {
+        clientId: takeover.roomState.players.player2.clientId,
+        id: takeover.roomState.players.player2.id,
+        name: '小美', connected: false, isAI: true,
+      });
       assert.equal(takeover.roomState.aiBackfill, true);
       assert.equal((await next(conn, msg => msg.type === 'room_state' && msg.aiBackfill)).aiBackfill, true);
     }
@@ -523,14 +598,10 @@ async function rawFrameChecks(server) {
 
 async function netClientChecks(server) {
   const { base, ws } = server;
-  const location = {
-    href: `${base}/index.html?x=1#top`, origin: base, hostname: '127.0.0.1',
-    host: new URL(base).host, pathname: '/index.html', search: `?ws=${ws}`,
-  };
-  globalThis.location = location;
+  setLocation(base, ws);
   const clients = [];
   const create = () => {
-    const calls = { room: [], aim: [], commit: [], result: [], emote: [], nudge: [], takeover: [], status: [] };
+    const calls = { room: [], aim: [], commit: [], result: [], emote: [], nudge: [], takeover: [], status: [], chat: [], history: [] };
     const client = createNetClient({
       onRoomState: msg => calls.room.push(msg),
       onAimSync: msg => calls.aim.push(msg),
@@ -540,6 +611,8 @@ async function netClientChecks(server) {
       onSpectatorNudge: msg => calls.nudge.push(msg),
       onAITakeover: msg => calls.takeover.push(msg),
       onStatusChange: status => calls.status.push(status),
+      onChat: msg => calls.chat.push(msg),
+      onChatHistory: history => calls.history.push(history),
     });
     clients.push(client);
     return Object.assign(client, { calls });
@@ -553,6 +626,7 @@ async function netClientChecks(server) {
       assert.equal(resolveWsUrl('', 'localhost'), 'ws://127.0.0.1:8767/ws');
       assert.equal(resolveWsUrl('', 'billiard.example.com', 'billiard.example.com'), 'wss://billiard.example.com/ws');
       assert.equal(resolveWsUrl(`?ws=${ws}`, 'localhost'), ws);
+      assert.equal(resolveWsUrl('?ws=ws://127.0.0.1:9999', 'localhost'), 'ws://127.0.0.1:9999/ws');
     });
 
     await check('createRoom / joinRoom resolve with role and share URL and track room state', async () => {
@@ -570,7 +644,7 @@ async function netClientChecks(server) {
       await until(() => lastState(c1).spectatorCount === 1 && lastState(c1).players.player2, 'player2 and spectator to show up');
       assert.equal(lastState(c2).variant, 'snooker');
       const state = c1.getState();
-      assert.deepEqual(Object.keys(state).sort(), ['activeTurn', 'aiBackfill', 'clientId', 'coinQueue', 'connected', 'players', 'role', 'roomId', 'shareUrl', 'spectatorCount', 'status', 'variant'].sort());
+      assert.deepEqual(Object.keys(state).sort(), ['activeTurn', 'aiBackfill', 'chatHistory', 'clientId', 'coinQueue', 'connected', 'players', 'role', 'roomId', 'shareUrl', 'spectatorCount', 'status', 'variant'].sort());
       assert.equal(state.connected, true);
       assert.equal(state.status, 'connected');
       assert.equal(state.role, 'player1');
@@ -661,7 +735,7 @@ async function netClientChecks(server) {
       assert.equal(c6.getState().status, 'disconnected');
       assert.deepEqual(c2.getState(), {
         connected: false, status: 'disconnected', roomId: null, role: null, clientId: null, variant: null, shareUrl: null,
-        spectatorCount: 0, coinQueue: [], aiBackfill: false, players: { player1: null, player2: null }, activeTurn: 0,
+        spectatorCount: 0, coinQueue: [], aiBackfill: false, players: { player1: null, player2: null }, activeTurn: 0, chatHistory: [],
       });
       assert.ok(c2.calls.status.includes('disconnected'));
       await until(() => c1.calls.takeover.length === 1, 'disconnect ai_takeover');
@@ -680,6 +754,473 @@ async function netClientChecks(server) {
   }
 }
 
+// ---- 4. Account system & points/leaderboard REST API ----------------------------------------
+
+async function accountChecks(server) {
+  const { base, ws } = server;
+  const suffix = randomBytes(3).toString('hex');
+  const user = name => `${name}_${suffix}`;
+  setLocation(base, ws);
+  try {
+    await check('CORS preflight and full CORS headers on all /api endpoints', async () => {
+      for (const path of ['/api/auth/guest', '/api/auth/register', '/api/auth/login', '/api/auth/me', '/api/match/report', '/api/leaderboard']) {
+        const res = await requestJson(`${base}${path}`, { method: 'OPTIONS' });
+        assert.equal(res.status, 204);
+        assert.equal(res.headers['access-control-allow-origin'], '*');
+        assert.match(res.headers['access-control-allow-methods'], /GET/);
+        assert.match(res.headers['access-control-allow-methods'], /POST/);
+        assert.match(res.headers['access-control-allow-methods'], /OPTIONS/);
+        assert.match(res.headers['access-control-allow-headers'], /Authorization/);
+        assert.match(res.headers['access-control-allow-headers'], /Content-Type/);
+        const get = await getBody(`${base}${path}`);
+        assert.equal(get.headers['access-control-allow-origin'], '*');
+      }
+    });
+
+    await check('POST /api/auth/guest returns { token, profile } with 青铜/bronze and me returns { profile }', async () => {
+      const guest = await requestJson(`${base}/api/auth/guest`, {
+        method: 'POST', body: { nickname: '游客甲', avatar: '🕶️' },
+      });
+      assert.equal(guest.status, 200);
+      assert.equal(guest.headers['access-control-allow-origin'], '*');
+      assert.deepEqual(Object.keys(guest.body).sort(), ['profile', 'token']);
+      assert.ok(guest.body.token);
+      assertProfile(guest.body.profile);
+      assert.match(guest.body.profile.username, /^guest_/);
+      assert.equal(guest.body.profile.nickname, '游客甲');
+      assert.equal(guest.body.profile.avatar, '🕶️');
+      assert.equal(guest.body.profile.isGuest, true);
+      assert.equal(guest.body.profile.points, 0);
+      assert.equal(guest.body.profile.tier, '青铜');
+      assert.equal(guest.body.profile.tierId, 'bronze');
+      const me = await requestJson(`${base}/api/auth/me`, { token: guest.body.token });
+      assert.equal(me.status, 200);
+      assert.deepEqual(Object.keys(me.body), ['profile']);
+      assert.deepEqual(me.body.profile, guest.body.profile);
+      assert.equal((await requestJson(`${base}/api/auth/me`)).status, 401);
+      assert.equal((await requestJson(`${base}/api/auth/me`, { token: 'not-a-token' })).status, 401);
+    });
+
+    let userId;
+    await check('POST /api/auth/register validates username/password and returns { token, profile }; duplicate is 409', async () => {
+      const badUser = await requestJson(`${base}/api/auth/register`, {
+        method: 'POST', body: { username: 'ab', password: 'secret123' },
+      });
+      assert.equal(badUser.status, 400);
+      const badPass = await requestJson(`${base}/api/auth/register`, {
+        method: 'POST', body: { username: user('alice'), password: '123' },
+      });
+      assert.equal(badPass.status, 400);
+      const reg = await requestJson(`${base}/api/auth/register`, {
+        method: 'POST', body: { username: user('alice'), password: 'secret123' },
+      });
+      assert.equal(reg.status, 200);
+      assert.deepEqual(Object.keys(reg.body).sort(), ['profile', 'token']);
+      assert.ok(reg.body.token);
+      assertProfile(reg.body.profile);
+      assert.equal(reg.body.profile.username, user('alice'));
+      assert.equal(reg.body.profile.nickname, user('alice'));
+      assert.equal(reg.body.profile.avatar, '🎱');
+      assert.equal(reg.body.profile.isGuest, false);
+      assert.equal(reg.body.profile.points, 0);
+      assert.equal(reg.body.profile.tier, '青铜');
+      assert.equal(reg.body.profile.tierId, 'bronze');
+      assert.equal('salt' in reg.body.profile, false);
+      assert.equal('passwordHash' in reg.body.profile, false);
+      userId = reg.body.profile.id;
+      const dup = await requestJson(`${base}/api/auth/register`, {
+        method: 'POST', body: { username: user('ALICE'), password: 'other123' },
+      });
+      assert.equal(dup.status, 409);
+      assert.equal(dup.body.error, 'username_taken');
+    });
+
+    await check('POST /api/auth/login returns { token, profile }; wrong password returns 401', async () => {
+      const login = await requestJson(`${base}/api/auth/login`, {
+        method: 'POST', body: { username: user('alice'), password: 'secret123' },
+      });
+      assert.equal(login.status, 200);
+      assert.deepEqual(Object.keys(login.body).sort(), ['profile', 'token']);
+      assert.ok(login.body.token);
+      assertProfile(login.body.profile);
+      assert.equal(login.body.profile.id, userId);
+      const wrong = await requestJson(`${base}/api/auth/login`, {
+        method: 'POST', body: { username: user('alice'), password: 'wrongpass' },
+      });
+      assert.equal(wrong.status, 401);
+      assert.equal(wrong.body.error, 'invalid_credentials');
+      const unknown = await requestJson(`${base}/api/auth/login`, {
+        method: 'POST', body: { username: user('nobody'), password: 'secret123' },
+      });
+      assert.equal(unknown.status, 401);
+    });
+
+    await check('guest-to-registered upgrade preserves id, token, points, stats and bestBreak', async () => {
+      const guest = await requestJson(`${base}/api/auth/guest`, { method: 'POST' });
+      const guestToken = guest.body.token;
+      const guestId = guest.body.profile.id;
+      const report = await requestJson(`${base}/api/match/report`, {
+        method: 'POST', token: guestToken,
+        body: { won: true, variant: '8ball', mode: 'ai', maxStreak: 2, maxBreak: 35, bonusPoints: 40 },
+      });
+      assert.equal(report.status, 200);
+      assert.deepEqual(Object.keys(report.body).sort(), ['awarded', 'profile']);
+      assertProfile(report.body.profile);
+      assert.ok(report.body.awarded > 0);
+      assert.equal(report.body.profile.points, report.body.awarded);
+      assert.equal(report.body.profile.bestBreak, 35);
+      const upgrade = await requestJson(`${base}/api/auth/register`, {
+        method: 'POST', token: guestToken,
+        body: { username: user('upgraded'), password: 'pass1234' },
+      });
+      assert.equal(upgrade.status, 200);
+      assert.equal(upgrade.body.token, guestToken);
+      assert.deepEqual(Object.keys(upgrade.body).sort(), ['profile', 'token']);
+      assert.equal(upgrade.body.profile.id, guestId);
+      assert.equal(upgrade.body.profile.isGuest, false);
+      assert.equal(upgrade.body.profile.username, user('upgraded'));
+      assert.equal(upgrade.body.profile.points, report.body.profile.points);
+      assert.equal(upgrade.body.profile.wins, 1);
+      assert.equal(upgrade.body.profile.games, 1);
+      assert.equal(upgrade.body.profile.bestBreak, 35);
+      const me = await requestJson(`${base}/api/auth/me`, { token: guestToken });
+      assert.deepEqual(me.body.profile, upgrade.body.profile);
+      const login = await requestJson(`${base}/api/auth/login`, {
+        method: 'POST', body: { username: user('upgraded'), password: 'pass1234' },
+      });
+      assert.equal(login.status, 200);
+      assert.equal(login.body.profile.points, upgrade.body.profile.points);
+    });
+
+    await check('POST /api/match/report awards verified points, tracks stats and crosses all six rank tiers', async () => {
+      const create = async name => (await requestJson(`${base}/api/auth/register`, {
+        method: 'POST', body: { username: user(name), password: 'pass1234' },
+      })).body;
+      const climber = await create('climber');
+      const rich = await requestJson(`${base}/api/match/report`, {
+        method: 'POST', token: climber.token,
+        body: {
+          won: true, variant: 'snooker', mode: 'online', opponentType: 'human', difficulty: 'pro',
+          maxStreak: 3, maxBreak: 42, trickShotId: 'masse_bottle', bonusPoints: 300,
+          achievements: ['first_pot'],
+        },
+      });
+      assert.equal(rich.status, 200);
+      assert.deepEqual(Object.keys(rich.body).sort(), ['awarded', 'profile']);
+      assert.ok(Number.isInteger(rich.body.awarded) && rich.body.awarded > 0);
+      assert.ok(rich.body.awarded <= 1000, 'per-report award is capped');
+      assertProfile(rich.body.profile);
+      assert.equal(rich.body.profile.points, rich.body.awarded);
+      assert.equal(rich.body.profile.wins, 1);
+      assert.equal(rich.body.profile.losses, 0);
+      assert.equal(rich.body.profile.games, 1);
+      assert.equal(rich.body.profile.bestBreak, 42);
+
+      // Land exactly on every tier boundary to verify all six labels and ids.
+      const walker = await create('tierwalker');
+      let points = 0;
+      let wins = 0;
+      const seenTiers = new Set(['bronze']);
+      for (const { min, tier, tierId } of TIERS.slice(1)) {
+        while (points < min) {
+          const gap = min - points;
+          const report = await requestJson(`${base}/api/match/report`, {
+            method: 'POST', token: walker.token,
+            body: { won: true, mode: 'ai', bonusPoints: Math.min(500, Math.max(0, gap - 30)) },
+          });
+          assert.equal(report.status, 200);
+          assertProfile(report.body.profile);
+          assert.equal(report.body.profile.points, points + report.body.awarded);
+          points = report.body.profile.points;
+          wins++;
+        }
+        assert.equal(points, min);
+        const me = await requestJson(`${base}/api/auth/me`, { token: walker.token });
+        assert.equal(me.body.profile.tier, tier);
+        assert.equal(me.body.profile.tierId, tierId);
+        seenTiers.add(tierId);
+      }
+      assert.equal(seenTiers.size, 6, 'all six rank tiers were reached');
+      const loss = await requestJson(`${base}/api/match/report`, {
+        method: 'POST', token: walker.token, body: { won: false, mode: 'ai' },
+      });
+      assert.equal(loss.status, 200);
+      assert.equal(loss.body.profile.losses, 1);
+      assert.equal(loss.body.profile.wins, wins);
+      assert.equal(loss.body.profile.games, wins + 1);
+      assert.equal(loss.body.profile.tier, '147宗师');
+      assert.equal((await requestJson(`${base}/api/match/report`, { method: 'POST', body: { won: true } })).status, 401);
+      assert.equal((await requestJson(`${base}/api/match/report`, { method: 'POST', token: walker.token, body: {} })).status, 400);
+    });
+
+    await check('GET /api/leaderboard returns Top 20 with rank, nickname, avatar, tier, tierId and games', async () => {
+      const create = async name => (await requestJson(`${base}/api/auth/register`, {
+        method: 'POST', body: { username: user(name), password: 'pass1234', nickname: `${name}哥`, avatar: '👑' },
+      })).body;
+      const low = await create('low');
+      const mid = await create('mid');
+      const high = await create('high');
+      await requestJson(`${base}/api/match/report`, { method: 'POST', token: low.token, body: { won: false } });
+      for (let i = 0; i < 4; i++) {
+        const r = await requestJson(`${base}/api/match/report`, { method: 'POST', token: mid.token, body: { won: true } });
+        assert.equal(r.status, 200);
+      }
+      for (let i = 0; i < 12; i++) {
+        const r = await requestJson(`${base}/api/match/report`, { method: 'POST', token: high.token, body: { won: true, bonusPoints: 100 } });
+        assert.equal(r.status, 200);
+      }
+      const board = await requestJson(`${base}/api/leaderboard`);
+      assert.equal(board.status, 200);
+      assert.ok(Array.isArray(board.body.leaderboard));
+      assert.ok(board.body.leaderboard.length <= 20);
+      const mine = board.body.leaderboard.filter(entry => entry.username.endsWith(`_${suffix}`));
+      assert.deepEqual(mine.map(entry => entry.username), [
+        user('tierwalker'), user('high'), user('climber'), user('upgraded'), user('mid'), user('low'), user('alice'),
+      ]);
+      for (const [i, entry] of board.body.leaderboard.entries()) {
+        assert.equal(entry.rank, i + 1);
+        assert.deepEqual(Object.keys(entry).sort(), ['rank', 'username', 'nickname', 'avatar', 'points', 'tier', 'tierId', 'wins', 'games', 'bestBreak'].sort());
+        assert.deepEqual([entry.tier, entry.tierId], [expectedTier(entry.points).tier, expectedTier(entry.points).tierId]);
+      }
+      assert.ok(board.body.leaderboard.every((entry, i, arr) => i === 0 || arr[i - 1].points > entry.points ||
+        (arr[i - 1].points === entry.points && arr[i - 1].wins >= entry.wins)));
+      assert.equal(mine.some(entry => entry.username.startsWith('guest_')), false);
+      assert.equal(mine[0].tier, '147宗师');
+      assert.equal(mine[0].tierId, 'master');
+      const highEntry = mine.find(entry => entry.username === user('high'));
+      assert.equal(highEntry.nickname, 'high哥');
+      assert.equal(highEntry.avatar, '👑');
+      assert.equal(highEntry.tier, expectedTier(highEntry.points).tier);
+      assert.equal(highEntry.tierId, expectedTier(highEntry.points).tierId);
+      assert.ok(highEntry.games >= 12);
+    });
+
+    await check('js/net.js REST helpers call the same endpoints with v6 shapes', async () => {
+      assert.equal(resolveApiBase(), base);
+      assert.equal(resolveApiBase('?api=https://api.example.com/'), 'https://api.example.com');
+      assert.equal(resolveApiBase('', 'billiard.example.com', 'billiard.example.com'), 'https://billiard.example.com');
+      assert.equal(resolveApiBase('', 'billiard.example.com', 'billiard.example.com', 'http:'), 'http://billiard.example.com');
+      const guest = await apiGuest({ nickname: '小游客', avatar: '🔥' });
+      assert.equal(guest.profile.isGuest, true);
+      assert.equal(guest.profile.nickname, '小游客');
+      assert.equal(guest.profile.avatar, '🔥');
+      assert.equal(guest.profile.tier, '青铜');
+      const name = user('helper');
+      const registered = await apiRegister({ username: name, password: 'pass1234', upgradeToken: guest.token });
+      assert.equal(registered.profile.id, guest.profile.id);
+      assert.equal(registered.token, guest.token);
+      assert.equal((await apiMe(guest.token)).profile.username, name);
+      const login = await apiLogin({ username: name, password: 'pass1234' });
+      assert.ok(login.token);
+      const report = await apiReportMatch(login.token, {
+        won: true, variant: '8ball', mode: 'ai', difficulty: 'rookie', maxStreak: 1, maxBreak: 20,
+      });
+      assert.equal(report.profile.points, report.awarded);
+      assert.equal(report.profile.bestBreak, 20);
+      assert.ok((await apiLeaderboard()).leaderboard.some(entry => entry.username === name && entry.points === report.awarded));
+      await assert.rejects(apiLogin({ username: name, password: 'bad' }), err => err.status === 401);
+    });
+  } finally {
+    delete globalThis.location;
+  }
+}
+
+// ---- 5. In-room chat & profile carryover ----------------------------------------------------
+
+async function chatChecks(server) {
+  const { base, ws } = server;
+  // Keep the ?ws= override active for createNetClient calls in this final section.
+  setLocation(base, ws);
+  const open = async (path, join) => {
+    const conn = await connect(new URL(path, ws).toString());
+    sockets.push(conn);
+    send(conn, join);
+    return conn;
+  };
+  const liveRooms = async () => JSON.parse((await getBody(`${base}/health`)).body).rooms;
+  const p1 = await open('?room=new', {
+    type: 'join', name: '球星', username: 'star_player', avatar: '🎱', points: 350, tier: '白银', tierId: 'silver',
+  });
+  const created = await next(p1, 'room_state');
+  const roomId = created.roomId;
+  const p2 = await open(`?room=${roomId}`, {
+    type: 'join', name: '球友', username: 'friend', points: 10, tier: '青铜', tierId: 'bronze',
+  });
+  const spectator = await open(`?room=${roomId}`, {
+    type: 'join', name: '路人', avatar: 'hat', points: 80, tier: '青铜', tierId: 'bronze',
+  });
+
+  try {
+    await check('join carries profile fields into room_state.players and spectators', async () => {
+      assert.equal(created.players.player1.clientId, created.clientId);
+      assert.equal(created.players.player1.username, 'star_player');
+      assert.equal(created.players.player1.avatar, '🎱');
+      assert.equal(created.players.player1.points, 350);
+      assert.equal(created.players.player1.tier, '白银');
+      assert.equal(created.players.player1.tierId, 'silver');
+      assert.deepEqual(created.chatHistory, []);
+      const s2 = await next(p2, 'room_state');
+      assert.equal(s2.role, 'player2');
+      assert.deepEqual(s2.players.player1, created.players.player1);
+      assert.equal(s2.players.player2.username, 'friend');
+      assert.equal(s2.players.player2.points, 10);
+      assert.equal(s2.players.player2.tier, '青铜');
+      const s3 = await next(spectator, 'room_state');
+      assert.equal(s3.role, 'spectator');
+      assert.equal(s3.spectators[0].clientId, s3.clientId);
+      assert.equal(s3.spectators[0].avatar, 'hat');
+      assert.equal(s3.spectators[0].points, 80);
+      assert.equal(s3.spectators[0].tier, '青铜');
+    });
+
+    await check('chat sanitizes control chars and angle brackets, caps length, broadcasts and keeps history', async () => {
+      send(p1, { type: 'chat', text: '  大家好 <script>alert(1)</script>\n\x07 ', quickPhraseId: 'gl1' });
+      const expected = '大家好 scriptalert(1)/script';
+      for (const conn of [p1, p2, spectator]) {
+        const msg = await next(conn, 'chat');
+        assert.equal(msg.message.text, expected);
+        assert.equal(msg.message.senderId, created.players.player1.clientId);
+        assert.equal(msg.message.nickname, '球星');
+        assert.equal(msg.message.avatar, '🎱');
+        assert.equal(msg.message.tier, '白银');
+        assert.equal(msg.message.role, 'player1');
+        assert.equal(msg.message.quickPhraseId, 'gl1');
+        assert.ok(msg.message.ts > 0);
+      }
+      const late = await open(`?room=${roomId}`, { type: 'join', name: '迟到' });
+      const state = await next(late, 'room_state');
+      assert.equal(state.chatHistory.length, 1);
+      assert.equal(state.chatHistory[0].text, expected);
+      assert.equal(state.chatHistory[0].nickname, '球星');
+      closeSocket(late);
+
+      await sleep(420); // clear p1's 400ms rate limit
+      send(p1, { type: 'chat', text: 'X'.repeat(300) });
+      send(p1, { type: 'chat', text: 'rate limited' });
+      const capped = await next(p2, 'chat');
+      assert.equal(capped.message.text.length, 160);
+      assert.match(capped.message.text, /^X{160}$/);
+      await sleep(60);
+      assert.equal(p2.messages.filter(msg => msg.type === 'chat').length, 0, 'messages faster than 400ms are dropped');
+      await sleep(420);
+      send(p1, { type: 'chat', text: '<>' });
+      await sleep(60);
+      assert.equal(p2.messages.filter(msg => msg.type === 'chat').length, 0, 'empty sanitized messages are dropped');
+    });
+
+    await check('chatHistory keeps only the last 30 messages', async () => {
+      const batch = [];
+      for (let i = 0; i < 8; i++) {
+        batch.push(await open(`?room=${roomId}`, { type: 'join', name: `群${i}` }));
+      }
+      for (const [i, conn] of batch.entries()) {
+        (async () => {
+          for (let j = 0; j < 4; j++) {
+            send(conn, { type: 'chat', text: `batch-${i}-${j}` });
+            if (j < 3) await sleep(420);
+          }
+        })();
+      }
+      await until(() => p1.messages.filter(msg => msg.type === 'chat').length === 33, '32 batch chat broadcasts', WAIT_MS + 4000);
+      const late = await open(`?room=${roomId}`, { type: 'join', name: '复核' });
+      const history = (await next(late, 'room_state')).chatHistory;
+      assert.equal(history.length, 30);
+      assert.ok(history.every(entry => /^batch-\d-\d$/.test(entry.text)));
+      const lastChat = p1.messages.filter(msg => msg.type === 'chat').at(-1).message;
+      assert.equal(history.at(-1).text, lastChat.text);
+      closeSocket(late);
+      for (const conn of batch) closeSocket(conn);
+    });
+
+    await check('js/net.js passes profile on join, exposes chatHistory and emits onChat/onChatHistory', async () => {
+      const calls = { chat: [], history: [], room: [] };
+      const client = createNetClient({
+        onChat: m => calls.chat.push(m),
+        onChatHistory: h => calls.history.push(h),
+        onRoomState: m => calls.room.push(m),
+      });
+      const otherCalls = { chat: [] };
+      const other = createNetClient({ onChat: m => otherCalls.chat.push(m) });
+      try {
+        const created = await client.createRoom({
+          name: '网客', username: 'net_user', avatar: 'a1', points: 220, tier: '黄金', tierId: 'gold',
+        });
+        const p1State = client.getState().players.player1;
+        assert.equal(p1State.username, 'net_user');
+        assert.equal(p1State.avatar, 'a1');
+        assert.equal(p1State.points, 220);
+        assert.equal(p1State.tier, '黄金');
+        assert.equal(p1State.tierId, 'gold');
+        await other.joinRoom(created.roomId, { name: '陪练' });
+        client.sendChat('你好 <b>世界</b>', 'hi');
+        await until(() => calls.chat.length === 1 && otherCalls.chat.length === 1, 'chat on both net clients');
+        assert.equal(calls.chat[0].text, '你好 b世界/b');
+        assert.equal(calls.chat[0].nickname, '网客');
+        assert.equal(calls.chat[0].avatar, 'a1');
+        assert.equal(calls.chat[0].tier, '黄金');
+        assert.equal(calls.chat[0].quickPhraseId, 'hi');
+        assert.equal(client.getState().chatHistory.length, 1);
+        assert.equal(other.getState().chatHistory.length, 1);
+        assert.deepEqual(calls.history.at(-1), client.getState().chatHistory);
+        const late = createNetClient({});
+        await late.joinRoom(created.roomId, { name: '新观众' });
+        assert.equal(late.getState().chatHistory.length, 1);
+        assert.equal(late.getState().chatHistory[0].text, '你好 b世界/b');
+        late.disconnect();
+      } finally {
+        client.disconnect();
+        other.disconnect();
+      }
+    });
+
+    await check('final: ?ws= URL and valid 4-char room code connect cleanly with profile and chat carryover', async () => {
+      // The ?ws= override must point at the running local server, and joinRoom must
+      // use the exact 4-char code returned by createRoom (never a stale/empty code).
+      assert.equal(resolveWsUrl(), ws);
+      const hostCalls = { chat: [], room: [] };
+      const host = createNetClient({
+        onChat: m => hostCalls.chat.push(m),
+        onRoomState: m => hostCalls.room.push(m),
+      });
+      const guestCalls = { chat: [], room: [] };
+      const guest = createNetClient({
+        onChat: m => guestCalls.chat.push(m),
+        onRoomState: m => guestCalls.room.push(m),
+      });
+      try {
+        const created = await host.createRoom({
+          name: '房主', username: 'host_player', avatar: '👑', points: 650, tier: '黄金', tierId: 'gold',
+        });
+        assert.match(created.roomId, /^[A-Z0-9]{4}$/);
+        assert.equal(host.getState().status, 'connected');
+        assert.equal(host.getState().connected, true);
+        const joined = await guest.joinRoom(created.roomId, {
+          name: '来客', username: 'guest_player', avatar: '🦊', points: 325, tier: '白银', tierId: 'silver',
+        });
+        assert.equal(joined.roomId, created.roomId);
+        assert.equal(joined.role, 'player2');
+        assert.equal(guest.getState().status, 'connected');
+        assert.equal(guest.getState().players.player1.tier, '黄金');
+        assert.equal(host.getState().players.player2.tier, '白银');
+        host.sendChat('欢迎来一局', 'welcome');
+        await until(() => hostCalls.chat.length === 1 && guestCalls.chat.length === 1, 'final check chat delivery');
+        assert.equal(guestCalls.chat[0].nickname, '房主');
+        assert.equal(guestCalls.chat[0].tier, '黄金');
+        assert.equal(host.getState().chatHistory.length, 1);
+        assert.equal(guest.getState().chatHistory.length, 1);
+      } finally {
+        host.disconnect();
+        guest.disconnect();
+      }
+    });
+
+    for (const conn of sockets) closeSocket(conn);
+    await until(async () => (await liveRooms()) === 0, 'chat check rooms to close');
+  } finally {
+    delete globalThis.location;
+  }
+}
+
 // ---- runner ----------------------------------------------------------------------------------
 
 const server = await startServer();
@@ -690,6 +1231,10 @@ try {
   await rawFrameChecks(server);
   console.log('net.js client');
   await netClientChecks(server);
+  console.log('Account REST API');
+  await accountChecks(server);
+  console.log('In-room chat');
+  await chatChecks(server);
 } catch (error) {
   console.error(`\nFAILED after ${passed} passing checks: ${error.stack ?? error}`);
   process.exitCode = 1;
@@ -700,6 +1245,7 @@ try {
 
 server.child.kill('SIGTERM');
 const code = await server.exited;
+try { unlinkSync(server.accountsFile); } catch { /* already removed */ }
 if (process.exitCode) process.exit(process.exitCode);
 console.log(`\nAll ${passed} checks passed (server exited with code ${code}).`);
 process.exit(0);

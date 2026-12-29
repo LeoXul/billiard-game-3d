@@ -903,3 +903,239 @@ button.primary:enabled:hover { background: #a4f2d1; color: #112721 }
   #bgm-volume { width: 34px }
   #hype-gauge { width: 25px }
 }
+
+/* Club controls flank the scoreboard, leaving the middle of the table clear. */
+.hud-top { row-gap: 5px }
+.settings { grid-area: 1 / 1 }
+.players-strip { grid-area: 1 / 2 / 3 / 3; justify-self: center }
+.utilities { grid-area: 1 / 3 }
+.identity, .motion-tools {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 20px;
+}
+.identity { grid-area: 2 / 1; justify-self: start; min-width: 0; max-width: 100% }
+.motion-tools { grid-area: 2 / 3; justify-self: end }
+.identity button, .motion-tools button { padding: 0 9px; min-height: 30px; gap: 5px; border-radius: 17px }
+.identity svg, .motion-tools svg { width: 17px; height: 17px }
+#btn-account { min-width: 0 }
+#btn-account > span:first-child { font-size: 16px }
+#btn-account strong { overflow: hidden; text-overflow: ellipsis; max-width: 7em }
+#btn-account b, #btn-leaderboard, #btn-ideal-line { color: var(--gold) }
+#btn-leaderboard, #btn-gyro-recenter { box-shadow: -1px 0 var(--line) }
+#btn-gyro[aria-pressed=true], #btn-gyro-recenter, #btn-fullscreen[aria-pressed=true], #btn-chat { color: var(--mint) }
+#btn-gyro[aria-pressed=true] { background: #7ee4b917 }
+.tier-badge {
+  display: inline-block;
+  font-weight: 600;
+  color: var(--tier);
+  border: 1px solid currentColor;
+  background: color-mix(in srgb, var(--tier) 9%, transparent);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.pseudo-fullscreen #webgl-canvas, .pseudo-fullscreen .hud-root, .pseudo-fullscreen .modal-backdrop,
+.pseudo-fullscreen #replay-overlay { height: 100dvh }
+.pseudo-fullscreen .hud-root {
+  padding: max(3px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right))
+    max(3px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+  background: none;
+}
+.pseudo-fullscreen .hud-top, .pseudo-fullscreen .play-panel { row-gap: 2px }
+
+/* Accounts, rankings and results */
+:is(#account-modal, #leaderboard-modal) .modal-card { width: min(600px, 95vw) }
+#account-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#account-tabs, .scorecard-actions, #avatar-options, #chat-form { display: flex; align-items: center; gap: 5px }
+#account-tabs { padding: 3px; border-radius: 11px; background: #080f1180; margin-bottom: 17px }
+#account-tabs button { flex: 1; min-height: 35px; color: var(--muted); font-size: 13px }
+:is(#account-tabs, #avatar-options) [aria-pressed=true] { color: var(--mint); background: #7ee4b91a; box-shadow: inset 0 0 0 1px #7ee4b94a }
+#account-form { display: grid; gap: 14px }
+#account-form label { display: grid; gap: 5px; color: var(--muted); font-size: 13px }
+#account-form input, #chat-input, #scorecard-text {
+  min-width: 0;
+  width: 100%;
+  border-radius: 8px;
+  color: #fff;
+  background: #060e1180;
+  padding: 9px;
+  border: 1px solid var(--line);
+  font: inherit;
+  font-size: 16px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#avatar-options { justify-content: space-between }
+#avatar-options button { flex: 1; font-size: 20px; height: 39px }
+#account-submit, .scorecard-actions button { min-height: 42px; font-weight: 600 }
+:is(#account-status, #leaderboard-status, #scorecard-status):not(:empty) { display: block; margin-block: 12px; color: var(--gold) }
+.rank-label { display: flex; gap: 8px; align-items: center; margin-top: 16px }
+.rank-label small { margin-left: auto; color: var(--muted) }
+.rank-label + progress {
+  display: block;
+  margin-top: 8px;
+  width: 100%;
+  height: 7px;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff1a;
+  accent-color: var(--mint);
+}
+.rank-label + progress::-webkit-progress-bar { background: transparent }
+.rank-label + progress::-webkit-progress-value { background: linear-gradient(90deg, #3ea886, var(--mint)) }
+.stat-grid { display: flex; padding: 13px 0; margin-top: 16px; background: #060e115e; border-radius: 12px }
+.stat-grid div { flex: 1; display: grid; text-align: center; gap: 2px }
+.stat-grid div + div { border-left: 1px solid var(--line) }
+.stat-grid strong { font-size: 18px }
+.stat-grid small, .achievement small, #gameover-desc { color: var(--muted) }
+#achievement-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px }
+.achievement { display: flex; flex-direction: column; gap: 5px; padding: 10px; font-size: 13px; border: 1px solid var(--line); border-radius: 10px }
+.achievement small { flex: 1; line-height: 1.5 }
+.achievement b { font-size: 11px }
+.achievement.locked { color: #b6c1bf }
+.achievement.locked strong { filter: grayscale(1) }
+.achievement.unlocked { border-color: #f2ce8861; color: var(--gold); background: linear-gradient(120deg, #f2ce881a, transparent) }
+#leaderboard-modal table { width: 100%; border-spacing: 0; font-size: 13px; text-align: right }
+#leaderboard-modal :is(th, td) { padding: 10px 4px; border-bottom: 1px solid var(--line) }
+#leaderboard-modal th { color: var(--muted); font-weight: 500; white-space: nowrap }
+#leaderboard-modal :is(th, td):first-child { text-align: center }
+#leaderboard-modal :is(th, td):nth-child(2) { text-align: left; overflow-wrap: anywhere }
+#leaderboard-modal td:nth-child(4), #scorecard-stats div:last-child strong { color: var(--gold) }
+#leaderboard-modal tbody tr:nth-child(-n+3) { background: #f2ce8808 }
+#gameover-modal { border-color: #f2ce8861 }
+#gameover-title { color: var(--gold) }
+.scorecard-actions { margin-top: 24px }
+.scorecard-actions button { flex: 1; border: 1px solid var(--line); margin: 0 }
+#scorecard-text { margin-top: 12px }
+
+/* Live room chat and feedback */
+#chat-unread { border-radius: 12px; padding: 1px 5px; background: var(--mint); color: #10261e; font-weight: bold; font-size: 11px }
+#chat-panel {
+  position: fixed;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(340px, 94vw);
+  height: min(420px, 68dvh);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  padding: 10px 13px 14px;
+  gap: 9px;
+  z-index: 5;
+}
+#chat-panel header { display: flex; align-items: center; justify-content: space-between }
+#btn-chat-close, #btn-analysis-close { width: 30px; height: 30px; font-size: 20px; color: var(--muted) }
+#chat-feed {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--line);
+  font-size: 13px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#chat-feed:empty::after { content: "还没有消息，打个招呼吧"; display: block; text-align: center; padding: 20px 0; color: var(--muted) }
+.chat-message { padding: 8px 2px; overflow-wrap: anywhere; line-height: 1.6 }
+.chat-message strong { color: var(--mint); margin-right: 6px }
+.chat-text { display: block; white-space: pre-wrap }
+#chat-phrases { display: flex; gap: 5px; flex-wrap: wrap }
+#chat-phrases button { border-radius: 14px; padding: 5px 7px; font-size: 11px; border: 1px solid var(--line); color: var(--gold) }
+#btn-chat-send { align-self: stretch; padding: 0 12px }
+#chat-toast, #shot-analysis-pill { position: absolute; top: calc(100% + 37px); border-radius: 18px; font-size: 12px; z-index: 2 }
+#chat-toast {
+  right: 0;
+  max-width: min(300px, 90vw);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--mint);
+  padding: 8px 14px;
+}
+#shot-analysis-pill { display: flex; align-items: center; left: 0; padding-left: 12px; color: #dce5dc; gap: 5px }
+#btn-ideal-line { min-height: 32px; padding: 0 5px }
+#achievement-toast {
+  position: fixed;
+  top: max(18px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  background: linear-gradient(120deg, #ffebb2, #eab663);
+  box-shadow: 0 4px 24px #1b100780, inset 0 0 0 1px #ffefbd;
+  color: #382208;
+  border-radius: 24px;
+  padding: 12px 18px;
+  font-weight: 700;
+  z-index: 14;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 1080px) {
+  #btn-leaderboard span { display: none }
+  .identity button, .motion-tools button { padding-inline: 6px }
+}
+@media (max-width: 1000px) and (min-height: 541px), (max-width: 690px) {
+  .hud-top { grid-template-columns: minmax(0, 1fr) auto; gap: 4px }
+  .players-strip { grid-area: 3 / 1 / 4 / -1 }
+  .utilities { grid-area: 1 / 2 }
+  .motion-tools { grid-area: 2 / 2 }
+  .identity { grid-area: 2 / 1 }
+}
+@media (min-width: 780px) and (max-width: 1000px) and (min-height: 541px) {
+  .hud-top { grid-template-columns: 1fr auto 1fr }
+  .settings { grid-area: 1 / 1 / 2 / 3 }
+  .utilities { grid-area: 1 / 2 / 2 / 4 }
+  .identity { grid-area: 2 / 1 }
+  .motion-tools { grid-area: 2 / 3 }
+  .players-strip { grid-area: 2 / 2 }
+}
+@media (max-width: 690px), (max-height: 540px) {
+  .settings, .utilities { height: 35px }
+  .utilities button { min-width: clamp(25px, 7.8vw, 32px); height: 30px }
+  .settings select { padding: 0 14px 0 4px; font-size: 11px; height: 31px }
+  .settings label::after { right: 5px }
+  .identity, .motion-tools { font-size: 11px; padding: 1px 3px }
+  .identity button, .motion-tools button { min-height: 27px; padding-inline: 5px; gap: 4px }
+  .identity .tier-badge, #leaderboard-modal .tier-badge { padding: 1px 3px; font-size: 10px }
+  #achievement-toast { padding: 9px 13px; font-size: 12px }
+  #shot-analysis-pill { font-size: 11px; padding-left: 7px; gap: 1px; max-width: 100% }
+  #chat-toast { top: calc(100% + 74px) }
+  #chat-panel { right: 3vw; height: min(420px, 80dvh) }
+}
+@media (max-width: 520px) {
+  #achievement-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .achievement { font-size: 12px; padding: 8px }
+  .stat-grid strong { font-size: 15px }
+  #account-tabs button { font-size: 11px }
+  #avatar-options { gap: 2px }
+  #avatar-options button { font-size: 17px }
+  #leaderboard-modal .modal-card { padding-inline: 9px }
+  #leaderboard-modal table { font-size: 11px }
+  #leaderboard-modal :is(th, td) { padding-inline: 2px }
+  #btn-play-again { margin-left: 0; font-size: 13px }
+}
+@media (max-width: 360px) {
+  .settings select { padding-right: 9px; font-size: 10px }
+  .settings label::after, .motion-tools svg { display: none }
+  .identity button { padding-inline: 3px }
+}
+@media (orientation: landscape) and (max-height: 540px) and (min-width: 691px) {
+  .hud-top { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 3px }
+  .players-strip { grid-area: 1 / 2 / 3 / 3 }
+  .utilities button { min-width: 29px }
+  .settings select { padding-right: 11px }
+  .settings label::after { right: 3px }
+}
+@media (orientation: landscape) and (max-height: 540px) and (max-width: 690px) {
+  .hud-top { grid-template-columns: 1fr auto; gap: 2px }
+  .players-strip { grid-area: 1 / 2 / 3 / 3; width: min(47vw, 280px) }
+  .utilities { grid-area: 1 / 1; justify-self: end }
+  .motion-tools { grid-area: 2 / 1; justify-self: end }
+  .utilities button { min-width: 25px }
+  .settings select { width: clamp(40px, 8vw, 54px); padding-inline: 2px; text-overflow: ellipsis; font-size: 10px }
+  .settings label::after, .motion-tools svg { display: none }
+  .identity { max-width: calc(100% - 95px) }
+}

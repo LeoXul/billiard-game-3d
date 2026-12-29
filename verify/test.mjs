@@ -5,6 +5,8 @@ import { once } from 'node:events';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const root = path.resolve(import.meta.dirname, '..');
 const mime = {
@@ -40,7 +42,19 @@ const server = http.createServer((req, res) => {
 const desktop = { width: 1280, height: 720 };
 const mobile = { width: 390, height: 844 };
 const errors = [], warnings = [];
-let baseUrl, browser, relay;
+let baseUrl, browser, relay, accountsDir;
+
+async function startRelay() {
+  accountsDir = fs.mkdtempSync(path.join(tmpdir(), 'billiard-v6-e2e-'));
+  relay = spawn(process.execPath, ['server/local_ws_server.mjs'], {
+    cwd: root, stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, WS_PORT: '8767', ACCOUNTS_DATA_FILE: path.join(accountsDir, 'accounts.json') },
+  });
+  await Promise.race([
+    once(relay.stdout, 'data'),
+    once(relay, 'exit').then(([code]) => { throw new Error(`WebSocket server exited (${code})`); }),
+  ]);
+}
 
 function monitor(page, tag) {
   page.on('console', message => {
@@ -57,27 +71,40 @@ function monitor(page, tag) {
   page.on('websocket', ws => ws.on('socketerror', e => errors.push(`${tag} ${ws.url()} ${e}`)));
 }
 
-async function load(page, tag, url = baseUrl) {
+async function newPlayer(tag, options) {
+  // Each player gets a separate localStorage and a fixed day. Pause idle WebGL
+  // frames during form entry and step short-lived animations explicitly.
+  const page = await browser.newPage(options);
   monitor(page, tag);
   page.setDefaultTimeout(60000);
+  const start = new Date('2026-06-15T12:00:00Z');
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(new Date(start.getTime() + 1000));
+  return page;
+}
+
+async function load(page, url = baseUrl) {
   await page.goto(url);
   await page.waitForFunction(() => window.__game?.ready, null, { polling: 100 });
   assert.deepEqual(await page.evaluate(() => ({ width: innerWidth, height: innerHeight })), page.viewportSize());
 }
 
 async function capture(page, name) {
-  await page.screenshot({ path: path.join(root, 'verify', `v5_${name}.png`) });
+  await page.screenshot({ path: path.join(root, 'verify', `v6_${name}.png`) });
   console.log('Captured', name);
 }
 
-async function checkDesktop() {
-  const page = await browser.newPage({ viewport: desktop });
-  // Step the game at fixed intervals so the short-lived card and particle bursts
-  // can be photographed even on slow software WebGL renderers.
-  const start = new Date();
-  await page.clock.install({ time: start });
-  await page.clock.pauseAt(new Date(start.getTime() + 1000));
-  await load(page, 'desktop');
+async function checkDesktop(page) {
+  // Observe the actual scene and camera via Three's devtools events.
+  await page.addInitScript(() => {
+    window.__THREE_DEVTOOLS__ = new EventTarget();
+    window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail }) => {
+      if (detail.isScene) detail.onAfterRender = (_, scene, camera) => {
+        if (scene === detail) window.rendered = { scene, camera };
+      };
+    });
+  });
+  await load(page);
   await page.mouse.click(640, 360);
   await page.waitForFunction(() => {
     const audio = window.__game.getAudioStatus();
@@ -127,46 +154,248 @@ async function checkDesktop() {
   assert.ok(Number.isInteger(goldenPocketIndex) && goldenPocketIndex >= 0 && goldenPocketIndex < 6);
   await page.clock.fastForward(500);
   assert.ok(await page.locator('#party-card-banner').isVisible());
-  await capture(page, 'bottles_party');
 
   await page.clock.fastForward(3000);
-  const celebration = await page.evaluate(() => {
+  const closeup = await page.evaluate(() => {
     const game = window.__game;
     game.setPartyMode(false);
-    game.triggerWomanCelebration('kiss');
-    // The bar scene advances by at most 50 ms per draw. First burst at 1.23 s.
-    for (let i = 0; i < 36; i++) game.stepPhysics(0.05);
-    return game.getState().celebration;
+    if (!game.triggerWomanCelebration('kiss')) return null;
+    // Wait 1.6 simulated seconds for the approach, camera blend and kiss.
+    // The bar advances by at most 50 ms per draw.
+    for (let i = 0; i < 32; i++) game.stepPhysics(0.05);
+    const { scene, camera } = window.rendered;
+    const faces = [];
+    scene.traverseVisible(patron => {
+      if (!patron.name.startsWith('BarPatron_')) return;
+      patron.traverseVisible(mesh => {
+        const map = mesh.material?.map;
+        if (mesh.geometry?.type !== 'SphereGeometry' || !map?.isCanvasTexture ||
+            map.image.width < 1024 || map.image.height < 512) return;
+        const world = mesh.getWorldPosition(mesh.position.clone());
+        const { x, y, z } = world.clone().project(camera);
+        if (z > -1 && z < 1 && Math.abs(x) < 0.2 && Math.abs(y) < 0.7) {
+          faces.push(world.distanceTo(camera.position));
+        }
+      });
+    });
+    return { count: game.getPatronCount(), mode: game.getState().celebration, faces };
   });
-  assert.equal(celebration, 'kiss');
-  await capture(page, 'celebration');
-  await page.close();
-}
+  assert.equal(closeup?.mode, 'kiss');
+  assert.ok(closeup.count >= 6, '3D bar patrons loaded');
+  assert.equal(closeup.faces.length, 1, 'One unobstructed face in the center of the frame');
+  assert.ok(closeup.faces[0] < 2, 'Camera moved within two meters of the character');
+  await capture(page, 'characters_closeup');
 
-async function checkMobile() {
-  const page = await browser.newPage({ viewport: mobile, hasTouch: true, isMobile: true });
-  await load(page, 'mobile');
-  await page.evaluate(() => window.__game.setElevation(35));
-  await page.waitForFunction(() => window.__game.getElevation() === 35);
-  const rect = await page.locator('#btn-shoot').boundingBox();
-  assert.ok(rect && rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= mobile.width &&
-    rect.y + rect.height <= mobile.height, 'Mobile shot button fits the viewport');
-  await capture(page, 'mobile');
-  await page.close();
-}
-
-async function checkOnline() {
-  // Use the local endpoint selected by the game itself, including on the invite URL.
-  relay = spawn(process.execPath, ['server/local_ws_server.mjs'], {
-    cwd: root, env: { ...process.env, WS_PORT: '8767' }, stdio: ['ignore', 'pipe', 'inherit'],
+  await page.evaluate(() => {
+    window.__game.reset();
+    document.querySelector('#distractions-enabled').click();
   });
-  await Promise.race([
-    once(relay.stdout, 'data'),
-    once(relay, 'exit').then(([code]) => { throw new Error(`WebSocket server exited (${code})`); }),
+  await register(page, 0);
+
+  // A soft miss and then the preset's winning cut exercise the actual review,
+  // achievement toast and scorecard without waiting for a full rack.
+  const review = await page.evaluate(() => {
+    const game = window.__game;
+    game.loadChallengePreset('power_cluster_break');
+    game.setElevation(0);
+    game.shoot(0, 0.05);
+    game.stepPhysics(8);
+    return game.getLastShotAnalysis();
+  });
+  assert.equal(review?.targetBallId, 8);
+  assert.ok(await page.locator('#shot-analysis-pill').isVisible());
+  assert.equal(await page.locator('#shot-analysis-pill span').textContent(), review.tipText);
+  await page.locator('#btn-ideal-line').click();
+  const [report, win] = await Promise.all([
+    page.waitForResponse('**/api/match/report'),
+    page.evaluate(() => {
+      const game = window.__game;
+      game.loadChallengePreset('power_cluster_break');
+      game.setCue('house');
+      game.shoot(-Math.PI / 18, 0.515);
+      game.stepPhysics(20);
+      return { won: game.getState().gameOver, achievements: game.getProfile().achievements };
+    }),
   ]);
-  const context = await browser.newContext({ viewport: desktop, permissions: ['clipboard-write'] });
-  const host = await context.newPage();
-  const guest = await context.newPage();
+  assert.ok(win.won && win.achievements.includes('first_pot') && win.achievements.includes('challenge_clear'));
+  assert.ok(await page.locator('#achievement-toast').isVisible());
+  const { awarded, profile } = await report.json();
+  assert.ok(awarded > 0 && profile.points === awarded && profile.games === 1 && profile.wins === 1);
+  await page.locator('#btn-copy-scorecard:enabled').waitFor();
+  assert.ok(await page.locator('#scorecard-modal').isVisible());
+  assert.match(await page.locator('#scorecard-stats').textContent(), /100%.*\+\d+/);
+  assert.ok(await page.locator('#scorecard-rank progress').isVisible());
+  await page.locator('#btn-scorecard-close').click();
+  await page.evaluate(() => window.__game.reset());
+  // Drain the timed achievement banners before the online match.
+  for (const _ of win.achievements) await page.clock.fastForward(2500);
+  const player = await page.evaluate(() => window.__game.getProfile());
+  assert.equal(player.id, profile.id);
+  assert.ok(player.points >= 50 + awarded);
+  await page.locator('#btn-account').click();
+  assert.equal(await page.locator('#achievement-grid .unlocked').count(), player.achievements.length);
+  assert.ok(await page.locator('[data-id="first_pot"].unlocked').isVisible());
+  await page.locator('#btn-account-close').click();
+  return player;
+}
+
+async function checkMobile(page) {
+  await load(page);
+  const player = await register(page, 1);
+  const aim = await page.evaluate(() => {
+    const game = window.__game;
+    game.setElevation(35);
+    game.setGyroEnabled(true);
+    game.injectGyroSample({ alpha: 0, beta: 45, gamma: 0 });
+    game.recenterGyro();
+    const before = game.getState().aim.angleRad;
+    game.injectGyroSample({ alpha: 20, beta: 45, gamma: 15 });
+    const after = game.stepPhysics(0.3).aim.angleRad;
+    game.recenterGyro();
+    return { before, after, centered: game.stepPhysics(0.2).aim.angleRad };
+  });
+  const delta = Math.abs(aim.after - aim.before);
+  assert.ok(delta > 0.001 && delta < Math.PI / 36, 'Gyro makes a bounded aim adjustment');
+  assert.ok(Math.abs(aim.centered - aim.after) < 0.001, 'Recenter holds the new heading');
+  assert.equal(await page.evaluate(() => window.__game.getElevation()), 35);
+  assert.equal(await page.locator('#btn-gyro').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#btn-account b').innerText(), '50分');
+  for (const selector of ['#btn-shoot', '#btn-account', '#btn-account b', '#btn-fullscreen', '#btn-gyro', '#btn-gyro-recenter']) {
+    const rect = await page.locator(selector).boundingBox();
+    assert.ok(rect && rect.width && rect.height && rect.x >= 0 && rect.y >= 0 &&
+      rect.x + rect.width <= mobile.width && rect.y + rect.height <= mobile.height, selector + ' fits on mobile');
+  }
+  await capture(page, 'mobile');
+  await page.evaluate(() => window.__game.setGyroEnabled(false));
+  for (const expected of [true, false]) {
+    assert.equal(await page.evaluate(() => window.__game.toggleFullscreen()), expected);
+    assert.equal(await page.evaluate(() => !!document.fullscreenElement ||
+      document.documentElement.classList.contains('pseudo-fullscreen')), expected);
+    assert.equal(await page.locator('#btn-fullscreen').getAttribute('aria-pressed'), String(expected));
+  }
+  return player;
+}
+
+async function register(page, index) {
+  const username = ['v6_alex', 'v6_jo'][index];
+  const nickname = ['Alex', 'Jo'][index], avatar = ['👑', '🦊'][index];
+  assert.equal(await page.locator('#btn-account b').innerText(), '50分', 'Daily bonus for a fresh profile');
+  await page.locator('#btn-account').click();
+  await page.locator('#account-tabs [data-tab="register"]').click();
+  await page.locator('#account-username').fill(username);
+  await page.locator('#account-password').fill('pool-test');
+  await page.locator('#account-nickname').fill(nickname);
+  await page.locator('#avatar-options').getByText(avatar, { exact: true }).click();
+  await page.locator('#account-submit').click();
+  await page.locator('#account-stats').waitFor();
+  const profile = await page.evaluate(() => window.__game.getProfile());
+  assert.ok(profile.token && profile.id && !profile.isGuest);
+  assert.equal(profile.username, username);
+  assert.equal(profile.nickname, nickname);
+  assert.equal(profile.avatar, avatar);
+  assert.equal(profile.points, 50);
+  assert.equal(await page.locator('#btn-account strong').innerText(), nickname);
+  assert.equal(await page.locator('#btn-account .tier-badge').innerText(), profile.tier.label);
+  assert.ok(await page.locator('#achievement-grid').isVisible());
+  assert.equal(await page.locator('#achievement-grid .achievement.locked').count(), 12);
+  await page.locator('#btn-account-close').click();
+  return profile;
+}
+
+async function checkChat(host, guest, frames) {
+  await host.locator('#btn-chat').click();
+  const input = host.locator('#chat-input');
+  assert.ok(await input.evaluate(el => el === document.activeElement));
+  const controls = () => host.evaluate(() => {
+    const { aim, cameraMode, shotCount, inFlight } = window.__game.getState();
+    const { elevationDeg, power01, striking, chalking } = aim;
+    return { elevationDeg, power01, striking, chalking, cameraMode, shotCount, inFlight,
+      fullscreen: document.querySelector('#btn-fullscreen').getAttribute('aria-pressed') };
+  });
+  const before = await controls();
+  await host.keyboard.type('e cqvf');
+  assert.equal(await input.inputValue(), 'e cqvf');
+  assert.deepEqual(await controls(), before, 'Chat consumes hotkeys on the active turn');
+
+  const greeting = '准备好了吗？';
+  await input.fill(greeting);
+  await input.press('Enter');
+  await guest.locator('#chat-unread').waitFor();
+  assert.equal(await guest.locator('#chat-unread').innerText(), '1');
+  const rateLimit = delay(410); // Measured from delivery, past the relay's 400 ms limit.
+  await guest.locator('#btn-chat').click();
+  assert.ok(await guest.locator('#chat-unread').isHidden());
+  assert.equal(await guest.locator('#chat-feed .chat-text').innerText(), greeting);
+  await guest.locator('#chat-input').fill('准备好了，开球吧！');
+  await guest.locator('#btn-chat-send').click();
+  await host.getByText('准备好了，开球吧！', { exact: true }).waitFor();
+  const phrases = host.locator('#chat-phrases button');
+  assert.equal(await phrases.count(), 5);
+  await Promise.all([rateLimit, host.clock.fastForward(500)]);
+  await phrases.filter({ hasText: '手下留情' }).click();
+  await guest.locator('#chat-feed').getByText('手下留情').waitFor();
+  const messages = await guest.evaluate(() => window.__game.getChatMessages());
+  assert.deepEqual(messages.map(m => [m.nickname, m.text]), [
+    ['Alex', greeting], ['Jo', '准备好了，开球吧！'], ['Alex', '手下留情'],
+  ]);
+  assert.equal(messages[2].quickPhraseId, 'go_easy');
+  assert.deepEqual(frames.filter(m => m.type === 'chat').map(m => m.message), messages);
+  assert.deepEqual(await guest.locator('#chat-feed .chat-text').allInnerTexts(), messages.map(m => m.text));
+  assert.ok(await guest.locator('#chat-panel').isVisible());
+  await capture(guest, 'online_chat');
+  await Promise.all([host, guest].map(page => page.locator('#btn-chat-close').click()));
+}
+
+async function checkLeaderboard(page, players) {
+  const { awarded, profile } = await page.evaluate(async () => {
+    const { apiReportMatch } = await import('/js/net.js');
+    return apiReportMatch(window.__game.getProfile().token, { mode: 'online', won: true, maxStreak: 3 });
+  });
+  assert.ok(awarded > 0);
+  // Daily rewards are local. The leaderboard reports server match points only.
+  assert.ok(profile.points > awarded);
+  assert.equal(profile.id, players[0].id);
+  assert.equal(profile.games, players[0].games + 1);
+  assert.equal(profile.wins, players[0].wins + 1);
+  const [response] = await Promise.all([
+    page.waitForResponse('**/api/leaderboard'),
+    page.locator('#btn-leaderboard').click(),
+  ]);
+  const { leaderboard } = await response.json();
+  assert.deepEqual(leaderboard.map(p => p.username), players.map(p => p.username));
+  assert.equal(leaderboard[0].points, profile.points);
+  assert.equal(leaderboard[0].rank, 1);
+  const rows = page.locator('#leaderboard-rows tr');
+  await rows.nth(1).waitFor();
+  assert.ok(await page.locator('#leaderboard-modal').isVisible());
+  assert.equal(await page.locator('#leaderboard-status').textContent(), '');
+  assert.deepEqual(await rows.first().locator('td').allTextContents(), [
+    '🥇', profile.avatar + ' ' + profile.nickname, profile.tier, String(profile.points), '100%', '0',
+  ]);
+  // The dialogs are mutually exclusive. Save their actual centered screenshots
+  // side by side at native scale, without modifying the game's layout.
+  const clip = { x: desktop.width / 4, y: 0, width: desktop.width / 2, height: desktop.height };
+  const board = await page.screenshot({ clip });
+  await page.locator('#btn-leaderboard-close').click();
+  await page.locator('#btn-account').click();
+  const account = await page.screenshot({ clip });
+  const png = await page.evaluate(async images => {
+    const canvas = document.createElement('canvas');
+    canvas.width = innerWidth;
+    canvas.height = innerHeight;
+    for (const [i, src] of images.entries()) {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + src;
+      await image.decode();
+      canvas.getContext('2d').drawImage(image, i * image.width, 0);
+    }
+    return canvas.toDataURL().split(',')[1];
+  }, [account, board].map(image => image.toString('base64')));
+  fs.writeFileSync(path.join(import.meta.dirname, 'v6_account_leaderboard.png'), png, 'base64');
+  console.log('Captured account_leaderboard');
+}
+
+async function checkOnline(host, guest, players) {
   function observeFrames(page) {
     const frames = [];
     page.on('websocket', socket => {
@@ -182,31 +411,52 @@ async function checkOnline() {
   }
   const hostFrames = observeFrames(host), guestFrames = observeFrames(guest);
 
-  await load(host, 'host');
+  const tabs = [host, guest];
+
+  assert.notEqual(players[0].id, players[1].id);
+  await host.bringToFront();
   await host.locator('#btn-online').click();
-  await host.locator('#online-name').fill('Alex');
   await host.locator('#btn-create-room').click();
-  await host.waitForFunction(() => window.__game.getOnlineState().role === 'player1');
+  await host.waitForFunction(() => window.__game.getOnlineState().role === 'player1', null, { polling: 50 });
   const code = await host.locator('#room-code').textContent();
   assert.match(code, /^[A-Z0-9]{4}$/);
   const invite = await host.locator('#room-url').inputValue();
   assert.equal(invite, `${baseUrl}?room=${code}`);
-  await load(guest, 'guest', invite);
-
-  const tabs = [host, guest];
+  // Keep the mobile player's login across the invite navigation. Exercise
+  // both ends of the live game at the desktop viewport.
+  await guest.setViewportSize(desktop);
+  const [me] = await Promise.all([guest.waitForResponse('**/api/auth/me'), load(guest, invite)]);
+  assert.ok(me.ok());
+  assert.equal(await guest.evaluate(() => window.__game.getProfile().points), 50, 'No second daily bonus');
   await Promise.all(tabs.map(async (page, i) => {
     await page.waitForFunction(({ code, role }) => {
       const room = window.__game.getOnlineState();
       return room.connected && room.status === 'connected' && room.roomId === code &&
         room.role === role && room.activeTurn === 0 && !room.aiBackfill &&
         room.players.player1?.connected && room.players.player2?.connected &&
-        window.__game.getState().currentPlayer === 1 &&
-        document.querySelector('#btn-shoot').disabled === (role === 'player2');
-    }, { code, role: 'player' + (i + 1) });
+        window.__game.getState().currentPlayer === 1;
+    }, { code, role: 'player' + (i + 1) }, { polling: 50 });
+    // Controls pick up turn ownership on the first frame after room_state.
+    await page.clock.fastForward(150);
+    assert.equal(await page.locator('#btn-shoot').isDisabled(), i === 1);
     assert.ok(await page.locator('#room-pill').isVisible());
     assert.equal(await page.locator('#room-code').textContent(), code);
   }));
+  for (const frames of [hostFrames, guestFrames]) {
+    const state = frames.findLast(m => m.type === 'room_state' && m.roomId === code);
+    for (const [i, profile] of players.entries()) {
+      const { username, name, avatar, points, tier } = state.players['player' + (i + 1)];
+      assert.deepEqual({ username, name, avatar, points, tier }, {
+        username: profile.username, name: profile.nickname, avatar: profile.avatar,
+        points: profile.points, tier: profile.tier.label,
+      });
+    }
+  }
   console.log('Connected two players in room', code);
+  await checkChat(host, guest, guestFrames);
+  await checkLeaderboard(host, players);
+  await host.locator('#btn-account-close').click();
+  await Promise.all(tabs.map(page => page.clock.resume()));
   await host.bringToFront();
   await host.mouse.move(700, 300);
   await host.mouse.down();
@@ -222,7 +472,6 @@ async function checkOnline() {
   }, angle);
   assert.ok(guestFrames.some(m => m.type === 'aim_sync' && m.fromRole === 'player1' &&
     m.elevationDeg === 25 && Math.abs(m.angle - angle) < 0.015), 'Guest received host aim');
-  await capture(host, 'online_lobby');
 
   // A soft miss hands the cue ball to player two without relying on a random break.
   assert.equal(await guest.evaluate(() => window.__game.shoot(0, 0.05)), false, 'Inactive player cannot shoot');
@@ -253,7 +502,7 @@ async function checkOnline() {
   assert.ok(hostFrames.some(m => m.type === 'aim_sync' && m.fromRole === 'player2' &&
     m.elevationDeg === 5), 'Host received guest aim');
   console.log('WebSocket aim, shot, turn change, placement and reverse aim passed');
-  await context.close();
+  await Promise.all(tabs.map(page => page.close()));
 }
 
 try {
@@ -267,9 +516,12 @@ try {
       '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required',
     ],
   });
-  await checkDesktop();
-  await checkMobile();
-  await checkOnline();
+  await startRelay();
+  const host = await newPlayer('desktop', { viewport: desktop, permissions: ['clipboard-write'] });
+  const alex = await checkDesktop(host);
+  const guest = await newPlayer('mobile', { viewport: mobile, hasTouch: true, isMobile: true });
+  const jo = await checkMobile(guest);
+  await checkOnline(host, guest, [alex, jo]);
 } catch (error) {
   errors.push(error.stack || String(error));
 } finally {
@@ -283,6 +535,7 @@ try {
       relay.kill();
       await stopped;
     }
+    if (accountsDir) fs.rmSync(accountsDir, { recursive: true, force: true });
   }
 }
 console.log(`ERRORS: ${errors.length}`);

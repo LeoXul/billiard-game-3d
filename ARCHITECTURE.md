@@ -1,167 +1,90 @@
-# 技术架构与模块实现（ARCHITECTURE.md）
+# 3D 台球俱乐部 v6 技术架构
 
-## 1. 整体架构
+浏览器负责物理模拟、判罚、渲染和回放。联机服务通过 WebSocket 同步房间，通过 HTTP API 管理账号、积分和排行榜。本地 Node.js 服务与 Cloudflare Worker 复用同一套房间和账号逻辑。启动和部署步骤见 [README](README.md)。
 
-本项目采用纯前端原生 ES Modules 架构，所有运行依赖均本地内置在 `vendor/` 目录中，无需构建步骤或外网访问：
-
-- **渲染、灯光、材质与手部层（`js/table.js` + `js/textures.js` + `js/hands.js`）**：
-  - 使用 Three.js `ACESFilmicToneMapping` + `PCFShadowMap`，由 `createBilliardStudioEnv` 生成包含 3 盏 4200K 顶灯面板、琥珀吧台背光、壁灯及台呢/胡桃木漫反射的 PMREM 环境贴图，配合 3 盏自适应缩放的 `SpotLight`、`2048×2048` 阴影 `keyLight`、`warmRim`、`coolFill` 以及聚光灯决胜专用 `clutchSpot` 形成层次照明。
-  - **动态 9 尺 / 12 尺锦标赛球台重建（`setVariant`）**：`rebuildTableForSpec` 依据 `getVariantSpec(variant)` 实时重建台板、6 个精确袋口、K66/L77 库边、12 个斜角或圆角袋角（`knuckleR`）、外框、木裙、桌面标记（WPA 开球线 vs WPBSA 开球线 + D 区 + 6 彩球点位）、桌腿（8 球 4 根胡桃木方柱腿 vs 斯诺克 8 根车旋桃花心木腿）以及按球台比例缩放的 3 罩吊灯，并同步调用 `barScene.setTableBounds` 通知酒吧场景更新净空范围。
-  - **绒毛感精纺台呢与巧粉粒子**：`createClothTextures` 程序化生成含 2800（8 球 Simonis 860）/ 3200（斯诺克 Strachan 6811）根无缝缠绕羊毛微纤维场、斜纹、凹凸/法线与粗糙度贴图；台面采用 `MeshPhysicalMaterial` 展现掠射绒面质感。球台对角木框上放置两块 3D 蓝色巧粉块（`createChalkCubeTextures`）及粉末污迹（`createChalkSmudgeTexture`）；`triggerChalkDust` 驱动最多 36 枚 `Sprite` 蓝色巧粉粒子飘散与沉降。
-  - **聚光灯决胜模式（`setSpotlightMode`）**：当 `rules.isClutchMoment` 触发时平滑压暗房间环境光与酒吧舞池光（`barScene.setSpotlightDim`），背景过渡至深色，开启顶置暖色聚光灯与体积光锥聚焦决胜目标球。
-  - **3D 关节双手（`js/hands.js`）**：`createPlayerHands` 构建带三节指骨、指甲、白色衬衫袖口、黄铜袖扣与深色西装袖管的左手架杆手与右手握杆手。`updateHands` 每帧将架杆手定位于母球后 `0.22–0.28 m` 并随近库距离平滑抬升适配库顶（`railBlend`），第一人称与瞄准视角下微调偏移以确保永不遮挡视线与母球，第一人称自动隐藏右手；`chalkingProgress`（`0→1`）期间驱动左手持巧粉块抬起并旋转擦抹皮头。
-  - **清漆高光球体与双球池**：预构建 16 球（57.15 mm）与 22 球（52.5 mm）两个球池，球体使用 `MeshPhysicalMaterial`（`clearcoat: 1.0`、`clearcoatRoughness: 0.045`、`roughness: 0.10`、`ior: 1.54`）。
-  - **5 款 3D 球杆与引导线**：`setCueStyle` 动态切换枫木、白蜡木与碳纤维编织纹理及先角材质；`updateAim` 按球杆的 `aimLength`、`deflectionLength`、`tangentLength` 缩放引导线。
-
-- **酒吧厅与动态互动事件层（`js/bar_scene.js` + `js/events.js`）**：
-  - `createBarScene` 构建 `13.6 m × 12.4 m`（`ROOM_HALF_X = 6.8, ROOM_HALF_Z = 6.2`）美式台球酒吧厅，所有吧台、高脚凳、卡座、酒桌、东南角发光舞池地板与光束及巡游路径点均严格约束在 12 尺斯诺克安全净空包络（`|x| >= halfW + 3.25` 或 `|z| >= halfH + 2.35`）之外，杜绝穿模与重叠。
-  - 场景内共配置 **7 名性格与服饰各异的客人**（4 名着连衣裙/高跟鞋女客、2 名男客及 1 名专属西装红领带 AI 对手 NPC **Victor**），每个角色向事件系统暴露 `mood`、`lookTarget`、`moodTimer`、`actionTag`、`isFemale`、`isOpponent` 等状态。
-  - `createBarEvents` 驱动实时互动：击球后 `onShotResult` 根据进球、绝杀、犯规、呲杆或颤袋（`isJawRattle`）让周围客人转向球台欢呼鼓掌或摇头叹息；`triggerDanceEasterEgg` 挑选中近舞池的女客进行 `7.5–9.7 s` 爵士舞表演并脉冲点亮舞池灯光；`triggerOpponentDistraction` 控制 AI 对手走到玩家余光方向做挥手、伸展、看手机等干扰动作并弹出气泡；`triggerEmote` 响应 4 种快捷表情互动。
-
-- **物理层（`js/physics.js`）**：
-  - 零 DOM 依赖的 480 Hz（`DT = 1/480`）固定步长解析 CCD 求解器，通过 `buildTable(spec)` 动态支持 WPA 9 尺 8 球与 WPBSA 12 尺斯诺克双规格球台、圆角袋角 `knuckleR`、速度相关 K66/L77 弹性恢复系数及 Strachan 6811 沿 `+X` 方向台呢顺逆毛偏置（`napBias`）。
-  - **颤袋事件**：`resolve` 向 `onEvent` 透传 `jaw: Boolean(jaw)`，且袋角碰撞恢复系数为直库边的 `0.88×`。
-  - **侧塞偏移与呲杆**：`shootCueBall(angleRad, speed, spinX, spinY, options)` 按 `effectiveAngle = angleRad - spinX * squirt * min(1, speed / 4.5)` 计算侧塞出杆偏移；当 `forceMiscue` 或 `chalkLevel < 0.25 && (hypot(spinX, spinY) > 0.26 || speed > 3.1)` 时触发概率呲杆，速度衰减至 `0.28–0.45×` 并施加 `±(0.14–0.28) rad` 随机偏角与乱序旋转。
-  - **自定义局面与滚动遥测**：提供 `resetRack(variant, seed)`、`loadCustomState(variant, ballList)`、`exportState()`、`getTableSpec()` 及 `getRollingSpeedSum()`（返回所有运动球线速度之和与顺逆毛投影 `napDir`）。
-
-- **规则、4 档 AI 与残局挑战层（`js/rules.js` + `js/config.js`）**：
-  - `config.js` 定义两套官方规格、`CUES` 的 `squirt` 与 `chalkRetention`、基于 Mulberry32 的 `getInitialRackPositions(variant, seed)`（`seed !== null` 时在摆球对角线施加 `0..0.6 mm` 即 `±0.3 mm` 可复现微扰）、4 个 `CHALLENGE_PRESETS` 及 URL-safe Base64 `encodeChallenge` / `decodeChallenge`。
-  - `rules.js` 实现双规则状态机，新增 `challengeOpening` 自动识别残局预设的初始合法目标球，新增 `isClutchMoment(ballStates)` 判定 8 球黑 8 时刻或斯诺克粉/黑球阶段；`computeAIShot` 依据 `physics.getTableSpec()` 适应 9 尺/12 尺尺寸与斯诺克圆角袋口净空。
-
-- **交互、生理呼吸与相机层（`js/controls.js`）**：
-  - 统一键鼠与触控输入，支持 `fpv` / `aim` / `top` / `free` 4 种视角，并在 `updateCamera` 中按 `halfW / 1.27` 缩放 9 尺与 12 尺第一人称视点距离。
-  - **生理呼吸、心率与缺氧抖动**：`updateBreath` 实现 4.8 秒非对称呼吸周期（1.6 秒吸气、2.6 秒呼气、0.6 秒静息）、5 组多频 `1/f` 漂移、微颤与实时心率（`68–118 BPM`），支持 `setExternalStress` 叠加事件压力。按住 `Shift` 或 `#btn-focus` 在 `0–2.4 s` 内抑制 82% 晃动，超过 `2.4 s` 后触发 `hypoxia01`（`smoothstep(holdTime, 2.4, 3.65)`）导致晃动倍率飙升与心跳加速。
-  - **打巧粉与击球反馈**：`C` 键或 `#btn-chalk` 触发 0.95 秒擦粉动画并在 `0.47 s` 发射巧粉尘粒；击球瞬间触发 120 ms FOV 回弹（`+1.8° × power01`），强力开球（`isBreak && power01 >= 0.78 && !miscue`）触发 45 ms `hitStop` 定帧；仅**新手（rookie）**难度下引导线自动补偿侧塞 `squirt`。
-
-- **主循环、社交互动与 PES 回放层（`js/app.js`）**：
-  - 维护每位玩家的巧粉余量与单杆耗粉、同步生理与热度 HUD、监听 `?challenge=` 启动参数与残局弹窗、派发舞池彩蛋/AI 对手干扰/快捷表情气泡、在 `hit()` 中触发移动端 `navigator.vibrate`，并在 `window.__game` 暴露完整自动化接口。
-  - 保持 60 Hz 快照采样与隔离回放池，支持高光自动触发 `0.35×` 袋口低角度特写慢动作回放与 `Space` / `Esc` 跳过。
-
-- **声景合成层（`js/audio.js`）**：
-  - 零外部音频文件，基于 Web Audio `DynamicsCompressorNode` 合成击球、限流撞球、库边闷响、袋口落袋，以及 v4 新增的 **颤袋声（`playJawRattle`）**、**连续台呢滚动底噪（`updateRollingSound`）**、**擦巧粉声（`playChalkRub`）**、**呲杆声（`playMiscue`）**、**人群欢呼/叹息（`playCrowdCheer` / `playCrowdGroan`）**、**心跳脉冲（`playHeartbeat`）** 与 **表情气泡音（`playEmotePop`）**。
-
----
-
-## 2. 模块接口数据流
+## 模块与数据流
 
 ```text
-index.html (importmap + HUD + 巧粉/BPM/热度/表情/残局弹窗/选杆/回放浮层)
-  └── js/app.js (主循环、60 Hz 回放、巧粉/生理/热度/聚光灯/挑战码调度、window.__game)
-        ├── js/config.js      (WPA 9尺/WPBSA 12尺规格、4 档 AI、5 杆配置、种子摆球、4 残局与挑战码编解码)
-        ├── js/physics.js     (480 Hz 解析 CCD、动态双规格、jaw 颤袋事件、squirt/miscue、滚动速度遥测)
-        ├── js/rules.js       (8 球 & 斯诺克双状态机、残局开局识别、isClutchMoment、4 档 computeAIShot)
-        ├── js/table.js       (动态 9尺/12尺 3D 重建、巧粉块与粉尘粒子、聚光灯模式、双球池、5 杆与引导线)
-        │     ├── js/textures.js  (绒毛台呢、球面、木纹/碳纤维、巧粉块/粉尘/污迹、3 罩顶灯 PMREM 环境)
-        │     ├── js/hands.js     (3D 关节左手架杆手与右手握杆手、自适应库边与擦粉动画)
-        │     ├── js/bar_scene.js (12 尺净空酒吧厅、舞池灯光、调酒师与 7 名巡游客人含 AI 对手)
-        │     └── js/events.js    (人群欢呼/叹息、舞池跳舞彩蛋、AI 对手干扰与 Live Lounge 表情系统)
-        ├── js/controls.js    (键鼠/触控、4.8s 呼吸/BPM/缺氧抖动、打巧粉、FOV/定帧反馈、4 视角与手部同步)
-        └── js/audio.js       (Web Audio 撞球/碰库/颤袋/持续滚动底噪/擦粉/呲杆/人群/心跳/表情音效)
+index.html + styles.css
+└── js/app.js                 主循环、HUD、回放与结算
+    ├── config.js             球台、球杆、难度、挑战、段位与成就
+    ├── controls.js           键鼠、触控、陀螺仪、呼吸与相机
+    ├── physics.js → rules.js 碰撞与击球记录 → 判罚、换手、AI 决策
+    ├── table.js              球台、球杆、引导线与灯光
+    │   └── textures.js / hands.js / bar_scene.js / events.js
+    ├── audio.js              Web Audio 采样、合成音效与背景音乐
+    ├── profile.js            个人档案、本机奖励与对局上报
+    └── net.js                WebSocket 房间与账号 REST 客户端
 ```
 
----
+`index.html` 用 import map 加载 `vendor/` 中的依赖。另有一项跨目录依赖，`js/profile.js` 从 `worker/src/accounts.js` 导入 `computeMatchAward`，供离线结算使用。部署静态站点时须保留该模块的相对路径。
 
-## 3. 多 Agent 并行开发与版本演进记录
+## 一杆球的生命周期
 
-### 3.1 v1 / v2 三路并行开发与真实性升级
+1. **瞄准与出杆**。变更项目时，`getVariantSpec` 为物理、渲染和 AI 提供一致的 9 尺或 12 尺球台参数。`controls.js` 综合方向、力度、加塞、仰角、球杆和呼吸晃动，调用 `raycastAim` 预测路线。仅新手难度的引导线补偿侧塞偏移。出杆前 `app.js` 保存球位和合法目标球。
+2. **物理模拟**。`physics.js` 以 480 Hz 固定步长执行解析连续碰撞检测（CCD）。`shootCueBall` 处理侧塞偏移和呲杆风险。仰角超过 5° 配合侧塞可形成弧线，达到 30° 且击球点和力度满足条件时可起跳。酒瓶碰撞会派发 `bottle_hit`，跳过障碍则按离台高度判定净空。
+3. **判罚与变体**。球停后，`finishShot` 将首碰、落袋、碰库、母球落袋等记录传给 `rules.evaluateShot`，处理分组、得分、犯规、换手和彩球复位。派对模式每 3 杆抽一张单杆效果卡。`computeAIShot` 和 `computeSpectatorAssistShot` 分别生成电脑与观众代打方案。
+4. **回放与演出**。`app.js` 以 60 Hz 记录最近一杆，回放时向独立球池插值，保留实时球位。单机高光触发 0.35× 袋口特写。若同时触发庆祝，先播放回放，待庆祝结束再显示局末战绩卡。
 
-早期通过 `SPEC.md` 划分文件所有权，由 `codex1`（`physics.js`、`rules.js`）、`codex2`（`controls.js`、`audio.js`、`app.js`）与 `agy`（`textures.js`、`table.js`、`index.html`、`styles.css`）并行完成基础架构，并在 v2 以 480 Hz 解析 CCD 物理求解器替换通用刚体碰撞，补齐 12 斜角袋口、12 圆角袋角、K66 绿呢库边与 Web Audio 程序化音效。
+残局通过 `encodeChallenge` / `decodeChallenge` 将项目、球位、可选摆球种子和酒瓶障碍编码到 `?challenge=`。加载后由 `challengeOpening` 根据剩余球识别初始目标。
 
-### 3.2 v3 沉浸感与玩法扩展
+## 角色、镜头与音效
 
-- 新增 `fpv` 第一人称俯身视角、基础呼吸手抖与 3 秒屏息稳杆；
-- 扩展完整斯诺克模式与 4 档 AI；
-- 新增 5 款差异化球杆与 PES 风格 `0.35×` 袋口慢动作回放；
-- 新增 `js/bar_scene.js` 酒吧厅、微纤维台呢 `sheen` 及 `clearcoat: 1.0` 清漆球体。
+- **酒吧角色**。`js/bar_scene.js` 用 `THREE.LatheGeometry` 旋转截面生成沙漏形躯干和不同裙型，再调整顶点塑造衣褶与轮廓。渐细的曲线发束配合发丝纹理形成发型。`js/textures.js` 的 `createPatronFaceTexture` 在 1024 × 512 Canvas 上绘制五官、肤色与阴影。
+- **庆祝特写**。`triggerWomanCelebration` 调度角色走位、暖色补光和背景客人避让。`getCelebrationFocus` 提供机位与注视点，`app.js` 在 4.5 秒内平滑切入并返回当前游戏视角，期间隐藏球杆和手部，避免遮脸。
+- **玩家手臂**。`js/hands.js` 以腕部为支点，将手腕、衬衫袖口、锥形前臂袖管、圆润肘关节和上臂袖管连续衔接。手臂跟随架杆高度和握杆角度变化，在自由环绕（`free`）下保持完整，第一人称下收起可能挡住视线的部分。
+- **场景反馈**。`js/events.js` 调度客人反应、舞池、干扰与快捷表情。`js/audio.js` 混合 `assets/audio/` 的 13 份本地 MP3（含 3 首爵士 BGM）与程序化音效，并在决胜和回放时降低背景音量。
 
-### 3.3 v4 四路并行开发分工记录（依据 `CONTRACT.md`）
+## 账号、积分与存储
 
-| Track | 负责文件 | 核心交付 |
+`js/net.js` 解析服务地址。本地默认使用 8767 端口，线上默认同源。`?ws=` 可覆盖 WebSocket 地址，HTTP API 优先使用 `?api=`，其次从指定的 WebSocket 地址推导服务源。
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/auth/guest` | 创建游客，返回令牌与公开档案。 |
+| `POST /api/auth/register` | 注册账号。携带有效游客 Bearer 令牌时原地升级，保留 ID、令牌、积分和战绩。 |
+| `POST /api/auth/login` | 按用户名查找账号，以该账号的随机盐和 SHA-256 摘要校验密码，签发新令牌。 |
+| `GET /api/auth/me` | 凭 Bearer 令牌恢复档案。 |
+| `POST /api/match/report` | 凭 Bearer 令牌上报赛果，更新积分、胜负场次、最高单杆及成就记录。 |
+| `GET /api/leaderboard` | 返回注册账号 Top 20，按积分、胜场降序排列，再按创建时间和用户名升序打破平局。 |
+
+`worker/src/accounts.js` 中的 `AccountsCore` 串行处理数据变更。保存方式由运行环境注入。
+
+| 环境 | 房间与账号存储 |
+| --- | --- |
+| Cloudflare | `worker/src/index.js` 将房间按 4 位房间码路由到 `ROOM`。所有 `/api/*` 请求进入 `ACCOUNTS` 绑定的全局 `Accounts` Durable Object，数据写入 `state.storage` 的 `data` 键。`worker/wrangler.toml` 的迁移 `v2` 新增该类。 |
+| 本地 Node.js | `server/local_ws_server.mjs` 在内存中管理房间，账号先写临时文件再重命名为 `server/data/accounts.json`。可用 `ACCOUNTS_DATA_FILE` 指向静态目录之外的私有路径。 |
+
+### 生涯与积分口径
+
+- `js/profile.js` 将会话、档案快照和本机进度保存到 `localStorage` 的 `billiard.profile.v6`。初始化时按本地日期自动签到，同一浏览器存档每天奖励一次 **+50 分**。网络中断时保留缓存，令牌校验返回 401 时重置为游客。
+- `js/config.js` 定义 **12 项成就**。`evaluateShotAchievements` 检查 11 项击球成就并去重，`recordMatchResult` 单独处理联机首胜，将该奖励计入赛果。结算上报失败时用相同的 `computeMatchAward` 公式在本机计分。
+- 常规对局按胜、平、负分别取 30、12、5 分基础分，再应用模式与难度系数、连进、最高单杆及花式奖励。个人面板合并服务端积分和本机增量，排行榜仅读取服务端积分。
+- 前端 `RANK_TIERS` 与服务端 `TIERS` 使用相同的六档积分下限，从青铜 0 → 白银 300 → 黄金 700 → 铂金 1300 → 钻石 2100 → 147宗师 3200。
+
+## 房间同步与实时聊天
+
+两种服务端均复用 `worker/src/room.js`。客户端通过 `/ws?room=new` 建房，通过 `/ws?room=XXXX` 或 `/room/XXXX` 加入。发送 `join` 后，`room_state` 返回球手或观众身份、席位、排队信息与聊天记录。新加入者可凭最近的 `lastShotResult` 恢复球局。
+
+- **对局同步**。`js/net.js` 将 `aim_sync` 节流到每 100 毫秒最多一次。`shot_commit` 让其他客户端模拟出杆，击球端完成判罚后发送 `shot_result`，用球位、规则快照和下一回合校准各端。掉线或快速匹配超时可触发 `ai_takeover`。
+- **聊天**。球手与观众均可发送 `chat`。客户端与房间端过滤控制字符和尖括号、去除首尾空白、截至 160 字符并拒绝空消息。房间端按连接限制为每 400 毫秒最多一条，广播消息并在内存中保留最近 30 条。客户端按消息 ID 去重，以 `textContent` 显示文本。`QUICK_CHAT_PHRASES` 提供 5 条快捷短语。
+- **输入保护**。`controls.js` 和 `app.js` 共用 `editingField` 检查表单焦点、可编辑区域和输入法组合状态，避免聊天或填写账号时误触蓄力、出杆、瞄准及全屏快捷键。
+
+## 偏差分析与局末战绩
+
+本地玩家未合法进球时，`trackShot` 跳过完整开球，用出杆前的球位调用 `js/rules.js` 的 `analyzeShotDeviation`。它沿目标球至袋口的反方向退一个球径，得到碰撞时理想的母球中心（假想球）。在可正向碰撞的合法候选中，选择与出杆方向夹角最小且偏差不超过 35° 的路线。该几何估算未检查路径遮挡或旋转影响。
+
+没有候选时不提示。否则 `reviewMiss` 显示偏向与角度，点击 `#btn-ideal-line` 可查看 2.4 秒的虚线和假想球。`finishMatch` 每局只结算一次，观众和恢复的终局跳过上报。`renderScorecard` 展示命中率（合法进球杆数占出杆数的比例）、最高连进、最高单杆、积分与段位进度，并支持复制战绩。
+
+## 移动瞄准与全屏
+
+- `#btn-gyro` 在点击时检测 `DeviceOrientationEvent`，iOS 按需调用 `requestPermission()`。授权后，`controls.js` 依据屏幕方向换算相对姿态，应用 0.45° 死区、±5° 偏移上限与 `THREE.MathUtils.damp` 低通滤波。`#btn-gyro-recenter` 以当前姿势重新校准。拒绝授权或 3.5 秒内未收到采样时保留拖动瞄准。
+- `#btn-fullscreen` 与 `F` 共用 `setupFullscreen` 中的切换逻辑。优先调用标准或 WebKit 全屏 API。iOS 等环境不支持、拒绝或未响应请求时，根元素启用 `.pseudo-fullscreen`，用 `100dvh` 适配可视高度。切换后同步按钮状态并重新计算取景。
+
+## v6 发布验收
+
+| 脚本 | 覆盖范围 | 结果 |
 | --- | --- | --- |
-| **Track 1 (codex1)** | `js/config.js`、`js/physics.js`、`js/rules.js`、`verify/physics_test.mjs` | WPA 9 尺 / WPBSA 12 尺官方参数、`squirt` / `chalkRetention`、种子摆球与 `?challenge=` 编解码、4 残局预设、`jaw` 颤袋事件、呲杆物理、`getRollingSpeedSum`、`isClutchMoment` 与双规格 AI |
-| **Track 2 (codex2)** | `js/controls.js`、`js/audio.js`、`js/app.js`、`index.html`、`styles.css` | 非对称生理呼吸/心率/缺氧抖动、擦巧粉交互与损耗、FOV 回弹与开球定帧、颤袋/滚动/擦粉/呲杆/人群/心跳/表情音效、聚光灯与热度 HUD、残局弹窗与移动端震动 |
-| **Track 3 (agy)** | `js/table.js`、`js/textures.js`、`js/hands.js` | 动态 9 尺/12 尺 3D 球台与 3 罩吊灯重建、3D 关节架杆手与握杆手（`hands.js`）、物理巧粉块与漂浮粉尘粒子、聚光灯决胜灯光系统 |
-| **Track 4 (codebuddy)** | `js/bar_scene.js`、`js/events.js` | 12 尺斯诺克净空扩容与防重叠校验、7 名高精度客人含 AI 对手 NPC、舞池光效与 `events.js` 人群反应/跳舞彩蛋/视野干扰/表情系统 |
-
----
-
-## 4. 自动化验收脚本（`verify/`）
-
-- **`verify/physics_test.mjs`**：Node 端物理与规则纯数值单元测试（覆盖官方球台规格、种子摆球与挑战码编解码、顺逆毛台呢、库边与圆角袋角反弹、定杆/跟杆/拉杆、加塞偏转与呲杆、抬杆弧线球与跳球、酒瓶碰撞/净空跳过/犯规、超级弹库、5 张派对卡与黄金袋、70/30 观众代打、斯诺克彩球复位、4 档 AI 行为及完整 AI 模拟对局）。
-- **`verify/test.mjs`**：基于 Playwright + 无头 Chrome（SwiftShader WebGL）的端到端验收脚本，覆盖桌面端（`1280×720`）、移动端（`390×844`）及本地双标签页 WebSocket 联机测试（自动启动静态服务与 `server/local_ws_server.mjs`，校验采样音频解码、9 尺/12 尺球台切换、抬杆仰角、酒瓶花式挑战与派对抽卡、女客 3D 庆祝特写、联机建房/邀请加入/瞄准同步/出杆换手/自由摆球反向同步，并输出 `verify/v5_*.png`）。
-
----
-
-## 5. Claude Opus 审计核对与后续社交传播路线图
-
-依据 `/tmp/billiard-v4/opus_audit.md` 逐项核对当前代码实现状态（严格区分**已实现**与**未来计划**）：
-
-### 5.1 审计 Part A：手感与操作升级核对
-
-| 编号 | 审计建议 | 实现状态 | 代码依据 |
-| --- | --- | --- | --- |
-| **A1** | 击球冲击与声景（`jaw` 颤袋声+人群反应、连续滚动音+顺逆毛滤波、`navigator.vibrate`、FOV 回弹+开球定帧） | **已实现** | `physics.js`（`resolve` 透传 `jaw`）、`audio.js`（`playJawRattle`、`updateRollingSound`）、`app.js`（`impact`、`reactToShot`、`hit` 内 `navigator.vibrate`）、`events.js`（`onShotResult` 处理 `isJawRattle`）、`controls.js`（`contact` 设置 `kick = 0.12` 与 `hitStop = 0.045`、`updateFov`）。 |
-| **A2** | 开球摆球可复现的微小随机（`±0.3 mm` 间隙 + `seed` 写入 `?challenge=`） | **底层已实现，正常对局默认未传种子** | `config.js`（`getInitialRackPositions` 实现 `rackRandom(seed)` 与 `0.0006 * random()` 微扰；`encodeChallenge`/`decodeChallenge` 携带 `seed`）、`physics.js`（`resetRack(variant, seed)`）；但 `app.js` 中 `reset()` 调用 `physics.resetRack(variant)` 未传随机种子（`seed` 默认 `null`）。 |
-| **A3** | 加塞导致的母球偏移（`squirt`）与弧线（swerve），仅新手瞄准线补偿 | **部分实现（偏移已实现，弧线未实现）** | `config.js`（`CUES` 配置 `squirt`）、`physics.js`（`shootCueBall` 计算 `effectiveAngle = angleRad - spinX * squirt * min(1, speed / 4.5)`）、`controls.js`（仅 `rookie` 难度在引导线补偿 `squirt`）；`advanceCloth` 与 `shootCueBall` 未建模抬杆角度引起的横向弧线（swerve）。 |
-| **A4** | 推杆手势出力（第一人称按住后拉再前推，横向偏差叠加到 `swayYaw`） | **未实现** | `controls.js`（`move`、`fire`）仍使用力度条拖拽或空格蓄力，无推杆速度与手势横向偏差联动逻辑。 |
-| **A5** | 打丢后的“差之毫厘”复盘（反推理想击球点、偏薄/力度偏差提示与回放理想线） | **未实现** | `app.js`（`finishShot`、`frameReplay`）仅做高光判定、人群反应与实际快照回放，无理想击球点反推与偏差提示。 |
-
-### 5.2 审计 Part B：线上多人与病毒式社交传播路线图（均为未来计划）
-
-所有 Part B 项目建立在当前物理引擎 `DT = 1/480`、步进无随机数的确定性基础之上，当前仓库均**尚未实现**：
-
-| 编号 | 规划阶段 | 特性名称 | 核心设计与依赖基础 |
-| --- | --- | --- | --- |
-| **B1** | **v4.1（零服务器）** | 幽灵杆 H-O-R-S-E 异步挑战 | 复用已实现的 `?challenge=` 编解码与 `app.js` 的 `interpolate` 轨迹插值，将单杆参数（`seed`、局面、角度、力度、加塞、球杆）编码进 URL，以半透明幽灵母球重放对手击球供好友复刻与转发；需先做跨浏览器浮点一致性验证与输入参数量化取整。 |
-| **B4** | **v4.1（零服务器）** | 一键高光竖屏短片，片尾即邀请 | 在已实现的 PES 慢动作回放期间利用 `MediaRecorder`（`canvas.captureStream`）录制 9:16 竖屏短片，叠加 `classifyHighlight` 标签、切角、距离及 `controls.getBioState().bpm` 字幕，并在片尾生成二维码或 `?challenge=` 挑战链接。 |
-| **B2** | **v5（实时联网）** | 酒吧观战厅：在台边压一枚硬币排队 | 将 `bar_scene.js` 扩展为多台好友实时对局大厅，仅同步击球参数本地重算；支持第一人称走到台边观战、表情驱动角色动作与「压硬币上桌」排队守擂机制。 |
-| **B3** | **v5（实时联网）** | 酒水押注副局与派对规则 | 观众使用虚拟酒水券预测单杆结果、输家 NPC 端酒至赢家台边；结合现有 `controls.js` 呼吸晃动与引导线机制扩展「醉拳局」「闭眼局」「左手局」等派对规则。 |
-| **B5** | **v5（账号与联赛）** | 我的酒吧：守擂和名人墙 | 玩家可定制个人酒吧装修、音乐与台呢物理参数（品牌、绒毛方向、台速）形成主场优势，好友踢馆获胜后在「本店传说」霓虹墙留下永久 3D 奖杯，并支持每周 8 人串吧淘汰锦标赛。 |
-
----
-
-## 6. v5 架构演进：派对玩法、3D 互动演出与实时联机
-
-### 6.1 抬杆物理、酒瓶障碍与派对规则层
-
-- **抬杆弧线与跳球（`js/config.js`、`js/physics.js`、`js/controls.js`、`js/table.js`）**：
-  - `ELEVATION_LIMITS` 限定仰角 `0° – 75°`（默认 `0°`），`> 5°` 配合侧塞触发 **弧线球（Massé）**（倾斜旋转轴并由台呢滑移摩擦产生横向弯曲），`>= 30°` 且 `spinY <= 0.35` 配合足够速度/力度（`speed >= 2.6 || power01 >= 0.42`）触发 **跳球（Jump Shot）**（`vy = speed * sin(pitch) * 0.36`，按 `g = 9.81 m/s²` 离台飞行与阻尼反弹）。
-  - `raycastAim` 连续追踪多段滑动/跳跃轨迹并输出 `curvePoints` 与 `isJump`，`table.js` 据此渲染弧线引导线或金色跳球抛物线，球体阴影随高度衰减。
-- **酒瓶花式挑战（`BOTTLE_CHALLENGES`）**：
-  - 物理层 `setObstacles` / `bottleTime` / `knockBottle` 建模半径 `0.036 m`、视觉高度 `0.23 m`、默认净空阈值 `0.082 m` 的圆柱障碍；未越过净空发生碰撞时向母球/目标球传递 `35%` 法向冲量并派发 `bottle_hit` 事件，渲染层 `table.js` 驱动玻璃酒瓶倾倒、弹跳、沿台呢翻滚及延长阴影，规则层 `recordBottleHit` 统一判定 **「撞倒酒瓶犯规！」**。
-  - `encodeChallenge` / `decodeChallenge` 兼容扩展可选 `obstacles` 字段，保留旧挑战码向后兼容。
-- **派对抽卡（`PARTY_CARDS`、`js/rules.js`、`js/app.js`）**：
-  - `rules.js` 维护 `partyMode` 与单杆生效的 `activePartyCard`（`blind_shot`、`tipsy_vision`、`golden_pocket`、`super_cushion`、`free_chalk`），`app.js` 在开启派对抽卡后每 `3` 杆调用 `drawPartyCard()`，分别联动 `controls.setBlindMode`、`controls.setTipsyMode`（叠加 `body.tipsy` 与 `#tipsy-vignette`）、`sceneApi.setGoldenPocket`（含 8 球额外热度及斯诺克双倍得分）、`physics.setShotModifiers({ cushionCOR: 0.95 })` 与 `controls.calmBreath()`，结算后自动失效。
-
-### 6.2 观众代打、3D 酒吧演出与音频扩展
-
-- **观众随机代打（`computeSpectatorAssistShot` + `triggerAssistOffer`）**：
-  - `app.js` 在启用 `#distractions-enabled` 且满足非进球或聚光灯状态时以 `22%` 概率触发 `3` 秒可取消倒计时提示（`#assist-prompt`）；接受后按 `70%` **隐藏老球痞（`pro` / `Julian`）** 与 `30%` **微醺酒鬼（`drunk` / `Marcus`）** 生成击球方案，`bar_scene.js` 的 `triggerPatronAssistWalk` 调度对应 3D 客人走至母球后演示瞄准或摇晃动作并出杆。
-- **3D 酒吧干扰与女客庆祝（`js/bar_scene.js`、`js/events.js`、`js/audio.js`）**：
-  - `events.js` 在自动巡游节奏及联机观众互动中调度 `triggerSightlineBlock`（服务员手持 `drinkTray` 横穿瞄准视线）、`triggerSpotlightSweep`（彩色扫台灯锥与地面光斑）、`triggerGlassSlam`（`shake` 相机抖动与心率飙升）及 `triggerChalkGift`（补满 `100%` 巧粉）。
-  - 获胜（`hug`）或斯诺克破 50 / 三连进（`kiss`）触发 `triggerWomanCelebration`，使女客行至北侧长库旁，配合 `getCelebrationFocus` 镜头混合与 3D 挤压倒角爱心、星光粒子完成 `4.5 s` 特写庆祝。
-  - `audio.js` 在真实 MP3 采样与 3 首爵士 BGM（`BGM_TRACKS`）基础上新增 `playBottleClink`、`playKissChime`、`playPartyCardFlip`、`playGlassSlam` 合成声景。
-
-### 6.3 实时联机双端同协议架构与部署
-
-```text
-浏览器客户端 (js/net.js + js/app.js)
-  │  resolveWsUrl(): ?ws= 覆盖 > localhost/127.0.0.1 -> ws://127.0.0.1:8767/ws > 生产 wss://<host>/ws
-  ├──────────────────────────────┬──────────────────────────────┐
-  ▼                              ▼                              │
-本地开发/测试                  Cloudflare 生产环境               │
-server/local_ws_server.mjs     worker/src/index.js              │
-(手写 RFC 6455 Node WS 服务)   (Worker + Room Durable Object)   │
-  └──────────────┬───────────────┘                              │
-                 ▼                                              │
-          worker/src/room.js (共享房间协议核心 Room)             │
-          - 座位分配 (player1 / player2 / spectator)             │
-          - 100ms 瞄准节流同步 (aim_sync) & 出杆/结算转发         │
-          - 掉线/10s 快速匹配超时 -> 电脑补位 (ai_takeover)      │
-          - 观众互动 (spectator_nudge) & 压硬币排队 (coin_queue) │
-```
-
-- **同协议双传输**：`worker/src/room.js` 不依赖任何特定运行时 API，同时被本地 `server/local_ws_server.mjs`（可通过 `./start_game.sh` 或 `WS_PORT=8767 node server/local_ws_server.mjs` 启动）与线上 `worker/src/index.js`（Durable Object `Room` 实例按 4 位房间码 `idFromName(code)` 路由）直接复用。
-- **Cloudflare 部署要点**：
-  - **Workers + Durable Objects**：`worker/wrangler.toml` 已声明 `name = "billiard-ws"`、`main = "src/index.js"`、`ROOM` Durable Object 绑定及 `v1` 迁移；在 `worker/` 下执行 `npx wrangler deploy` 即可上线。
-  - **Pages 静态前端**：根目录包含 `index.html`、`styles.css`、`js/`、`assets/` 与 `vendor/`，无构建步骤，可直接部署至 Cloudflare Pages；将同域 `/ws*` 与 `/room/*` 路由绑定到 `billiard-ws` Worker 即可开箱支持 `wss://<host>/ws` 联机，跨域名测试时可通过 `?ws=wss://...` 指定服务端。
+| `verify/physics_test.mjs` | 物理、双规则、AI、偏差分析、个人档案与奖励 | 42/42 通过 |
+| `verify/net_test.mjs` | WebSocket 协议、房间、账号升级、积分榜与聊天 | 41/41 通过 |
+| `verify/test.mjs` | Playwright 驱动无头 Chrome，覆盖桌面、移动视口和双端联机 | 0 错误 / 0 警告 |

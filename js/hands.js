@@ -43,6 +43,70 @@ function createSkinTexture() {
   return tex;
 }
 
+// Refined dark charcoal-navy suiting wool micro-weave for tailored player sleeves
+function createSuitSleeveTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#1b2029';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let y = 0; y < size; y += 2) {
+    for (let x = 0; x < size; x += 4) {
+      const diag = ((x + y) % 8 === 0) ? 1 : 0;
+      ctx.fillStyle = diag ? 'rgba(66, 78, 98, 0.18)' : 'rgba(10, 12, 18, 0.22)';
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  return tex;
+}
+
+// Smooth vertical alpha-fade map so extended upper-arm sleeves dissolve organically toward the shoulder
+// (UV v=0 near elbow -> 100% opaque; v=1 near shoulder tip -> smoothly fades to 0% with zero severed seam)
+function createSleeveFadeAlphaMap() {
+  const w = 32;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  const img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    // Canvas y=0 maps to UV v=1 (shoulder end); Canvas y=h-1 maps to UV v=0 (elbow end)
+    const v = 1.0 - y / (h - 1);
+    let alpha = 1.0;
+    if (v > 0.34) {
+      const t = clamp((v - 0.34) / 0.62, 0, 1);
+      // Smooth cubic fade-out toward shoulder end
+      alpha = 1.0 - t * t * (3 - 2 * t);
+    }
+    const byte = Math.round(clamp(alpha, 0, 1) * 255);
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      img.data[idx] = byte;
+      img.data[idx + 1] = byte;
+      img.data[idx + 2] = byte;
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // Build a smooth articulated 3-phalanx finger chain anchored at its base knuckle (points[0])
 // so the finger can articulate cleanly around its knuckle with zero joint dislocation.
 function buildArticulatedFinger(points, radii, skinMat, nailMat, geometries) {
@@ -105,25 +169,42 @@ function buildArticulatedFinger(points, radii, skinMat, nailMat, geometries) {
   return fingerGroup;
 }
 
-// Build wrist + forearm + crisp white shirt cuff + tailored dark lounge jacket sleeve + brass cufflink
-// Pivoted cleanly at startPos (the wrist joint) so forearm pitch articulates naturally with zero gaps.
-function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, brassMat, geometries, isLeft) {
+// Build wrist + crisp white shirt cuff + full tapered forearm sleeve + smooth elbow bend
+// + extended upper-arm tailored jacket sleeve with organic tapered & soft-blended ending.
+// Pivoted cleanly at wristPos so forearm pitch articulates naturally with zero gaps.
+function buildForearmWithCuff(
+  wristPos,
+  elbowPos,
+  shoulderPos,
+  skinMat,
+  shirtMat,
+  sleeveMat,
+  sleeveFadeMat,
+  brassMat,
+  geometries,
+  isLeft
+) {
   const armGroup = new THREE.Group();
-  armGroup.position.copy(startPos);
-  const localEnd = endPos.clone().sub(startPos);
-  const dir = localEnd.clone();
-  const totalLen = dir.length();
-  const unit = dir.clone().normalize();
-  const up = new THREE.Vector3(0, 1, 0);
-  const q = new THREE.Quaternion().setFromUnitVectors(up, unit);
+  armGroup.position.copy(wristPos);
 
-  // 1. Bare skin wrist section (first 24% of forearm length)
-  const wristLen = totalLen * 0.24;
-  const wristGeo = new THREE.CylinderGeometry(0.029, 0.0255, wristLen, 18);
+  const localElbow = elbowPos.clone().sub(wristPos);
+  const localShoulder = shoulderPos.clone().sub(wristPos);
+  const foreLen = localElbow.length();
+  const foreUnit = localElbow.clone().normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const foreQ = new THREE.Quaternion().setFromUnitVectors(up, foreUnit);
+
+  // 1. Bare skin wrist section (first 22% of forearm length, gently contoured)
+  const wristLen = foreLen * 0.22;
+  const wristPts = [
+    new THREE.Vector2(0.0245, 0.0),
+    new THREE.Vector2(0.0258, wristLen * 0.45),
+    new THREE.Vector2(0.0295, wristLen),
+  ];
+  const wristGeo = new THREE.LatheGeometry(wristPts, 18);
   geometries.push(wristGeo);
   const wristMesh = new THREE.Mesh(wristGeo, skinMat);
-  wristMesh.position.copy(unit).multiplyScalar(wristLen * 0.5);
-  wristMesh.quaternion.copy(q);
+  wristMesh.quaternion.copy(foreQ);
   wristMesh.scale.set(1.08, 1, 0.76);
   wristMesh.castShadow = true;
   wristMesh.receiveShadow = true;
@@ -138,13 +219,13 @@ function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, br
   armGroup.add(wristJoint);
 
   // 2. Crisp white tailored shirt cuff peeking out beneath jacket sleeve
-  const cuffStart = wristLen * 0.88;
+  const cuffStart = wristLen * 0.84;
   const cuffLen = 0.028;
-  const cuffGeo = new THREE.CylinderGeometry(0.0345, 0.0325, cuffLen, 20);
+  const cuffGeo = new THREE.CylinderGeometry(0.0345, 0.0322, cuffLen, 20);
   geometries.push(cuffGeo);
   const cuffMesh = new THREE.Mesh(cuffGeo, shirtMat);
-  cuffMesh.position.copy(unit).multiplyScalar(cuffStart + cuffLen * 0.5);
-  cuffMesh.quaternion.copy(q);
+  cuffMesh.position.copy(foreUnit).multiplyScalar(cuffStart + cuffLen * 0.5);
+  cuffMesh.quaternion.copy(foreQ);
   cuffMesh.scale.set(1.08, 1, 0.80);
   cuffMesh.castShadow = true;
   armGroup.add(cuffMesh);
@@ -154,33 +235,83 @@ function buildForearmWithCuff(startPos, endPos, skinMat, shirtMat, sleeveMat, br
   geometries.push(linkGeo);
   const linkMesh = new THREE.Mesh(linkGeo, brassMat);
   const sideOffset = isLeft ? -0.030 : 0.030;
-  linkMesh.position.copy(unit).multiplyScalar(cuffStart + cuffLen * 0.45);
+  linkMesh.position.copy(foreUnit).multiplyScalar(cuffStart + cuffLen * 0.45);
   linkMesh.position.z += sideOffset;
   linkMesh.rotation.x = Math.PI * 0.5;
   armGroup.add(linkMesh);
 
-  // 3. Tailored dark wool jacket sleeve cuff & forearm
-  const sleeveStart = cuffStart + cuffLen * 0.65;
-  const sleeveLen = Math.max(0.10, totalLen - sleeveStart);
-  const sleeveGeo = new THREE.CylinderGeometry(0.046, 0.038, sleeveLen, 20);
+  // 3. Full tailored dark wool forearm jacket sleeve extending smoothly to the elbow
+  const sleeveStart = cuffStart + cuffLen * 0.62;
+  const sleeveLen = Math.max(0.14, foreLen - sleeveStart);
+  const foreSleevePts = [
+    new THREE.Vector2(0.0365, 0.0),
+    new THREE.Vector2(0.0390, sleeveLen * 0.14),
+    new THREE.Vector2(0.0435, sleeveLen * 0.48),
+    new THREE.Vector2(0.0485, sleeveLen * 0.80),
+    new THREE.Vector2(0.0505, sleeveLen),
+  ];
+  const sleeveGeo = new THREE.LatheGeometry(foreSleevePts, 22);
   geometries.push(sleeveGeo);
   const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
-  sleeveMesh.position.copy(unit).multiplyScalar(sleeveStart + sleeveLen * 0.5);
-  sleeveMesh.quaternion.copy(q);
-  sleeveMesh.scale.set(1.08, 1, 0.84);
+  sleeveMesh.position.copy(foreUnit).multiplyScalar(sleeveStart);
+  sleeveMesh.quaternion.copy(foreQ);
+  sleeveMesh.scale.set(1.08, 1, 0.85);
   sleeveMesh.castShadow = true;
   sleeveMesh.receiveShadow = true;
   armGroup.add(sleeveMesh);
 
-  // Smooth rounded sleeve end cap (prevents hollow view from any free-cam angle)
-  const capGeo = new THREE.SphereGeometry(0.045, 14, 10);
-  geometries.push(capGeo);
-  const capMesh = new THREE.Mesh(capGeo, sleeveMat);
-  capMesh.position.copy(localEnd);
-  capMesh.scale.set(1.06, 0.65, 0.84);
-  armGroup.add(capMesh);
+  // Subtle pair of tailored blazer cuff buttons on outer wrist edge
+  const btnGeo = new THREE.CylinderGeometry(0.0036, 0.0036, 0.003, 10);
+  geometries.push(btnGeo);
+  for (let b = 0; b < 2; b++) {
+    const btn = new THREE.Mesh(btnGeo, brassMat);
+    btn.position.copy(foreUnit).multiplyScalar(sleeveStart + 0.016 + b * 0.015);
+    btn.position.z += isLeft ? -0.035 : 0.035;
+    btn.rotation.x = Math.PI * 0.5;
+    armGroup.add(btn);
+  }
 
-  return armGroup;
+  // 4. Sculpted rounded elbow joint seamlessly bridging forearm -> upper arm
+  const elbowJointGeo = new THREE.SphereGeometry(0.050, 18, 14);
+  geometries.push(elbowJointGeo);
+  const elbowJoint = new THREE.Mesh(elbowJointGeo, sleeveMat);
+  elbowJoint.position.copy(localElbow);
+  elbowJoint.scale.set(1.06, 0.94, 0.86);
+  elbowJoint.castShadow = true;
+  elbowJoint.receiveShadow = true;
+  armGroup.add(elbowJoint);
+
+  // 5. Extended Upper-Arm Tailored Sleeve with smooth anatomical taper & blended shoulder fade
+  const upperArmGroup = new THREE.Group();
+  upperArmGroup.name = isLeft ? 'BridgeUpperArmSleeve' : 'GripUpperArmSleeve';
+  upperArmGroup.position.copy(localElbow);
+
+  const upperVec = localShoulder.clone().sub(localElbow);
+  const upperLen = Math.max(0.18, upperVec.length());
+  const upperUnit = upperVec.clone().normalize();
+  const upperQ = new THREE.Quaternion().setFromUnitVectors(up, upperUnit);
+
+  // Smoothly contoured bicep -> gracefully tapered & closed shoulder silhouette (never hollow/severed!)
+  const upperPts = [
+    new THREE.Vector2(0.0495, 0.000),
+    new THREE.Vector2(0.0535, upperLen * 0.22),
+    new THREE.Vector2(0.0555, upperLen * 0.45),
+    new THREE.Vector2(0.0510, upperLen * 0.68),
+    new THREE.Vector2(0.0410, upperLen * 0.84),
+    new THREE.Vector2(0.0255, upperLen * 0.94),
+    new THREE.Vector2(0.0020, upperLen),
+  ];
+  const upperGeo = new THREE.LatheGeometry(upperPts, 22);
+  geometries.push(upperGeo);
+  const upperMesh = new THREE.Mesh(upperGeo, sleeveFadeMat);
+  upperMesh.quaternion.copy(upperQ);
+  upperMesh.scale.set(1.06, 1.0, 0.86);
+  upperMesh.renderOrder = 2;
+  upperArmGroup.add(upperMesh);
+
+  armGroup.add(upperArmGroup);
+
+  return { armGroup, upperArmGroup };
 }
 
 export function createPlayerHands() {
@@ -193,7 +324,9 @@ export function createPlayerHands() {
   const textures = [];
 
   const skinTex = createSkinTexture();
-  textures.push(skinTex);
+  const sleeveWoolTex = createSuitSleeveTexture();
+  const sleeveFadeAlphaTex = createSleeveFadeAlphaMap();
+  textures.push(skinTex, sleeveWoolTex, sleeveFadeAlphaTex);
 
   const skinMat = new THREE.MeshPhysicalMaterial({
     map: skinTex,
@@ -223,12 +356,26 @@ export function createPlayerHands() {
   });
 
   const sleeveMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0x1b2029),
-    roughness: 0.86,
+    map: sleeveWoolTex,
+    color: new THREE.Color(0xffffff),
+    roughness: 0.84,
     metalness: 0.02,
-    sheen: 0.35,
-    sheenRoughness: 0.82,
-    sheenColor: new THREE.Color(0x465266),
+    sheen: 0.38,
+    sheenRoughness: 0.78,
+    sheenColor: new THREE.Color(0x4a586e),
+  });
+
+  const sleeveFadeMat = new THREE.MeshPhysicalMaterial({
+    map: sleeveWoolTex,
+    alphaMap: sleeveFadeAlphaTex,
+    color: new THREE.Color(0xffffff),
+    roughness: 0.84,
+    metalness: 0.02,
+    sheen: 0.38,
+    sheenRoughness: 0.78,
+    sheenColor: new THREE.Color(0x4a586e),
+    transparent: true,
+    depthWrite: false,
   });
 
   const brassMat = new THREE.MeshStandardMaterial({
@@ -256,7 +403,7 @@ export function createPlayerHands() {
     roughness: 0.85,
   });
 
-  materials.push(skinMat, nailMat, shirtMat, sleeveMat, brassMat, chalkSideMat, chalkTopMat, chalkBottomMat);
+  materials.push(skinMat, nailMat, shirtMat, sleeveMat, sleeveFadeMat, brassMat, chalkSideMat, chalkTopMat, chalkBottomMat);
 
   // =========================================================================
   // 1. LEFT BRIDGE HAND (左手架杆手)
@@ -366,13 +513,16 @@ export function createPlayerHands() {
   );
   bridgeHand.add(bridgePinky);
 
-  // Left wrist, forearm & tailored cuff angled cleanly back-left (away from centerline!)
-  const bridgeForearm = buildForearmWithCuff(
+  // Left wrist, full tapered forearm, elbow & upper-arm tailored sleeve angled cleanly back-left
+  // (converges naturally toward player's left shoulder while staying strictly left of cue centerline!)
+  const { armGroup: bridgeForearm, upperArmGroup: bridgeUpperArm } = buildForearmWithCuff(
     new THREE.Vector3(-0.070, -0.020, -0.034),
-    new THREE.Vector3(-0.300,  0.055, -0.175),
+    new THREE.Vector3(-0.315,  0.075, -0.190),
+    new THREE.Vector3(-0.560,  0.225, -0.255),
     skinMat,
     shirtMat,
     sleeveMat,
+    sleeveFadeMat,
     brassMat,
     geometries,
     true
@@ -461,13 +611,16 @@ export function createPlayerHands() {
     gripHand.add(f);
   }
 
-  // Right wrist & vertical pendulum forearm + crisp cuff & dark jacket sleeve
-  const gripForearm = buildForearmWithCuff(
+  // Right wrist, vertical pendulum forearm, elbow & forward-angled upper-arm tailored sleeve
+  // (converges naturally toward player's right shoulder while staying strictly right of cue centerline!)
+  const { armGroup: gripForearm, upperArmGroup: gripUpperArm } = buildForearmWithCuff(
     new THREE.Vector3(-0.026, 0.026, 0.028),
-    new THREE.Vector3(-0.078, 0.285, 0.088),
+    new THREE.Vector3(-0.088, 0.305, 0.092),
+    new THREE.Vector3( 0.165, 0.395, 0.072),
     skinMat,
     shirtMat,
     sleeveMat,
+    sleeveFadeMat,
     brassMat,
     geometries,
     false
@@ -658,6 +811,8 @@ export function createPlayerHands() {
       0,
       -(0.22 + tripodT * 0.20 + steepT * 0.16 + railBlend * 0.14)
     );
+    // Keep FPV camera eye 100% clear of the extended upper-arm sleeve while showing it in Free/AIM
+    bridgeUpperArm.visible = !isFpv;
 
     // Reset local chalk animation offsets (subtle pitch for rail & steep massé bridge)
     bridgeHand.position.set(0, 0, 0);
@@ -708,6 +863,7 @@ export function createPlayerHands() {
     //    Hidden in FPV since grip hand sits behind/inside the FPV camera eye!
     // -----------------------------------------------------------------------
     gripRoot.visible = !isFpv;
+    gripUpperArm.visible = !isFpv;
     if (gripRoot.visible) {
       // Grip wrap sits ~1.10m behind cue tip on flat shots, choking slightly forward on steep massé/jump
       const gripDistAlongCue = lerp(1.10, 0.94, steepT);

@@ -1975,3 +1975,661 @@ export function createSparkleTexture() {
   tex.needsUpdate = true;
   return tex;
 }
+
+// ---------------------------------------------------------------------------
+// 13. High-Resolution Stylized Patron Face, Hair & Luxury Fabric Textures (v6)
+// ---------------------------------------------------------------------------
+function parseColorRGB(input, fallback = [226, 180, 148]) {
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    return [(input >> 16) & 255, (input >> 8) & 255, input & 255];
+  }
+  if (typeof input === 'string') {
+    const clean = input.trim().replace(/^#/, '');
+    if (clean.length === 6) {
+      const n = parseInt(clean, 16);
+      if (Number.isFinite(n)) return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    if (clean.length === 3) {
+      const r = parseInt(clean[0] + clean[0], 16);
+      const g = parseInt(clean[1] + clean[1], 16);
+      const b = parseInt(clean[2] + clean[2], 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
+    }
+  }
+  return fallback.slice();
+}
+
+function rgbStr(rgb, a = 1) {
+  const r = Math.max(0, Math.min(255, Math.round(rgb[0])));
+  const g = Math.max(0, Math.min(255, Math.round(rgb[1])));
+  const b = Math.max(0, Math.min(255, Math.round(rgb[2])));
+  return a >= 1 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a.toFixed(3)})`;
+}
+
+function mixRGB(a, b, t) {
+  return [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+}
+
+// High-resolution 1024x512 equirectangular stylized facial texture calibrated to Three.js
+// SphereGeometry UVs (u = 0.25 -> +Z exact front center, 1:1 aspect ratio at face equator).
+export function createPatronFaceTexture(options = {}) {
+  const {
+    isFemale = true,
+    skinColor = 0xe2b494,
+    hairColor = 0x221612,
+    eyeColor = isFemale ? '#5a3d2b' : '#3d2f24',
+    lipColor = isFemale ? '#b83c54' : '#a26a5e',
+    blushColor = '#e87a8c',
+    eyeshadowColor = '#6e454d',
+    beautyMark = false,
+    stubble = !isFemale,
+  } = options;
+
+  const w = 1024;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const skin = parseColorRGB(skinColor, [226, 180, 148]);
+  const hair = parseColorRGB(hairColor, [34, 22, 18]);
+  const iris = parseColorRGB(eyeColor, [90, 61, 43]);
+  const lip = parseColorRGB(lipColor, [184, 60, 84]);
+  const blush = parseColorRGB(blushColor, [232, 122, 140]);
+  const shadowCol = parseColorRGB(eyeshadowColor, [110, 69, 77]);
+
+  const skinLight = mixRGB(skin, [255, 242, 232], isFemale ? 0.30 : 0.20);
+  const skinWarmShade = mixRGB(skin, [112, 58, 44], 0.26);
+  const skinDeepShade = mixRGB(skin, [72, 36, 28], 0.38);
+  const browRGB = mixRGB(hair, [28, 18, 14], 0.35);
+
+  // 1. Base silky skin coat with warm studio tonal gradient
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
+  baseGrad.addColorStop(0.00, rgbStr(mixRGB(skin, skinWarmShade, 0.28)));
+  baseGrad.addColorStop(0.28, rgbStr(skin));
+  baseGrad.addColorStop(0.54, rgbStr(mixRGB(skin, skinLight, 0.16)));
+  baseGrad.addColorStop(0.78, rgbStr(skin));
+  baseGrad.addColorStop(1.00, rgbStr(mixRGB(skin, skinWarmShade, 0.42)));
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  const cx = w * 0.25; // u = 0.25 -> +Z exact front center of SphereGeometry
+  const eyeY = h * 0.502; // Right at equator -> zero UV distortion
+
+  // 2. Soft facial beauty sculpting (luminous T-zone, contoured temples & jawline)
+  const centerGlow = ctx.createRadialGradient(cx, eyeY + 8, 14, cx, eyeY + 12, 152);
+  centerGlow.addColorStop(0.00, rgbStr(skinLight, isFemale ? 0.36 : 0.24));
+  centerGlow.addColorStop(0.55, rgbStr(skinLight, isFemale ? 0.14 : 0.08));
+  centerGlow.addColorStop(1.00, rgbStr(skinLight, 0.0));
+  ctx.fillStyle = centerGlow;
+  ctx.fillRect(cx - 170, eyeY - 150, 340, 320);
+
+  for (const side of [-1, 1]) {
+    const tx = cx + side * 108;
+    const contour = ctx.createRadialGradient(tx, eyeY + 26, 8, tx, eyeY + 26, 78);
+    contour.addColorStop(0.0, rgbStr(skinWarmShade, isFemale ? 0.24 : 0.32));
+    contour.addColorStop(1.0, rgbStr(skinWarmShade, 0.0));
+    ctx.fillStyle = contour;
+    ctx.beginPath();
+    ctx.arc(tx, eyeY + 26, 78, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const jawShade = ctx.createRadialGradient(cx, eyeY + 132, 18, cx, eyeY + 148, 136);
+  jawShade.addColorStop(0.0, rgbStr(skinDeepShade, 0.34));
+  jawShade.addColorStop(0.6, rgbStr(skinWarmShade, 0.16));
+  jawShade.addColorStop(1.0, rgbStr(skinWarmShade, 0.0));
+  ctx.fillStyle = jawShade;
+  ctx.fillRect(cx - 150, eyeY + 55, 300, 175);
+
+  // Subtle masculine groomed stubble shadow around lower jaw/chin
+  if (!isFemale && stubble) {
+    ctx.save();
+    const stubGrad = ctx.createRadialGradient(cx, eyeY + 84, 16, cx, eyeY + 86, 82);
+    stubGrad.addColorStop(0.0, rgbStr(mixRGB(hair, skinDeepShade, 0.45), 0.16));
+    stubGrad.addColorStop(0.65, rgbStr(mixRGB(hair, skinDeepShade, 0.55), 0.10));
+    stubGrad.addColorStop(1.0, 'rgba(40, 28, 22, 0.0)');
+    ctx.fillStyle = stubGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx, eyeY + 86, 74, 52, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 3. Soft Cheek Blush & Luminous Cheekbone Highlight
+  if (isFemale) {
+    for (const side of [-1, 1]) {
+      const bx = cx + side * 56;
+      const by = eyeY + 34;
+      const blushGrad = ctx.createRadialGradient(bx, by, 4, bx, by, 38);
+      blushGrad.addColorStop(0.00, rgbStr(blush, 0.34));
+      blushGrad.addColorStop(0.55, rgbStr(blush, 0.14));
+      blushGrad.addColorStop(1.00, rgbStr(blush, 0.00));
+      ctx.fillStyle = blushGrad;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(side * -0.22);
+      ctx.scale(1.22, 0.82);
+      ctx.beginPath();
+      ctx.arc(0, 0, 34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      const hiGrad = ctx.createRadialGradient(bx + side * 4, by - 14, 2, bx + side * 4, by - 14, 22);
+      hiGrad.addColorStop(0.0, 'rgba(255, 246, 238, 0.24)');
+      hiGrad.addColorStop(1.0, 'rgba(255, 246, 238, 0.0)');
+      ctx.fillStyle = hiGrad;
+      ctx.beginPath();
+      ctx.ellipse(bx + side * 4, by - 14, 20, 10, side * -0.24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    for (const side of [-1, 1]) {
+      const bx = cx + side * 54;
+      const by = eyeY + 26;
+      const mCheek = ctx.createRadialGradient(bx, by, 4, bx, by, 30);
+      mCheek.addColorStop(0.0, rgbStr(skinLight, 0.18));
+      mCheek.addColorStop(1.0, rgbStr(skinLight, 0.0));
+      ctx.fillStyle = mCheek;
+      ctx.beginPath();
+      ctx.arc(bx, by, 30, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 4. Delicate Sculpted Nose Shading (pairs cleanly with subtle 3D sculpted nose ridge)
+  ctx.save();
+  for (const side of [-1, 1]) {
+    const nsGrad = ctx.createLinearGradient(cx + side * 5, eyeY + 14, cx + side * 16, eyeY + 14);
+    nsGrad.addColorStop(0.0, rgbStr(skinWarmShade, isFemale ? 0.22 : 0.28));
+    nsGrad.addColorStop(1.0, rgbStr(skinWarmShade, 0.0));
+    ctx.fillStyle = nsGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx + side * 9.5, eyeY + 18, 6.5, 22, side * -0.08, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const bridgeGrad = ctx.createLinearGradient(cx, eyeY - 4, cx, eyeY + 38);
+  bridgeGrad.addColorStop(0.0, rgbStr(skinLight, 0.0));
+  bridgeGrad.addColorStop(0.35, rgbStr(skinLight, 0.42));
+  bridgeGrad.addColorStop(0.82, rgbStr(skinLight, 0.48));
+  bridgeGrad.addColorStop(1.0, rgbStr(skinLight, 0.0));
+  ctx.fillStyle = bridgeGrad;
+  ctx.beginPath();
+  ctx.ellipse(cx, eyeY + 18, isFemale ? 4.2 : 5.2, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const underNose = ctx.createRadialGradient(cx, eyeY + 41, 2, cx, eyeY + 42, 14);
+  underNose.addColorStop(0.0, rgbStr(skinDeepShade, 0.34));
+  underNose.addColorStop(1.0, rgbStr(skinDeepShade, 0.0));
+  ctx.fillStyle = underNose;
+  ctx.beginPath();
+  ctx.ellipse(cx, eyeY + 41, 13, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = rgbStr(skinDeepShade, 0.44);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(cx + side * 6.5, eyeY + 39.5, 3.0, 1.5, side * 0.25, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 5. Expressive Stylized Eyes (Eyeshadow, Crease, Shaded Sclera, Detailed Iris, Catchlights, Lashes)
+  const eyeOffsetX = isFemale ? 43 : 44;
+  const eyeHalfW = isFemale ? 20.5 : 18.5;
+  const eyeHalfH = isFemale ? 11.8 : 8.6;
+
+  function traceEyeOutline(ex, ey, side) {
+    const innerX = ex - side * eyeHalfW;
+    const outerX = ex + side * eyeHalfW;
+    const innerY = ey + (isFemale ? 2.2 : 1.0);
+    const outerY = ey - (isFemale ? 2.4 : 0.4);
+    const topY = ey - eyeHalfH;
+    const botY = ey + eyeHalfH * (isFemale ? 0.78 : 0.72);
+
+    ctx.beginPath();
+    ctx.moveTo(innerX, innerY);
+    ctx.bezierCurveTo(
+      ex - side * (eyeHalfW * 0.36), topY - 1.5,
+      ex + side * (eyeHalfW * 0.42), topY - (isFemale ? 2.2 : 0.5),
+      outerX, outerY
+    );
+    ctx.bezierCurveTo(
+      ex + side * (eyeHalfW * 0.42), botY + 0.8,
+      ex - side * (eyeHalfW * 0.36), botY + 1.4,
+      innerX, innerY
+    );
+    ctx.closePath();
+  }
+
+  for (const side of [-1, 1]) {
+    const ex = cx + side * eyeOffsetX;
+    const ey = eyeY;
+
+    // 5a. Soft upper-lid eyeshadow & socket depth
+    if (isFemale) {
+      const shGrad = ctx.createRadialGradient(
+        ex + side * 4, ey - 8, 4,
+        ex + side * 4, ey - 8, 30
+      );
+      shGrad.addColorStop(0.00, rgbStr(shadowCol, 0.46));
+      shGrad.addColorStop(0.55, rgbStr(shadowCol, 0.18));
+      shGrad.addColorStop(1.00, rgbStr(shadowCol, 0.00));
+      ctx.fillStyle = shGrad;
+      ctx.beginPath();
+      ctx.ellipse(ex + side * 3, ey - 7, 29, 17, side * -0.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      const lidHi = ctx.createRadialGradient(ex - side * 4, ey - 6, 1, ex - side * 4, ey - 6, 13);
+      lidHi.addColorStop(0.0, 'rgba(255, 240, 224, 0.28)');
+      lidHi.addColorStop(1.0, 'rgba(255, 240, 224, 0.0)');
+      ctx.fillStyle = lidHi;
+      ctx.beginPath();
+      ctx.arc(ex - side * 4, ey - 6, 13, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const socket = ctx.createRadialGradient(ex, ey - 6, 4, ex, ey - 4, 24);
+      socket.addColorStop(0.0, rgbStr(skinWarmShade, 0.28));
+      socket.addColorStop(1.0, rgbStr(skinWarmShade, 0.0));
+      ctx.fillStyle = socket;
+      ctx.beginPath();
+      ctx.ellipse(ex, ey - 4, 24, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 5b. Clipped eye interior (soft porcelain sclera + rich iris + pupil + dual catchlights)
+    ctx.save();
+    traceEyeOutline(ex, ey, side);
+    ctx.clip();
+
+    const sclGrad = ctx.createLinearGradient(ex, ey - eyeHalfH, ex, ey + eyeHalfH);
+    sclGrad.addColorStop(0.00, '#c8bdb9');
+    sclGrad.addColorStop(0.28, '#f4efeb');
+    sclGrad.addColorStop(0.75, '#faf6f2');
+    sclGrad.addColorStop(1.00, '#e3d7d1');
+    ctx.fillStyle = sclGrad;
+    ctx.fillRect(ex - eyeHalfW - 4, ey - eyeHalfH - 4, eyeHalfW * 2 + 8, eyeHalfH * 2 + 8);
+
+    const tearX = ex - side * (eyeHalfW - 2.5);
+    const tearGrad = ctx.createRadialGradient(tearX, ey + 1.8, 0.5, tearX, ey + 1.8, 6.5);
+    tearGrad.addColorStop(0.0, 'rgba(222, 138, 144, 0.65)');
+    tearGrad.addColorStop(1.0, 'rgba(222, 138, 144, 0.0)');
+    ctx.fillStyle = tearGrad;
+    ctx.beginPath();
+    ctx.arc(tearX, ey + 1.8, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const irisR = isFemale ? 10.6 : 8.4;
+    const irisX = ex - side * 0.6;
+    const irisY = ey - (isFemale ? 0.6 : 0.4);
+    const irisDark = mixRGB(iris, [12, 8, 8], 0.58);
+    const irisBright = mixRGB(iris, [255, 232, 196], 0.42);
+
+    const irisGrad = ctx.createRadialGradient(irisX, irisY + 2.5, 1.5, irisX, irisY, irisR);
+    irisGrad.addColorStop(0.00, rgbStr(irisBright));
+    irisGrad.addColorStop(0.58, rgbStr(iris));
+    irisGrad.addColorStop(0.84, rgbStr(irisDark));
+    irisGrad.addColorStop(1.00, 'rgb(20, 14, 14)');
+    ctx.fillStyle = irisGrad;
+    ctx.beginPath();
+    ctx.arc(irisX, irisY, irisR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const bounceGrad = ctx.createRadialGradient(irisX, irisY + 4.2, 0.8, irisX, irisY + 4.2, irisR * 0.65);
+    bounceGrad.addColorStop(0.0, rgbStr(irisBright, 0.55));
+    bounceGrad.addColorStop(1.0, rgbStr(irisBright, 0.0));
+    ctx.fillStyle = bounceGrad;
+    ctx.beginPath();
+    ctx.arc(irisX, irisY + 3.2, irisR * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = rgbStr(irisBright, 0.22);
+    ctx.lineWidth = 0.7;
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(irisX + Math.cos(a) * (irisR * 0.45), irisY + Math.sin(a) * (irisR * 0.45));
+      ctx.lineTo(irisX + Math.cos(a) * (irisR * 0.85), irisY + Math.sin(a) * (irisR * 0.85));
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#0c090a';
+    ctx.beginPath();
+    ctx.arc(irisX, irisY, irisR * 0.46, 0, Math.PI * 2);
+    ctx.fill();
+
+    const lidCast = ctx.createLinearGradient(ex, ey - eyeHalfH - 1, ex, ey - 1);
+    lidCast.addColorStop(0.0, 'rgba(26, 16, 18, 0.42)');
+    lidCast.addColorStop(1.0, 'rgba(26, 16, 18, 0.0)');
+    ctx.fillStyle = lidCast;
+    ctx.fillRect(ex - eyeHalfW - 2, ey - eyeHalfH - 2, eyeHalfW * 2 + 4, eyeHalfH + 3);
+
+    // Crisp dual specular catchlights
+    ctx.fillStyle = 'rgba(255, 254, 250, 0.96)';
+    ctx.beginPath();
+    ctx.ellipse(irisX - 3.0, irisY - 2.8, isFemale ? 2.7 : 2.0, isFemale ? 2.2 : 1.7, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isFemale) {
+      ctx.fillStyle = 'rgba(255, 250, 244, 0.82)';
+      ctx.beginPath();
+      ctx.arc(irisX + 3.2, irisY + 2.8, 1.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 5c. Upper Eyelid Crease
+    const innerX = ex - side * eyeHalfW;
+    const outerX = ex + side * eyeHalfW;
+    const innerY = ey + (isFemale ? 2.2 : 1.0);
+    const outerY = ey - (isFemale ? 2.4 : 0.4);
+    const topY = ey - eyeHalfH;
+
+    ctx.strokeStyle = rgbStr(skinDeepShade, isFemale ? 0.36 : 0.30);
+    ctx.lineWidth = isFemale ? 1.5 : 1.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(innerX + side * 3, innerY - 7);
+    ctx.quadraticCurveTo(ex + side * 2, topY - (isFemale ? 7.5 : 5.5), outerX + side * 2, outerY - 5);
+    ctx.stroke();
+
+    // 5d. Rich Upper Lash Line + Winged Eyeliner & Delicate Curved Lashes
+    ctx.strokeStyle = '#181112';
+    ctx.lineWidth = isFemale ? 3.2 : 2.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(innerX + side * 1.5, innerY - 0.5);
+    ctx.bezierCurveTo(
+      ex - side * (eyeHalfW * 0.36), topY - 1.8,
+      ex + side * (eyeHalfW * 0.44), topY - (isFemale ? 2.6 : 0.6),
+      outerX + side * (isFemale ? 4.8 : 1.0), outerY - (isFemale ? 2.6 : 0.2)
+    );
+    ctx.stroke();
+
+    if (isFemale) {
+      ctx.strokeStyle = 'rgba(20, 13, 15, 0.90)';
+      for (let l = 0; l < 8; l++) {
+        const u = 0.28 + (l / 7) * 0.76;
+        const lx = innerX + (outerX - innerX) * u;
+        const arch = Math.sin(u * Math.PI);
+        const ly = ey - eyeHalfH * (0.45 + 0.65 * arch) - (u - 0.5) * 3.5;
+        const lashLen = 4.2 + u * 5.2;
+        const ang = (side > 0 ? -0.35 : Math.PI + 0.35) + side * (0.28 - u * 0.52);
+        ctx.lineWidth = 1.15 + u * 0.55;
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.quadraticCurveTo(
+          lx + Math.cos(ang) * lashLen * 0.55,
+          ly + Math.sin(ang) * lashLen * 0.55 - 1.5,
+          lx + Math.cos(ang) * lashLen,
+          ly + Math.sin(ang) * lashLen - 2.2
+        );
+        ctx.stroke();
+      }
+    }
+
+    ctx.strokeStyle = rgbStr(skinDeepShade, isFemale ? 0.34 : 0.22);
+    ctx.lineWidth = isFemale ? 1.5 : 1.2;
+    ctx.beginPath();
+    ctx.moveTo(ex - side * 4, ey + eyeHalfH * 0.80);
+    ctx.quadraticCurveTo(ex + side * (eyeHalfW * 0.55), ey + eyeHalfH * 0.72, outerX, outerY + 1.2);
+    ctx.stroke();
+
+    // 5e. Sculpted Eyebrows
+    ctx.save();
+    const browStartX = ex - side * (eyeHalfW + 3);
+    const browArchX = ex + side * (eyeHalfW * 0.48);
+    const browEndX = ex + side * (eyeHalfW + 10);
+    const browStartY = ey - (isFemale ? 22 : 18);
+    const browArchY = ey - (isFemale ? 29 : 21);
+    const browEndY = ey - (isFemale ? 21 : 17);
+
+    ctx.fillStyle = rgbStr(browRGB, isFemale ? 0.88 : 0.90);
+    ctx.beginPath();
+    const thickBase = isFemale ? 5.2 : 7.4;
+    const thickArch = isFemale ? 3.8 : 6.2;
+    ctx.moveTo(browStartX, browStartY + thickBase * 0.55);
+    ctx.quadraticCurveTo(browArchX, browArchY + thickArch * 0.45, browEndX, browEndY + 0.5);
+    ctx.quadraticCurveTo(browArchX + side * 2, browArchY - thickArch * 0.65, browStartX - side * 1, browStartY - thickBase * 0.55);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = rgbStr(mixRGB(browRGB, [10, 6, 4], 0.3), 0.35);
+    ctx.lineWidth = 1.0;
+    for (let s = 0; s < 10; s++) {
+      const f = s / 9;
+      const sx = browStartX + (browEndX - browStartX) * f;
+      const sy = browStartY + (browArchY - browStartY) * Math.sin(f * Math.PI * 0.85);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy + 2.5);
+      ctx.lineTo(sx + side * 3.5, sy - 2.2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 6. Sculpted Natural Lips (Cupid's Bow, Gentle Smile, Satin Gloss Highlight)
+  const mouthY = eyeY + (isFemale ? 68 : 69);
+  const mouthHalfW = isFemale ? 26.5 : 27.5;
+  const upperLipCol = mixRGB(lip, [40, 12, 18], 0.16);
+  const lowerLipCol = mixRGB(lip, [255, 196, 200], isFemale ? 0.10 : 0.04);
+  const lipLineCol = mixRGB(lip, [26, 8, 12], 0.56);
+
+  ctx.save();
+  const underLip = ctx.createRadialGradient(cx, mouthY + 17, 2, cx, mouthY + 18, 22);
+  underLip.addColorStop(0.0, rgbStr(skinDeepShade, 0.32));
+  underLip.addColorStop(1.0, rgbStr(skinDeepShade, 0.0));
+  ctx.fillStyle = underLip;
+  ctx.beginPath();
+  ctx.ellipse(cx, mouthY + 17, 20, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = rgbStr(upperLipCol, isFemale ? 0.94 : 0.72);
+  ctx.beginPath();
+  ctx.moveTo(cx - mouthHalfW, mouthY + 1.5);
+  ctx.bezierCurveTo(cx - mouthHalfW * 0.52, mouthY - 8.5, cx - 8.5, mouthY - (isFemale ? 10.5 : 7.5), cx - 5.5, mouthY - (isFemale ? 8.2 : 6.0));
+  ctx.quadraticCurveTo(cx, mouthY - (isFemale ? 5.2 : 4.6), cx + 5.5, mouthY - (isFemale ? 8.2 : 6.0));
+  ctx.bezierCurveTo(cx + 8.5, mouthY - (isFemale ? 10.5 : 7.5), cx + mouthHalfW * 0.52, mouthY - 8.5, cx + mouthHalfW, mouthY + 1.5);
+  ctx.quadraticCurveTo(cx, mouthY + 4.0, cx - mouthHalfW, mouthY + 1.5);
+  ctx.closePath();
+  ctx.fill();
+
+  const lowGrad = ctx.createLinearGradient(cx, mouthY, cx, mouthY + 14);
+  lowGrad.addColorStop(0.0, rgbStr(lip, isFemale ? 0.94 : 0.70));
+  lowGrad.addColorStop(0.65, rgbStr(lowerLipCol, isFemale ? 0.94 : 0.68));
+  lowGrad.addColorStop(1.0, rgbStr(mixRGB(lip, skin, 0.35), isFemale ? 0.80 : 0.45));
+  ctx.fillStyle = lowGrad;
+  ctx.beginPath();
+  ctx.moveTo(cx - mouthHalfW + 1.5, mouthY + 1.5);
+  ctx.quadraticCurveTo(cx, mouthY + 4.2, cx + mouthHalfW - 1.5, mouthY + 1.5);
+  ctx.bezierCurveTo(
+    cx + mouthHalfW * 0.62, mouthY + (isFemale ? 14.5 : 10.8),
+    cx - mouthHalfW * 0.62, mouthY + (isFemale ? 14.5 : 10.8),
+    cx - mouthHalfW + 1.5, mouthY + 1.5
+  );
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = rgbStr(lipLineCol, isFemale ? 0.74 : 0.58);
+  ctx.lineWidth = isFemale ? 1.8 : 1.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - mouthHalfW - 1.5, mouthY + 0.6);
+  ctx.quadraticCurveTo(cx - mouthHalfW * 0.45, mouthY + 3.4, cx, mouthY + 2.6);
+  ctx.quadraticCurveTo(cx + mouthHalfW * 0.45, mouthY + 3.4, cx + mouthHalfW + 1.5, mouthY + 0.6);
+  ctx.stroke();
+
+  if (isFemale) {
+    const gloss = ctx.createRadialGradient(cx, mouthY + 7.2, 1, cx, mouthY + 7.2, 13);
+    gloss.addColorStop(0.0, 'rgba(255, 238, 242, 0.60)');
+    gloss.addColorStop(0.55, 'rgba(255, 224, 232, 0.22)');
+    gloss.addColorStop(1.0, 'rgba(255, 224, 232, 0.0)');
+    ctx.fillStyle = gloss;
+    ctx.beginPath();
+    ctx.ellipse(cx, mouthY + 7.2, 12.5, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = rgbStr(skinLight, 0.36);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5.5, mouthY - 9.2);
+    ctx.quadraticCurveTo(cx, mouthY - 6.6, cx + 5.5, mouthY - 9.2);
+    ctx.stroke();
+  }
+
+  if (isFemale && beautyMark) {
+    ctx.fillStyle = 'rgba(52, 28, 24, 0.72)';
+    ctx.beginPath();
+    ctx.arc(cx + 34, mouthY - 8, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Luxury dress & suiting fabric textures (satin, velvet, silk, wool) with sheen & weave depth
+export function createFabricSheenTexture(options = {}) {
+  const {
+    style = 'satin',
+    color = 0xa6192e,
+    accentColor = 0xff6b81,
+  } = options;
+
+  const size = 256;
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = size;
+  cCanvas.height = size;
+  const cCtx = cCanvas.getContext('2d');
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d');
+
+  const base = parseColorRGB(color, [166, 25, 46]);
+  const accent = parseColorRGB(accentColor, [255, 107, 129]);
+  const hi = mixRGB(base, accent, style === 'velvet' ? 0.34 : 0.42);
+  const lo = mixRGB(base, [8, 6, 10], style === 'velvet' ? 0.46 : 0.28);
+
+  const cImg = cCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      let val = 0;
+      let rough = 128;
+
+      if (style === 'velvet') {
+        const macro = fbm2D(x * 0.028, y * 0.028, 3) - 0.5;
+        const nap = (hash2(x * 1.13, y * 1.37) - 0.5) * 0.38;
+        const brush = Math.sin((y * 0.32 + macro * 6.0)) * 0.16;
+        val = macro * 1.15 + nap * 0.5 + brush;
+        rough = 178 - val * 58;
+      } else if (style === 'wool') {
+        const diag = Math.sin((x * 1.4 + y * 1.4) * Math.PI * 0.5) * 0.32;
+        const thread = Math.sin(x * 1.57) * 0.18 + Math.sin(y * 1.57) * 0.14;
+        const speck = (hash2(x * 1.7, y * 1.9) - 0.5) * 0.24;
+        val = diag + thread + speck;
+        rough = 204 - val * 28;
+      } else {
+        const sheenWave = Math.sin((x * 0.049 + y * 0.0245) * Math.PI) * 0.42;
+        const twill = Math.sin((x * 1.9 + y * 0.95) * Math.PI * 0.5) * 0.18;
+        const micro = (hash2(x * 0.91, y * 1.17) - 0.5) * 0.12;
+        val = sheenWave + twill + micro;
+        rough = 92 - val * 42;
+      }
+
+      const t = Math.max(0, Math.min(1, 0.5 + val * 0.55));
+      const rgb = t >= 0.5
+        ? mixRGB(base, hi, (t - 0.5) * 2)
+        : mixRGB(lo, base, t * 2);
+
+      cImg.data[idx] = Math.max(0, Math.min(255, Math.round(rgb[0])));
+      cImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(rgb[1])));
+      cImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(rgb[2])));
+      cImg.data[idx + 3] = 255;
+
+      const rv = Math.max(40, Math.min(242, Math.round(rough)));
+      rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = rv;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+
+  cCtx.putImageData(cImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(cCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(3, 3);
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(3, 3);
+  roughnessMap.anisotropy = 4;
+
+  return { map, roughnessMap };
+}
+
+// Combed multi-tonal hair strand texture with silky anisotropic highlight band
+export function createHairStrandTexture(hairColor = 0x221612, highlightColor = null) {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  const base = parseColorRGB(hairColor, [34, 22, 18]);
+  const hi = highlightColor
+    ? parseColorRGB(highlightColor, mixRGB(base, [255, 232, 198], 0.42))
+    : mixRGB(base, [255, 230, 192], 0.40);
+  const lo = mixRGB(base, [6, 4, 4], 0.48);
+
+  ctx.fillStyle = rgbStr(base);
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 420; i++) {
+    const x = hash2(i, 1.3) * size;
+    const shade = hash2(i, 4.7);
+    const col = shade > 0.56 ? mixRGB(base, hi, (shade - 0.56) * 1.45) : mixRGB(lo, base, shade / 0.56);
+    ctx.strokeStyle = rgbStr(col, 0.52);
+    ctx.lineWidth = 0.8 + hash2(i, 7.9) * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    const sway = (hash2(i, 9.1) - 0.5) * 6.0;
+    ctx.quadraticCurveTo(x + sway, size * 0.5, x, size);
+    ctx.stroke();
+  }
+
+  const sheenBand = ctx.createLinearGradient(0, size * 0.16, 0, size * 0.56);
+  sheenBand.addColorStop(0.0, rgbStr(hi, 0.0));
+  sheenBand.addColorStop(0.42, rgbStr(hi, 0.34));
+  sheenBand.addColorStop(0.55, rgbStr(mixRGB(hi, [255, 250, 240], 0.4), 0.40));
+  sheenBand.addColorStop(1.0, rgbStr(hi, 0.0));
+  ctx.fillStyle = sheenBand;
+  ctx.fillRect(0, size * 0.16, size, size * 0.40);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 1);
+  tex.anisotropy = 4;
+  return tex;
+}

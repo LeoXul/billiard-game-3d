@@ -5,13 +5,112 @@ const AIM_THROTTLE_MS = 100;
 const CONNECT_TIMEOUT_MS = 10000;
 const KEEPALIVE_MS = 25000;
 const LOCAL_WS_URL = 'ws://127.0.0.1:8767/ws';
+const LOCAL_API_BASE = 'http://127.0.0.1:8767';
 
 // ?ws= override > local dev server > same-origin wss in production.
-export function resolveWsUrl(search = globalThis.location?.search ?? '', hostname = globalThis.location?.hostname ?? '', host = globalThis.location?.host ?? '') {
+export function resolveWsUrl(search = globalThis.location?.search ?? '', hostname = globalThis.location?.hostname ?? '', host = globalThis.location?.host ?? '', protocol = globalThis.location?.protocol ?? 'https:') {
   const forced = new URLSearchParams(search).get('ws');
-  if (forced) return forced;
+  if (forced) {
+    try {
+      const url = new URL(forced);
+      if (url.protocol === 'ws:' || url.protocol === 'wss:' || url.protocol === 'http:' || url.protocol === 'https:') {
+        if (!url.pathname || url.pathname === '/') url.pathname = '/ws';
+        if (url.protocol === 'http:') url.protocol = 'ws:';
+        else if (url.protocol === 'https:') url.protocol = 'wss:';
+        return url.toString();
+      }
+    } catch { /* use the literal override */ }
+    return forced;
+  }
   if (hostname === '127.0.0.1' || hostname === 'localhost') return LOCAL_WS_URL;
-  return `wss://${host}/ws`;
+  const scheme = String(protocol || 'https:').startsWith('http:') ? 'ws:' : 'wss:';
+  return `${scheme}//${host}/ws`;
+}
+
+// ?api= override > origin of ?ws= (dev harness) > local dev server > same-origin in production.
+export function resolveApiBase(search = globalThis.location?.search ?? '', hostname = globalThis.location?.hostname ?? '', host = globalThis.location?.host ?? '', protocol = globalThis.location?.protocol ?? 'https:') {
+  const params = new URLSearchParams(search);
+  const forced = params.get('api');
+  if (forced) return forced.replace(/\/+$/, '');
+  const ws = params.get('ws');
+  if (ws) {
+    try {
+      const url = new URL(ws);
+      if (url.protocol === 'ws:' || url.protocol === 'wss:') {
+        return `${url.protocol === 'wss:' ? 'https:' : 'http:'}//${url.host}`;
+      }
+    } catch { /* fall through to the default */ }
+  }
+  if (hostname === '127.0.0.1' || hostname === 'localhost') return LOCAL_API_BASE;
+  const scheme = String(protocol || 'https:').endsWith(':') ? protocol : `${protocol}:`;
+  return `${scheme}//${host}`;
+}
+
+// ---- Account / points REST API --------------------------------------------------------------
+
+function tokenOf(value) {
+  if (typeof value === 'string') return value;
+  return value?.token ?? value?.guestToken ?? null;
+}
+
+async function apiRequest(path, { method = 'GET', body, token } = {}) {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`${resolveApiBase()}${path}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  let data = null;
+  try { data = await response.json(); } catch { /* non-JSON error body */ }
+  if (!response.ok) {
+    const error = new Error(data?.error || `http_${response.status}`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+export function apiRegister(payload = {}, guestToken) {
+  const { username, password, nickname, avatar, upgradeToken, ...rest } = payload || {};
+  const body = { username, password, ...(nickname !== undefined ? { nickname } : {}),
+    ...(avatar !== undefined ? { avatar } : {}), ...rest };
+  const token = tokenOf(guestToken) || tokenOf(upgradeToken) || tokenOf(body.guestToken);
+  delete body.upgradeToken;
+  delete body.guestToken;
+  return apiRequest('/api/auth/register', { method: 'POST', body, token });
+}
+
+export function apiLogin(payload = {}) {
+  const { username, password } = payload || {};
+  return apiRequest('/api/auth/login', { method: 'POST', body: { username, password } });
+}
+
+export function apiGuest(payload = {}) {
+  const { nickname, avatar } = payload || {};
+  const body = { ...(nickname !== undefined ? { nickname } : {}), ...(avatar !== undefined ? { avatar } : {}) };
+  return apiRequest('/api/auth/guest', { method: 'POST', body });
+}
+
+export function apiMe(token) {
+  return apiRequest('/api/auth/me', { token: tokenOf(token) });
+}
+
+// Accepts both the contract order (token, payload) and (payload, token).
+export function apiReportMatch(tokenOrPayload, payloadOrToken = {}) {
+  const firstIsToken = typeof tokenOrPayload === 'string' ||
+    tokenOrPayload?.token !== undefined || tokenOrPayload?.guestToken !== undefined;
+  const body = { ...(firstIsToken ? payloadOrToken : tokenOrPayload) };
+  const token = tokenOf(firstIsToken ? tokenOrPayload : payloadOrToken) || tokenOf(body.guestToken);
+  delete body.token;
+  delete body.guestToken;
+  return apiRequest('/api/match/report', { method: 'POST', body, token });
+}
+
+export function apiLeaderboard() {
+  return apiRequest('/api/leaderboard');
 }
 
 export function generateRoomCode() {
@@ -43,10 +142,11 @@ export function createNetClient(handlers = {}) {
   let aimTimer = null;
   let lastAimAt = 0;
   let queuedAim = null;
+  let lastChatSignature = '';
 
   const state = {
     status: 'idle', roomId: null, role: null, clientId: null, variant: null, players: { player1: null, player2: null },
-    spectatorCount: 0, coinQueue: [], aiBackfill: false, activeTurn: 0,
+    spectatorCount: 0, coinQueue: [], aiBackfill: false, activeTurn: 0, chatHistory: [],
   };
 
   function setStatus(status) {
@@ -63,9 +163,10 @@ export function createNetClient(handlers = {}) {
     pending = null;
     queuedAim = null;
     lastAimAt = 0;
+    lastChatSignature = '';
     Object.assign(state, {
       status: 'idle', roomId: null, role: null, clientId: null, variant: null, players: { player1: null, player2: null },
-      spectatorCount: 0, coinQueue: [], aiBackfill: false, activeTurn: 0,
+      spectatorCount: 0, coinQueue: [], aiBackfill: false, activeTurn: 0, chatHistory: [],
     });
   }
 
@@ -87,6 +188,14 @@ export function createNetClient(handlers = {}) {
     state.coinQueue = msg.coinQueue ?? [];
     state.aiBackfill = !!msg.aiBackfill;
     state.activeTurn = msg.activeTurn ?? 0;
+    if (Array.isArray(msg.chatHistory)) {
+      state.chatHistory = msg.chatHistory.slice(-30);
+      const signature = state.chatHistory.map(entry => entry?.id ?? entry?.ts).join(',');
+      if (signature !== lastChatSignature) {
+        lastChatSignature = signature;
+        emit('onChatHistory', state.chatHistory);
+      }
+    }
   }
 
   function handleIncoming(msg) {
@@ -110,6 +219,15 @@ export function createNetClient(handlers = {}) {
       case 'shot_commit': return emit('onShotCommit', msg);
       case 'shot_result': return emit('onShotResult', msg);
       case 'emote': return emit('onEmote', msg);
+      case 'chat': {
+        const message = msg.message;
+        if (message) {
+          state.chatHistory = [...state.chatHistory, message].slice(-30);
+          lastChatSignature = state.chatHistory.map(entry => entry?.id ?? entry?.ts).join(',');
+          emit('onChatHistory', state.chatHistory);
+        }
+        return emit('onChat', message);
+      }
       case 'spectator_nudge': return emit('onSpectatorNudge', msg);
       case 'ai_takeover':
         if (msg.roomState) applyRoomState(msg.roomState);
@@ -118,7 +236,7 @@ export function createNetClient(handlers = {}) {
     }
   }
 
-  function open(room, { name, variant } = {}) {
+  function open(room, { name, variant, avatar, points, tier, tierId, username } = {}) {
     disconnect();
     return new Promise((resolve, reject) => {
       const url = `${resolveWsUrl()}?room=${encodeURIComponent(room)}`;
@@ -134,7 +252,7 @@ export function createNetClient(handlers = {}) {
       };
       ws.onopen = () => {
         setStatus('connected');
-        send({ type: 'join', name, variant, clientId });
+        send({ type: 'join', name, variant, clientId, avatar, points, tier, tierId, username });
         keepalive = setInterval(() => send({ type: 'ping' }), KEEPALIVE_MS);
       };
       ws.onmessage = event => {
@@ -193,6 +311,13 @@ export function createNetClient(handlers = {}) {
     setStatus('disconnected');
   }
 
+  function sendChat(text, quickPhraseId) {
+    const payload = typeof text === 'object' && text !== null
+      ? { type: 'chat', text: text.text, quickPhraseId: text.quickPhraseId }
+      : { type: 'chat', text, quickPhraseId };
+    return send(payload);
+  }
+
   function sendAim(aim) {
     queuedAim = aim;
     const flush = () => {
@@ -207,6 +332,7 @@ export function createNetClient(handlers = {}) {
   }
 
   return {
+    connect: (options = {}) => open(options.room ?? options.roomId ?? options.code ?? 'new', options),
     createRoom: (options = {}) => open('new', options),
     joinRoom: (roomId, options = {}) => {
       const code = String(roomId ?? '').trim().toUpperCase();
@@ -218,6 +344,7 @@ export function createNetClient(handlers = {}) {
     sendShotCommit: shot => send({ type: 'shot_commit', ...shot }),
     sendShotResult: result => send({ type: 'shot_result', ...result }),
     sendEmote: emote => send({ type: 'emote', ...emote }),
+    sendChat,
     sendSpectatorNudge: kind => send({ type: 'spectator_nudge', kind }),
     toggleCoinQueue: join => send({ type: 'coin_queue', action: join ? 'join' : 'leave' }),
     requestAITakeover: () => send({ type: 'request_ai_takeover' }),
@@ -235,6 +362,7 @@ export function createNetClient(handlers = {}) {
       aiBackfill: state.aiBackfill,
       players: state.players,
       activeTurn: state.activeTurn,
+      chatHistory: state.chatHistory.map(entry => ({ ...entry })),
     }),
   };
 }

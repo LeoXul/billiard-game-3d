@@ -61,6 +61,45 @@ export const CAMERA_MODES = {
 };
 
 export const GAME_VARIANTS = { EIGHT_BALL: '8ball', SNOOKER: 'snooker' };
+
+export const RANK_TIERS = [
+  { id: 'bronze', label: '青铜', minPoints: 0, color: '#cd925e', icon: '🥉' },
+  { id: 'silver', label: '白银', minPoints: 300, color: '#cbd5e1', icon: '🥈' },
+  { id: 'gold', label: '黄金', minPoints: 700, color: '#facc15', icon: '🥇' },
+  { id: 'platinum', label: '铂金', minPoints: 1300, color: '#5eead4', icon: '🏅' },
+  { id: 'diamond', label: '钻石', minPoints: 2100, color: '#7dd3fc', icon: '💎' },
+  { id: 'master', label: '147宗师', minPoints: 3200, color: '#e9b5ff', icon: '👑' },
+];
+
+export function getRankTier(points) {
+  return RANK_TIERS.findLast(tier => points >= tier.minPoints) ?? RANK_TIERS[0];
+}
+
+export const ACHIEVEMENTS = [
+  { id: 'first_pot', title: '首次进球', desc: '首次合法打进一颗目标球', icon: '🎱', points: 30 },
+  { id: 'streak_3', title: '三连清台', desc: '连续三杆进球', icon: '🔥', points: 60 },
+  { id: 'streak_5', title: '五连炸裂', desc: '连续五杆进球', icon: '💥', points: 120 },
+  { id: 'masse_bottle', title: '弧线绕瓶大师', desc: '在弧线绕瓶挑战中绕过酒瓶进球', icon: '🌀', points: 100 },
+  { id: 'jump_bottle', title: '跳球越障大师', desc: '在跳球越瓶挑战中越过酒瓶进球', icon: '🚀', points: 100 },
+  { id: 'snooker_30', title: '斯诺克单杆破30', desc: '斯诺克单杆达到 30 分', icon: '⭐', points: 80 },
+  { id: 'snooker_50', title: '斯诺克单杆破50', desc: '斯诺克单杆达到 50 分', icon: '🌟', points: 150 },
+  { id: 'chalk_master', title: '巧粉达人', desc: '满巧粉状态下合法进球', icon: '🧊', points: 40 },
+  { id: 'spotlight_clutch', title: '聚光灯绝杀', desc: '在聚光灯下打进关键球', icon: '🔦', points: 120 },
+  { id: 'online_first_win', title: '联机首胜', desc: '首次赢得联机对局', icon: '🏆', points: 100 },
+  { id: 'party_king', title: '派对整活王', desc: '在派对模式中合法进球', icon: '🎉', points: 70 },
+  { id: 'challenge_clear', title: '残局挑战者', desc: '完成一次残局挑战', icon: '🎯', points: 90 },
+];
+
+export const QUICK_CHAT_PHRASES = [
+  { id: 'nice_shot', text: '好球！' },
+  { id: 'great_escape', text: '神仙解球' },
+  { id: 'go_easy', text: '手下留情' },
+  { id: 'rematch', text: '再来一局' },
+  { id: 'beautiful', text: '漂亮！' },
+];
+
+export const AVATAR_OPTIONS = ['🎱', '🕶️', '👑', '🔥', '🍸', '🦊', '🐉', '💎'];
+
 export const AI_DIFFICULTIES = {
   ROOKIE: 'rookie', AMATEUR: 'amateur', PRO: 'pro', MASTER: 'master',
 };

@@ -3,7 +3,13 @@
 // All furniture and patron waypoints stay outside the 12ft WPBSA snooker clearance envelope.
 
 import * as THREE from 'three';
-import { createHeartGlowTexture, createSparkleTexture } from './textures.js';
+import {
+  createHeartGlowTexture,
+  createSparkleTexture,
+  createPatronFaceTexture,
+  createFabricSheenTexture,
+  createHairStrandTexture,
+} from './textures.js';
 
 const FLOOR_Y = -0.80;
 const WALL_H = 3.60;
@@ -357,30 +363,635 @@ function createPatronShadowTexture() {
 }
 
 // ---------------------------------------------------------------------------
-// Upgraded Articulated Bar Patrons (4 Chic Women + 2 Men + 1 AI Opponent NPC)
+// Sculpted Stylized 3D Geometry Builders for Graceful Bar Patrons (v6)
+// ---------------------------------------------------------------------------
+function createSculptedHeadGeometry(isFemale) {
+  const geo = new THREE.SphereGeometry(0.095, 32, 24);
+  const pos = geo.attributes.position;
+  const sx = isFemale ? 0.90 : 0.95;
+  const sy = isFemale ? 1.09 : 1.07;
+  const sz = isFemale ? 0.97 : 0.98;
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const r = Math.hypot(x, y, z) || 1;
+    const nx = x / r;
+    const ny = y / r;
+    const nz = z / r;
+
+    x *= sx;
+    y *= sy;
+    z *= sz;
+
+    // Tapered V-line jaw & graceful chin contour
+    if (ny < -0.10) {
+      const chinT = clamp((-ny - 0.10) / 0.85, 0, 1);
+      const jawTaper = isFemale ? (1 - chinT * 0.28) : (1 - chinT * 0.16);
+      x *= jawTaper;
+      if (nz > 0.1) {
+        const chinFwd = Math.sin(chinT * Math.PI) * (isFemale ? 0.0085 : 0.011) * nz;
+        z += chinFwd;
+        y -= chinT * (isFemale ? 0.0045 : 0.003) * Math.max(0, nz);
+      }
+    }
+
+    // Subtle sculpted cheekbones
+    if (nz > 0.25 && ny > -0.28 && ny < 0.12) {
+      const cheekY = Math.exp(-Math.pow((ny + 0.09) / 0.14, 2));
+      const cheekX = Math.exp(-Math.pow((Math.abs(nx) - 0.50) / 0.22, 2));
+      const lift = (isFemale ? 0.0050 : 0.0040) * cheekY * cheekX * clamp(nz, 0, 1);
+      z += lift;
+      x += Math.sign(nx) * lift * 0.55;
+    }
+
+    // Refined sculpted 3D nose bridge & tip (catches warm lounge light seamlessly)
+    if (nz > 0.68 && Math.abs(nx) < 0.26 && ny > -0.30 && ny < 0.14) {
+      const noseW = Math.exp(-Math.pow(nx / (isFemale ? 0.095 : 0.115), 2));
+      const noseH = Math.exp(-Math.pow((ny + 0.11) / 0.12, 2));
+      const tipBoost = Math.exp(-Math.pow((ny + 0.17) / 0.065, 2)) * 0.45;
+      z += (isFemale ? 0.0105 : 0.0135) * noseW * (noseH + tipBoost);
+    }
+
+    // Gentle soft lip cushion matching the high-res Cupid's bow lip texture
+    if (nz > 0.68 && Math.abs(nx) < 0.30 && ny > -0.54 && ny < -0.28) {
+      const lipW = Math.exp(-Math.pow(nx / 0.16, 2));
+      const lipH = Math.exp(-Math.pow((ny + 0.41) / 0.075, 2));
+      z += (isFemale ? 0.0042 : 0.0032) * lipW * lipH;
+    }
+
+    // Soft forehead crown refinement
+    if (ny > 0.35 && nz > 0.3) {
+      const fore = Math.exp(-Math.pow((ny - 0.55) / 0.25, 2)) * clamp(nz, 0, 1);
+      z += fore * 0.0028;
+    }
+
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const FEM_NECK_PROFILE = [
+  [0.092, -0.026],
+  [0.068, -0.008],
+  [0.044,  0.012],
+  [0.036,  0.038],
+  [0.037,  0.066],
+  [0.043,  0.094],
+];
+
+const FEM_DECOLLETAGE_PROFILE = [
+  [0.112, 0.325],
+  [0.124, 0.360],
+  [0.135, 0.390],
+  [0.122, 0.412],
+  [0.092, 0.428],
+  [0.066, 0.438],
+  [0.048, 0.448],
+];
+
+function sampleLatheRadius(profile, y) {
+  if (y <= profile[0][1]) return profile[0][0];
+  const last = profile.length - 1;
+  if (y >= profile[last][1]) return profile[last][0];
+  for (let i = 0; i < last; i++) {
+    const [r0, y0] = profile[i];
+    const [r1, y1] = profile[i + 1];
+    if (y >= y0 && y <= y1) {
+      const t = (y - y0) / Math.max(1e-5, y1 - y0);
+      return r0 + (r1 - r0) * t;
+    }
+  }
+  return profile[last][0];
+}
+
+// Exact female neck + collarbone surface radii (torso space) for flush jewelry/straps
+function sampleFemaleNeckChestSurface(y) {
+  const neckY = y - 0.442;
+  const rNeck = sampleLatheRadius(FEM_NECK_PROFILE, neckY);
+  const neckRx = rNeck * 1.06;
+  const neckRz = rNeck * 0.90;
+
+  let decolRx = 0;
+  let decolRz = 0;
+  if (y <= 0.448) {
+    const rDecol = sampleLatheRadius(FEM_DECOLLETAGE_PROFILE, y);
+    decolRx = rDecol * 1.15;
+    decolRz = rDecol * 0.76;
+  }
+  return {
+    rx: Math.max(neckRx, decolRx),
+    rz: Math.max(neckRz, decolRz),
+  };
+}
+
+function createTaperedNeckGeometry(isFemale) {
+  const pts = isFemale
+    ? FEM_NECK_PROFILE.map(([r, y]) => new THREE.Vector2(r, y))
+    : [
+        new THREE.Vector2(0.112, -0.024),
+        new THREE.Vector2(0.078, -0.004),
+        new THREE.Vector2(0.052,  0.020),
+        new THREE.Vector2(0.049,  0.054),
+        new THREE.Vector2(0.052,  0.088),
+      ];
+  const geo = new THREE.LatheGeometry(pts, 20);
+  geo.scale(1.06, 1.0, 0.90);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createHourglassBodiceGeometry(offShoulder = false) {
+  // Continuous contoured hourglass profile from hip overlap -> cinched waist -> ribcage -> bust -> neckline
+  const pts = offShoulder
+    ? [
+        new THREE.Vector2(0.132, -0.045),
+        new THREE.Vector2(0.122,  0.010),
+        new THREE.Vector2(0.097,  0.075), // cinched hourglass waist
+        new THREE.Vector2(0.099,  0.125),
+        new THREE.Vector2(0.114,  0.195), // ribcage flare
+        new THREE.Vector2(0.132,  0.268), // sculpted bust peak
+        new THREE.Vector2(0.128,  0.322), // sweetheart upper neckline
+        new THREE.Vector2(0.122,  0.354),
+        new THREE.Vector2(0.104,  0.360),
+      ]
+    : [
+        new THREE.Vector2(0.132, -0.045),
+        new THREE.Vector2(0.122,  0.010),
+        new THREE.Vector2(0.097,  0.075),
+        new THREE.Vector2(0.099,  0.125),
+        new THREE.Vector2(0.114,  0.195),
+        new THREE.Vector2(0.132,  0.268),
+        new THREE.Vector2(0.131,  0.328),
+        new THREE.Vector2(0.131,  0.362), // fitted sleeveless upper chest
+        new THREE.Vector2(0.129,  0.382), // tailored scoop/boat neckline edge
+        new THREE.Vector2(0.112,  0.386), // tucks flush against decolletage
+      ];
+
+  const geo = new THREE.LatheGeometry(pts, 28);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const ang = Math.atan2(z, x); // +Z front => ang ~ +PI/2
+
+    // Smooth elliptical feminine torso cross-section (wider across X shoulders/hips, slender front-to-back)
+    const upperBlend = clamp((y - 0.24) / 0.14, 0, 1);
+    const lowerBlend = clamp((0.06 - y) / 0.10, 0, 1);
+    const widthScale = 1.06 + upperBlend * upperBlend * (3 - 2 * upperBlend) * 0.09 + lowerBlend * 0.06;
+    const depthScale = 0.78;
+    x *= widthScale;
+    z *= depthScale;
+
+    // Graceful anatomical front bust contour & subtle lower-back waist curve
+    const frontFactor = Math.max(0, Math.sin(ang));
+    const backFactor = Math.max(0, -Math.sin(ang));
+
+    const bustEnv = Math.exp(-Math.pow((y - 0.278) / 0.068, 2));
+    const twinCurve = 0.72 + 0.28 * Math.pow(Math.sin(ang * 2), 2);
+    z += frontFactor * bustEnv * 0.036 * twinCurve;
+
+    // Gentle hourglass back-waist hollow
+    const waistBackEnv = Math.exp(-Math.pow((y - 0.095) / 0.075, 2));
+    z += backFactor * waistBackEnv * 0.015;
+
+    // Subtle sweetheart / scoop neckline dip in front
+    if (offShoulder && y > 0.31) {
+      const topT = clamp((y - 0.31) / 0.05, 0, 1);
+      const centerDip = Math.pow(frontFactor, 4) * (1 - Math.abs(Math.cos(ang)) * 1.4);
+      y -= Math.max(0, centerDip) * topT * 0.026;
+    } else if (!offShoulder && y > 0.345) {
+      const topT = clamp((y - 0.345) / 0.042, 0, 1);
+      const centerDip = Math.pow(frontFactor, 2.6) * (1 - Math.abs(Math.cos(ang)) * 0.95);
+      y -= Math.max(0, centerDip) * topT * 0.018;
+    }
+
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createDecolletageGeometry() {
+  // Smooth bare upper chest, collarbones & sculpted shoulders blending seamlessly into neck & deltoids
+  const pts = FEM_DECOLLETAGE_PROFILE.map(([r, y]) => new THREE.Vector2(r, y));
+  const geo = new THREE.LatheGeometry(pts, 28);
+  geo.scale(1.15, 1.0, 0.76);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createFittedNecklaceGeometry() {
+  // Sculpted 3D necklace seated flush onto the exact base-of-neck & collarbone surface (zero floating gap)
+  const segs = 40;
+  const pts = [];
+  for (let i = 0; i < segs; i++) {
+    const theta = (i / segs) * Math.PI * 2; // +PI/2 = front (+Z), -PI/2 = back (-Z)
+    const front01 = 0.5 * (1 + Math.sin(theta));
+    const y = 0.445 - 0.031 * Math.pow(front01, 1.75);
+    const surf = sampleFemaleNeckChestSurface(y);
+    // Seat chain centerline just ~1.4mm outside skin so the 3.6mm tube rests completely flush
+    const pad = 0.0014;
+    pts.push(new THREE.Vector3(
+      Math.cos(theta) * (surf.rx + pad),
+      y,
+      Math.sin(theta) * (surf.rz + pad)
+    ));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts, true);
+  const geo = new THREE.TubeGeometry(curve, 44, 0.0036, 8, true);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createFittedDressStrapGeometry(sideSign) {
+  // Tailored sleeveless dress strap hugging the collarbone/shoulder contour flush with zero floating gap
+  const x = sideSign * 0.094;
+  const sampleZ = (y) => {
+    const surf = sampleFemaleNeckChestSurface(y);
+    const ratio = clamp(Math.abs(x) / Math.max(1e-4, surf.rx), 0, 0.995);
+    return surf.rz * Math.sqrt(Math.max(0, 1 - ratio * ratio));
+  };
+  const pts = [
+    new THREE.Vector3(x, 0.354,  sampleZ(0.354) + 0.002),
+    new THREE.Vector3(x, 0.388,  sampleZ(0.388) + 0.002),
+    new THREE.Vector3(x, 0.412,  sampleZ(0.412) + 0.002),
+    new THREE.Vector3(x, 0.426,  sampleZ(0.426) + 0.001),
+    new THREE.Vector3(x, 0.4315, 0.000),
+    new THREE.Vector3(x, 0.426, -(sampleZ(0.426) + 0.001)),
+    new THREE.Vector3(x, 0.412, -(sampleZ(0.412) + 0.002)),
+    new THREE.Vector3(x, 0.388, -(sampleZ(0.388) + 0.002)),
+    new THREE.Vector3(x, 0.354, -(sampleZ(0.354) + 0.002)),
+  ];
+  const curve = new THREE.CatmullRomCurve3(pts, false);
+  const geo = new THREE.TubeGeometry(curve, 22, 0.0095, 8, false);
+  const pos = geo.attributes.position;
+  const c = new THREE.Vector3();
+  const rings = 23;
+  const vpr = 9;
+  for (let i = 0; i < rings; i++) {
+    curve.getPointAt(i / 22, c);
+    for (let j = 0; j < vpr; j++) {
+      const idx = i * vpr + j;
+      // Flatten ribbon cleanly onto the skin while keeping stylish strap width across X
+      pos.setXYZ(
+        idx,
+        c.x + (pos.getX(idx) - c.x) * 1.45,
+        c.y + (pos.getY(idx) - c.y) * 0.42,
+        c.z + (pos.getZ(idx) - c.z) * 0.48
+      );
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createSculptedDeltoidGeometry(isFemale) {
+  // Sculpted anatomical deltoid cap overlapping smoothly into torso shoulder & tapering into upper arm
+  const pts = isFemale
+    ? [
+        new THREE.Vector2(0.0295, -0.072),
+        new THREE.Vector2(0.0335, -0.048),
+        new THREE.Vector2(0.0375, -0.022),
+        new THREE.Vector2(0.0400,  0.002),
+        new THREE.Vector2(0.0370,  0.022),
+        new THREE.Vector2(0.0250,  0.036),
+        new THREE.Vector2(0.0040,  0.041),
+      ]
+    : [
+        new THREE.Vector2(0.0465, -0.078),
+        new THREE.Vector2(0.0515, -0.048),
+        new THREE.Vector2(0.0565, -0.018),
+        new THREE.Vector2(0.0590,  0.006),
+        new THREE.Vector2(0.0530,  0.030),
+        new THREE.Vector2(0.0345,  0.048),
+        new THREE.Vector2(0.0050,  0.054),
+      ];
+  const geo = new THREE.LatheGeometry(pts, 18);
+  geo.scale(1.05, 1.0, 0.94);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createSculptedDressSkirtGeometry(style = 'slit') {
+  let pts;
+  if (style === 'flared') {
+    // Flared A-line cocktail skirt with graceful hem flow
+    pts = [
+      new THREE.Vector2(0.108,  0.072),
+      new THREE.Vector2(0.138,  0.012),
+      new THREE.Vector2(0.156, -0.052),
+      new THREE.Vector2(0.174, -0.145),
+      new THREE.Vector2(0.205, -0.265),
+      new THREE.Vector2(0.242, -0.375),
+    ];
+  } else if (style === 'sheath') {
+    // Chic fitted Parisian cocktail sheath hugging hourglass hips
+    pts = [
+      new THREE.Vector2(0.106,  0.072),
+      new THREE.Vector2(0.140,  0.008),
+      new THREE.Vector2(0.156, -0.062),
+      new THREE.Vector2(0.150, -0.175),
+      new THREE.Vector2(0.142, -0.305),
+      new THREE.Vector2(0.148, -0.415),
+    ];
+  } else {
+    // Glamorous fitted-to-flared evening midi skirt with high thigh slit
+    pts = [
+      new THREE.Vector2(0.108,  0.072),
+      new THREE.Vector2(0.142,  0.008),
+      new THREE.Vector2(0.158, -0.065),
+      new THREE.Vector2(0.154, -0.175),
+      new THREE.Vector2(0.172, -0.320),
+      new THREE.Vector2(0.204, -0.465),
+    ];
+  }
+
+  const geo = new THREE.LatheGeometry(pts, 36);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const ang = Math.atan2(z, x); // +Z front => PI/2
+
+    // Elliptical contoured hips
+    x *= 1.12;
+    z *= 0.86;
+
+    // Subtle sculpted rear hip fullness
+    const backFactor = Math.max(0, -Math.sin(ang));
+    const hipEnv = Math.exp(-Math.pow((y + 0.04) / 0.085, 2));
+    z -= backFactor * hipEnv * 0.022;
+
+    // Soft organic fabric pleats/ripples toward the hem
+    const hemT = clamp((0.02 - y) / 0.44, 0, 1);
+    const pleatFreq = style === 'flared' ? 10 : 7;
+    const pleatAmp = style === 'flared' ? 0.015 : (style === 'sheath' ? 0.004 : 0.009);
+    const ripple = Math.sin(ang * pleatFreq) * pleatAmp * hemT * hemT;
+    const r = Math.hypot(x, z) || 1;
+    x += (x / r) * ripple;
+    z += (z / r) * ripple;
+
+    // Stylish curved high side-front thigh slit (lifts hem cleanly on front-right thigh!)
+    if (style === 'slit' && y < -0.10) {
+      const slitCenter = Math.PI * 0.34; // front-right leg reveal
+      const dAng = Math.abs(wrapAngle(ang - slitCenter));
+      if (dAng < 0.42) {
+        const slitFactor = Math.pow(Math.cos((dAng / 0.42) * Math.PI * 0.5), 1.6);
+        const lift = slitFactor * clamp((-0.10 - y) / 0.36, 0, 1) * 0.24;
+        y += lift;
+      }
+    }
+
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createMaleBlazerTorsoGeometry() {
+  // Athletic V-taper tailored suit jacket torso
+  const pts = [
+    new THREE.Vector2(0.168, -0.020),
+    new THREE.Vector2(0.160,  0.040),
+    new THREE.Vector2(0.168,  0.140),
+    new THREE.Vector2(0.194,  0.295),
+    new THREE.Vector2(0.214,  0.415),
+    new THREE.Vector2(0.196,  0.468),
+    new THREE.Vector2(0.118,  0.490),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 24);
+  geo.scale(1.08, 1.0, 0.78);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createLatheLimbGeometry(radiiPairs, segs = 14) {
+  const pts = radiiPairs.map(([r, y]) => new THREE.Vector2(r, y));
+  const geo = new THREE.LatheGeometry(pts, segs);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createSculptedHandGeometry(isFemale) {
+  // Graceful tapered palm + softly curved fingers silhouette
+  const s = isFemale ? 0.88 : 1.08;
+  const pts = [
+    new THREE.Vector2(0.002, -0.056 * s),
+    new THREE.Vector2(0.014 * s, -0.044 * s),
+    new THREE.Vector2(0.022 * s, -0.020 * s),
+    new THREE.Vector2(0.023 * s,  0.004 * s),
+    new THREE.Vector2(0.019 * s,  0.022 * s),
+    new THREE.Vector2(0.006 * s,  0.028 * s),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 12);
+  geo.scale(0.62, 1.0, 1.15);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createTaperedHairRibbon(curvePoints, baseRadius, tipRadius, tubularSegs = 16, radialSegs = 8) {
+  const curve = new THREE.CatmullRomCurve3(curvePoints);
+  const geo = new THREE.TubeGeometry(curve, tubularSegs, 1.0, radialSegs, false);
+  const pos = geo.attributes.position;
+  const rings = tubularSegs + 1;
+  const vertsPerRing = radialSegs + 1;
+  const center = new THREE.Vector3();
+
+  for (let i = 0; i < rings; i++) {
+    const u = i / tubularSegs;
+    curve.getPointAt(u, center);
+    // Smooth swell near root-mid, graceful taper to delicate pointed hair tip
+    const swell = Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.5);
+    const radius = baseRadius * (1 - u * 0.72) * (0.72 + 0.34 * swell) + tipRadius * u;
+    for (let j = 0; j < vertsPerRing; j++) {
+      const idx = i * vertsPerRing + j;
+      const vx = pos.getX(idx) - center.x;
+      const vy = pos.getY(idx) - center.y;
+      const vz = pos.getZ(idx) - center.z;
+      pos.setXYZ(
+        idx,
+        center.x + vx * radius * 1.25,
+        center.y + vy * radius * 0.92,
+        center.z + vz * radius * 0.82
+      );
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createSculptedBobGeometry() {
+  // Smooth Parisian chin-length bob hugging temples & curving softly inward at the cheekbones
+  const pts = [
+    new THREE.Vector2(0.085,  0.094),
+    new THREE.Vector2(0.102,  0.054),
+    new THREE.Vector2(0.106,  0.005),
+    new THREE.Vector2(0.107, -0.048),
+    new THREE.Vector2(0.100, -0.092),
+    new THREE.Vector2(0.086, -0.112),
+  ];
+  // Wrap ~250 deg around back & both sides, leaving the front face cleanly framed
+  const geo = new THREE.LatheGeometry(pts, 24, Math.PI * 0.70, Math.PI * 1.60);
+  geo.scale(0.96, 1.0, 1.02);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildLayeredHair(style, hairMat, accentMat, sharedGeo) {
+  const hairGroup = new THREE.Group();
+
+  if (style === 'waves') {
+    // Sleek sculpted crown cap seated tightly against the temples
+    const crown = new THREE.Mesh(sharedGeo.femHairCrown, hairMat);
+    crown.position.set(0, 0.172, -0.012);
+    crown.scale.set(0.95, 1.05, 1.02);
+    hairGroup.add(crown);
+
+    // Soft side-parted framing bangs sweeping snugly across forehead & temples
+    const bangL = new THREE.Mesh(sharedGeo.bangWaveL, hairMat);
+    const bangR = new THREE.Mesh(sharedGeo.bangWaveR, hairMat);
+    hairGroup.add(bangL, bangR);
+
+    // Layered cascading Hollywood waves flowing down back & over shoulders
+    for (const waveGeo of sharedGeo.longWaveStrands) {
+      hairGroup.add(new THREE.Mesh(waveGeo, hairMat));
+    }
+  } else if (style === 'ponytail') {
+    // Sleek pulled-back crown + delicate face-framing front wisps tucked cleanly to temples
+    const crown = new THREE.Mesh(sharedGeo.femHairCrown, hairMat);
+    crown.position.set(0, 0.173, -0.009);
+    crown.scale.set(0.94, 1.05, 1.01);
+    hairGroup.add(crown);
+
+    const wispL = new THREE.Mesh(sharedGeo.wispL, hairMat);
+    const wispR = new THREE.Mesh(sharedGeo.wispR, hairMat);
+    hairGroup.add(wispL, wispR);
+
+    // Chic gold hair tie ring at high ponytail crown anchor
+    const tie = new THREE.Mesh(sharedGeo.hairTie, accentMat);
+    tie.position.set(0, 0.228, -0.088);
+    tie.rotation.x = 0.65;
+    hairGroup.add(tie);
+
+    const knot = new THREE.Mesh(sharedGeo.hairKnot, hairMat);
+    knot.position.set(0, 0.224, -0.092);
+    hairGroup.add(knot);
+
+    // Multi-strand arched high ponytail flowing gracefully down the back
+    for (const ptGeo of sharedGeo.ponytailStrands) {
+      hairGroup.add(new THREE.Mesh(ptGeo, hairMat));
+    }
+  } else if (style === 'bob') {
+    // Chic sculpted French bob framing the cheekbones with inward curl + swept bangs
+    const crown = new THREE.Mesh(sharedGeo.femHairCrown, hairMat);
+    crown.position.set(0, 0.173, -0.011);
+    crown.scale.set(0.96, 1.05, 1.02);
+    hairGroup.add(crown);
+
+    const bobShell = new THREE.Mesh(sharedGeo.bobShell, hairMat);
+    bobShell.position.set(0, 0.165, -0.008);
+    hairGroup.add(bobShell);
+
+    const bangL = new THREE.Mesh(sharedGeo.bangWaveL, hairMat);
+    const bangR = new THREE.Mesh(sharedGeo.bangWaveR, hairMat);
+    hairGroup.add(bangL, bangR);
+  } else {
+    // Groomed stylish men's short cut with swept quiff volume
+    const crown = new THREE.Mesh(sharedGeo.maleHairCrown, hairMat);
+    crown.position.set(0, 0.178, -0.012);
+    crown.scale.set(1.01, 1.05, 1.04);
+    const quiff = new THREE.Mesh(sharedGeo.maleQuiff, hairMat);
+    quiff.position.set(0.010, 0.236, 0.024);
+    quiff.rotation.set(-0.18, 0.15, -0.14);
+    hairGroup.add(crown, quiff);
+  }
+
+  return hairGroup;
+}
+
+// ---------------------------------------------------------------------------
+// Upgraded Sculpted Stylized Bar Patrons (4 Chic Women + 2 Men + 1 AI Opponent)
 // ---------------------------------------------------------------------------
 function buildPatronMesh(spec, sharedGeo, shadowMat) {
   const root = new THREE.Group();
   root.name = `BarPatron_${spec.name}`;
 
-  const skinMat = new THREE.MeshStandardMaterial({
+  const skinMat = new THREE.MeshPhysicalMaterial({
     color: spec.skinColor,
-    roughness: 0.58,
-    metalness: 0.02,
+    roughness: spec.isFemale ? 0.46 : 0.54,
+    metalness: 0.01,
+    sheen: spec.isFemale ? 0.26 : 0.14,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color(0xffd6c2),
+    clearcoat: spec.isFemale ? 0.06 : 0.02,
+    clearcoatRoughness: 0.48,
   });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: spec.hairColor,
-    roughness: 0.48,
-    metalness: 0.08,
+
+  // High-res procedural Canvas facial texture (eyes, catchlights, lashes, brows, blush, lips)
+  const faceTex = createPatronFaceTexture({
+    isFemale: spec.isFemale,
+    skinColor: spec.skinColor,
+    hairColor: spec.hairColor,
+    eyeColor: spec.eyeColor,
+    lipColor: spec.lipColor,
+    blushColor: spec.blushColor,
+    eyeshadowColor: spec.eyeshadowColor,
+    beautyMark: !!spec.beautyMark,
+    stubble: !spec.isFemale,
   });
-  const outfitMat = new THREE.MeshPhysicalMaterial({
+  const faceMat = new THREE.MeshPhysicalMaterial({
+    map: faceTex,
+    roughness: spec.isFemale ? 0.42 : 0.52,
+    metalness: 0.01,
+    sheen: spec.isFemale ? 0.24 : 0.12,
+    sheenRoughness: 0.70,
+    sheenColor: new THREE.Color(0xffd8c6),
+    clearcoat: spec.isFemale ? 0.08 : 0.02,
+    clearcoatRoughness: 0.40,
+  });
+
+  // Glossy multi-tonal hair material with combed strand highlights
+  const hairTex = createHairStrandTexture(spec.hairColor, spec.hairHighlight);
+  const hairMat = new THREE.MeshPhysicalMaterial({
+    map: hairTex,
+    color: 0xffffff,
+    roughness: spec.isFemale ? 0.34 : 0.46,
+    metalness: 0.06,
+    sheen: spec.isFemale ? 0.72 : 0.30,
+    sheenRoughness: 0.40,
+    sheenColor: new THREE.Color(spec.hairHighlight || 0xd6b08c),
+    clearcoat: spec.isFemale ? 0.24 : 0.08,
+    clearcoatRoughness: 0.34,
+    side: THREE.DoubleSide,
+  });
+
+  // Luxury satin / velvet / wool fabric textures with physical sheen
+  const fabricStyle = spec.fabricStyle || (spec.isFemale ? 'satin' : 'wool');
+  const fabricTex = createFabricSheenTexture({
+    style: fabricStyle,
     color: spec.outfitColor,
-    roughness: spec.isFemale ? 0.34 : 0.62,
-    metalness: 0.05,
-    sheen: spec.isFemale ? 0.52 : 0.18,
-    sheenRoughness: 0.55,
-    sheenColor: new THREE.Color(spec.accentColor || 0xffffff),
+    accentColor: spec.accentColor || 0xffffff,
   });
+  const isVelvet = fabricStyle === 'velvet';
+  const outfitMat = new THREE.MeshPhysicalMaterial({
+    map: fabricTex.map,
+    roughnessMap: fabricTex.roughnessMap,
+    color: 0xffffff,
+    roughness: isVelvet ? 0.72 : (spec.isFemale ? 0.28 : 0.68),
+    metalness: spec.isFemale ? (isVelvet ? 0.04 : 0.10) : 0.03,
+    sheen: spec.isFemale ? (isVelvet ? 0.92 : 0.68) : 0.22,
+    sheenRoughness: isVelvet ? 0.42 : 0.38,
+    sheenColor: new THREE.Color(spec.accentColor || 0xffffff),
+    clearcoat: spec.isFemale && !isVelvet ? 0.18 : 0.0,
+    clearcoatRoughness: 0.32,
+    side: THREE.DoubleSide,
+  });
+
   const secondaryMat = new THREE.MeshStandardMaterial({
     color: spec.secondaryColor || 0x1a1a1e,
     roughness: 0.65,
@@ -388,18 +999,25 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   });
   const shoeMat = new THREE.MeshPhysicalMaterial({
     color: spec.shoeColor || 0x151315,
-    roughness: 0.22,
-    clearcoat: 0.7,
+    roughness: 0.18,
+    metalness: 0.08,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.15,
   });
-  const goldAccentMat = new THREE.MeshStandardMaterial({
-    color: 0xd9b566,
-    roughness: 0.24,
-    metalness: 0.9,
+  const goldAccentMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe3bf6e,
+    roughness: 0.20,
+    metalness: 0.92,
+    clearcoat: 0.4,
   });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1c1412, roughness: 0.3 });
-  const lipMat = new THREE.MeshStandardMaterial({
-    color: spec.isFemale ? (spec.lipColor || 0xa83748) : 0x9c6358,
-    roughness: 0.42,
+  const pearlMat = new THREE.MeshPhysicalMaterial({
+    color: 0xfef8ef,
+    roughness: 0.14,
+    metalness: 0.08,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    sheen: 0.65,
+    sheenColor: new THREE.Color(0xfff0dd),
   });
 
   // Grounded contact shadow disc on floor
@@ -413,10 +1031,10 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   pelvis.position.y = hipY;
   root.add(pelvis);
 
-  // --- Articulated Legs (Left & Right) ---
+  // --- Articulated Sculpted Legs (Left & Right) ---
   function makeLeg(sideSign) {
     const hipPivot = new THREE.Group();
-    const hipOffset = spec.isFemale ? 0.088 : 0.108;
+    const hipOffset = spec.isFemale ? 0.082 : 0.106;
     hipPivot.position.set(sideSign * hipOffset, 0, 0);
 
     const upperLen = spec.isFemale ? 0.42 : 0.44;
@@ -434,6 +1052,13 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     kneePivot.position.y = -upperLen;
     hipPivot.add(kneePivot);
 
+    // Smooth rounded knee cap blends thigh -> calf seamlessly when walking/bending
+    const kneeCap = new THREE.Mesh(
+      spec.isFemale ? sharedGeo.femKneeJoint : sharedGeo.maleKneeJoint,
+      legMat
+    );
+    kneePivot.add(kneeCap);
+
     const calf = new THREE.Mesh(
       spec.isFemale ? sharedGeo.femCalf : sharedGeo.maleCalf,
       legMat
@@ -444,16 +1069,22 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     const foot = new THREE.Group();
     foot.position.y = -lowerLen;
     if (spec.isFemale) {
+      // Chic sculpted pointed-toe stiletto heels with arched sole & delicate ankle strap
       const vamp = new THREE.Mesh(sharedGeo.heelVamp, shoeMat);
-      vamp.position.set(0, -0.04, 0.032);
+      vamp.position.set(0, -0.056, 0.044);
+      vamp.rotation.x = 0.24;
+      const heelCup = new THREE.Mesh(sharedGeo.heelCup, shoeMat);
+      heelCup.position.set(0, -0.020, -0.018);
       const stiletto = new THREE.Mesh(sharedGeo.stiletto, shoeMat);
-      stiletto.position.set(0, -0.042, -0.028);
+      stiletto.position.set(0, -0.046, -0.026);
       const ankleStrap = new THREE.Mesh(sharedGeo.ankleStrap, shoeMat);
-      ankleStrap.position.set(0, 0.035, -0.005);
-      foot.add(vamp, stiletto, ankleStrap);
+      ankleStrap.position.set(0, 0.018, -0.004);
+      const buckle = new THREE.Mesh(sharedGeo.earStud, goldAccentMat);
+      buckle.position.set(sideSign * 0.026, 0.018, -0.002);
+      foot.add(vamp, heelCup, stiletto, ankleStrap, buckle);
     } else {
       const loafer = new THREE.Mesh(sharedGeo.maleShoe, shoeMat);
-      loafer.position.set(0, -0.038, 0.038);
+      loafer.position.set(0, -0.040, 0.040);
       foot.add(loafer);
     }
     kneePivot.add(foot);
@@ -465,11 +1096,14 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
   const rightLeg = makeLeg(1);
   pelvis.add(leftLeg.hipPivot, rightLeg.hipPivot);
 
-  // --- Skirt / Hip Silhouette ---
+  // --- Sculpted Cocktail / Evening Skirt or Tailored Trousers Hip ---
   let skirtMesh = null;
   if (spec.isFemale) {
-    skirtMesh = new THREE.Mesh(sharedGeo.dressSkirt, outfitMat);
-    skirtMesh.position.y = -0.15;
+    const skirtKey = spec.skirtStyle === 'flared'
+      ? 'dressSkirtFlared'
+      : (spec.skirtStyle === 'sheath' ? 'dressSkirtSheath' : 'dressSkirtSlit');
+    skirtMesh = new THREE.Mesh(sharedGeo[skirtKey], outfitMat);
+    skirtMesh.position.y = 0.01;
     pelvis.add(skirtMesh);
   } else {
     const hipBox = new THREE.Mesh(sharedGeo.malePelvis, secondaryMat);
@@ -477,168 +1111,212 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
     pelvis.add(hipBox);
   }
 
-  // --- Upper Torso ---
+  // --- Sculpted Hourglass Upper Torso / Tailored Blazer ---
   const torso = new THREE.Group();
   torso.position.y = 0.05;
   pelvis.add(torso);
 
   if (spec.isFemale) {
-    const waist = new THREE.Mesh(sharedGeo.femWaist, outfitMat);
-    waist.position.y = 0.10;
-    const bust = new THREE.Mesh(sharedGeo.femBust, outfitMat);
-    bust.position.y = 0.28;
-    const belt = new THREE.Mesh(sharedGeo.beltRing, goldAccentMat);
-    belt.position.y = 0.07;
-    const shoulders = new THREE.Mesh(sharedGeo.femShoulders, spec.offShoulder ? skinMat : outfitMat);
-    shoulders.position.y = 0.39;
-    torso.add(waist, bust, belt, shoulders);
+    const bodice = new THREE.Mesh(
+      spec.offShoulder ? sharedGeo.femBodiceOffShoulder : sharedGeo.femBodiceFitted,
+      outfitMat
+    );
+    torso.add(bodice);
 
-    const necklace = new THREE.Mesh(sharedGeo.necklace, goldAccentMat);
-    necklace.position.set(0, 0.435, 0.012);
-    necklace.rotation.x = Math.PI * 0.42;
+    // Continuous smooth bare décolletage, collarbones & sculpted shoulder slopes
+    const decol = new THREE.Mesh(sharedGeo.femDecolletage, skinMat);
+    torso.add(decol);
+
+    // Torso-side sculpted shoulder bridges blend collarbone/trapezius seamlessly into arm deltoids
+    for (const sideSign of [-1, 1]) {
+      const shBridge = new THREE.Mesh(sharedGeo.femShoulderBridge, skinMat);
+      shBridge.position.set(sideSign * 0.128, 0.390, -0.003);
+      shBridge.rotation.z = -sideSign * 0.24;
+      torso.add(shBridge);
+    }
+
+    if (spec.offShoulder) {
+      // Chic draped satin off-shoulder straps hugging upper deltoids
+      const strapL = new THREE.Mesh(sharedGeo.shoulderStrap, outfitMat);
+      strapL.position.set(-0.144, 0.348, 0.002);
+      strapL.rotation.z = 0.30;
+      const strapR = new THREE.Mesh(sharedGeo.shoulderStrap, outfitMat);
+      strapR.position.set(0.144, 0.348, 0.002);
+      strapR.rotation.z = -0.30;
+      torso.add(strapL, strapR);
+    } else {
+      // Tailored sleeveless dress straps seated flush over the collarbone/shoulders
+      const strapL = new THREE.Mesh(sharedGeo.femStrapL, outfitMat);
+      const strapR = new THREE.Mesh(sharedGeo.femStrapR, outfitMat);
+      torso.add(strapL, strapR);
+    }
+
+    // Delicate metallic gold waist sash hugging the cinched hourglass waist
+    const belt = new THREE.Mesh(sharedGeo.beltRing, goldAccentMat);
+    belt.position.y = 0.078;
+    belt.scale.set(1.06, 1.0, 0.80);
+    torso.add(belt);
+
+    // Fitted collarbone necklace + luminous pearl or gold gem pendant seated flush on collarbone/base of neck
+    const necklace = new THREE.Mesh(
+      sharedGeo.necklace,
+      spec.jewelryStyle === 'pearl' ? pearlMat : goldAccentMat
+    );
     torso.add(necklace);
 
-    // Delicate pendant + clutch bag at left hip
-    const pendant = new THREE.Mesh(sharedGeo.pendant, goldAccentMat);
-    pendant.position.set(0, 0.385, 0.115);
+    const pendant = new THREE.Mesh(
+      sharedGeo.pendant,
+      spec.jewelryStyle === 'pearl' ? pearlMat : goldAccentMat
+    );
+    pendant.position.set(0, 0.406, 0.0965);
     torso.add(pendant);
   } else {
     const chest = new THREE.Mesh(sharedGeo.maleTorso, outfitMat);
-    chest.position.y = 0.24;
+    torso.add(chest);
+    for (const sideSign of [-1, 1]) {
+      const shPad = new THREE.Mesh(sharedGeo.maleShoulderBridge, outfitMat);
+      shPad.position.set(sideSign * 0.186, 0.438, -0.002);
+      shPad.rotation.z = -sideSign * 0.16;
+      torso.add(shPad);
+    }
     const shirtFront = new THREE.Mesh(sharedGeo.shirtV, new THREE.MeshStandardMaterial({
       color: spec.shirtColor || 0xf2eee6,
       roughness: 0.72,
     }));
-    shirtFront.position.set(0, 0.31, 0.092);
+    shirtFront.position.set(0, 0.36, 0.132);
     const belt = new THREE.Mesh(sharedGeo.maleBelt, shoeMat);
-    belt.position.y = 0.01;
-    torso.add(chest, shirtFront, belt);
+    belt.position.y = 0.005;
+    torso.add(shirtFront, belt);
 
-    // Tailored lapels, tie / pocket square for the AI Opponent & blazer patrons
     const tieMat = new THREE.MeshStandardMaterial({
       color: spec.tieColor || 0x6b1c26,
-      roughness: 0.44,
+      roughness: 0.40,
     });
     const tie = new THREE.Mesh(sharedGeo.tie, tieMat);
-    tie.position.set(0, 0.29, 0.12);
+    tie.position.set(0, 0.32, 0.146);
     torso.add(tie);
+
+    const lapelL = new THREE.Mesh(sharedGeo.lapel, outfitMat);
+    lapelL.position.set(-0.072, 0.365, 0.142);
+    lapelL.rotation.z = 0.22;
+    const lapelR = new THREE.Mesh(sharedGeo.lapel, outfitMat);
+    lapelR.position.set(0.072, 0.365, 0.142);
+    lapelR.rotation.z = -0.22;
+    torso.add(lapelL, lapelR);
+
     if (spec.isOpponent) {
-      const lapelL = new THREE.Mesh(sharedGeo.lapel, outfitMat);
-      lapelL.position.set(-0.075, 0.34, 0.115);
-      lapelL.rotation.z = 0.22;
-      const lapelR = new THREE.Mesh(sharedGeo.lapel, outfitMat);
-      lapelR.position.set(0.075, 0.34, 0.115);
-      lapelR.rotation.z = -0.22;
       const pocketSquare = new THREE.Mesh(sharedGeo.pocketSquare, tieMat);
-      pocketSquare.position.set(0.12, 0.36, 0.125);
-      torso.add(lapelL, lapelR, pocketSquare);
+      pocketSquare.position.set(0.118, 0.372, 0.148);
+      torso.add(pocketSquare);
     }
   }
 
-  // --- Neck & Head Pivot ---
+  // --- Graceful Tapered Neck, Sculpted Head, High-Res Face & Layered Hair ---
   const headPivot = new THREE.Group();
-  headPivot.position.y = spec.isFemale ? 0.45 : 0.50;
+  headPivot.position.y = spec.isFemale ? 0.442 : 0.495;
   torso.add(headPivot);
 
-  const neck = new THREE.Mesh(sharedGeo.neck, skinMat);
-  neck.position.y = 0.038;
+  const neck = new THREE.Mesh(
+    spec.isFemale ? sharedGeo.femNeck : sharedGeo.maleNeck,
+    skinMat
+  );
   headPivot.add(neck);
 
-  const head = new THREE.Mesh(sharedGeo.head, skinMat);
-  head.position.y = 0.158;
-  head.scale.set(0.92, 1.08, 0.96);
+  // Sculpted head mesh using high-res procedural facial Canvas texture
+  const head = new THREE.Mesh(
+    spec.isFemale ? sharedGeo.femHead : sharedGeo.maleHead,
+    faceMat
+  );
+  head.position.y = 0.162;
   headPivot.add(head);
 
-  // Subtle facial features (eyes, brows, nose, lips)
-  const eyeL = new THREE.Mesh(sharedGeo.eye, eyeMat);
-  eyeL.position.set(-0.036, 0.172, 0.086);
-  const eyeR = new THREE.Mesh(sharedGeo.eye, eyeMat);
-  eyeR.position.set(0.036, 0.172, 0.086);
-  const nose = new THREE.Mesh(sharedGeo.nose, skinMat);
-  nose.position.set(0, 0.145, 0.096);
-  const lips = new THREE.Mesh(sharedGeo.lips, lipMat);
-  lips.position.set(0, 0.115, 0.089);
-  headPivot.add(eyeL, eyeR, nose, lips);
+  // Subtle sculpted ears
+  const earL = new THREE.Mesh(sharedGeo.ear, skinMat);
+  earL.position.set(-0.083, 0.155, -0.004);
+  earL.rotation.z = 0.16;
+  const earR = new THREE.Mesh(sharedGeo.ear, skinMat);
+  earR.position.set(0.083, 0.155, -0.004);
+  earR.rotation.z = -0.16;
+  headPivot.add(earL, earR);
 
-  // Styled Hair
-  const hairCrown = new THREE.Mesh(sharedGeo.hairCrown, hairMat);
-  hairCrown.position.set(0, 0.188, -0.012);
-  hairCrown.scale.set(1.02, 1.02, 1.05);
-  headPivot.add(hairCrown);
+  // Layered Sculpted Hair with silky strand highlights
+  const hairGroup = buildLayeredHair(spec.hairStyle, hairMat, goldAccentMat, sharedGeo);
+  headPivot.add(hairGroup);
 
-  if (spec.hairStyle === 'waves') {
-    const backHair = new THREE.Mesh(sharedGeo.longWaves, hairMat);
-    backHair.position.set(0, 0.04, -0.068);
-    const sideL = new THREE.Mesh(sharedGeo.hairSideLock, hairMat);
-    sideL.position.set(-0.088, 0.075, -0.015);
-    const sideR = new THREE.Mesh(sharedGeo.hairSideLock, hairMat);
-    sideR.position.set(0.088, 0.075, -0.015);
-    headPivot.add(backHair, sideL, sideR);
-  } else if (spec.hairStyle === 'ponytail') {
-    const bun = new THREE.Mesh(sharedGeo.hairBun, hairMat);
-    bun.position.set(0, 0.22, -0.095);
-    const tail = new THREE.Mesh(sharedGeo.ponytail, hairMat);
-    tail.position.set(0, 0.09, -0.125);
-    tail.rotation.x = 0.22;
-    headPivot.add(bun, tail);
-  } else if (spec.hairStyle === 'bob') {
-    const bobBack = new THREE.Mesh(sharedGeo.bobCut, hairMat);
-    bobBack.position.set(0, 0.115, -0.032);
-    headPivot.add(bobBack);
-  } else {
-    const topHair = new THREE.Mesh(sharedGeo.shortHair, hairMat);
-    topHair.position.set(0, 0.224, 0.012);
-    headPivot.add(topHair);
-  }
-
+  // Luminous Pearl & Gold Drop Earrings for women
   if (spec.isFemale) {
-    const earL = new THREE.Mesh(sharedGeo.earring, goldAccentMat);
-    earL.position.set(-0.098, 0.135, 0.004);
-    const earR = new THREE.Mesh(sharedGeo.earring, goldAccentMat);
-    earR.position.set(0.098, 0.135, 0.004);
-    headPivot.add(earL, earR);
+    const dropMat = spec.jewelryStyle === 'pearl' ? pearlMat : goldAccentMat;
+    for (const sideSign of [-1, 1]) {
+      const earring = new THREE.Group();
+      earring.position.set(sideSign * 0.088, 0.138, 0.004);
+      const stud = new THREE.Mesh(sharedGeo.earStud, goldAccentMat);
+      const link = new THREE.Mesh(sharedGeo.earLink, goldAccentMat);
+      link.position.y = -0.010;
+      const drop = new THREE.Mesh(sharedGeo.earDrop, dropMat);
+      drop.position.y = -0.022;
+      earring.add(stud, link, drop);
+      headPivot.add(earring);
+    }
   }
 
-  // --- Articulated Arms ---
-  const shoulderY = spec.isFemale ? 0.39 : 0.44;
-  const shoulderX = spec.isFemale ? 0.165 : 0.215;
-  const sleeveMat = spec.isFemale ? skinMat : outfitMat;
+  // --- Natural Articulated Tapered Arms & Sculpted Hands ---
+  const shoulderY = spec.isFemale ? 0.388 : 0.436;
+  const shoulderX = spec.isFemale ? 0.144 : 0.204;
+  const sleeveMat = spec.isFemale ? (spec.offShoulder ? skinMat : outfitMat) : outfitMat;
 
   function makeArm(sideSign) {
     const shoulder = new THREE.Group();
-    shoulder.position.set(sideSign * shoulderX, shoulderY, 0);
+    shoulder.position.set(sideSign * shoulderX, shoulderY, -0.003);
     torso.add(shoulder);
+
+    // Sculpted anatomical deltoid cap overlaps smoothly into torso shoulder bridge & upper arm
+    const deltoid = new THREE.Mesh(
+      spec.isFemale ? sharedGeo.femShoulderJoint : sharedGeo.maleShoulderJoint,
+      spec.isFemale ? skinMat : outfitMat
+    );
+    deltoid.position.set(-sideSign * (spec.isFemale ? 0.004 : 0.005), 0.002, 0);
+    shoulder.add(deltoid);
 
     const upper = new THREE.Mesh(
       spec.isFemale ? sharedGeo.femArm : sharedGeo.maleArm,
-      sleeveMat
+      spec.isFemale ? skinMat : sleeveMat
     );
     upper.position.y = -0.135;
     shoulder.add(upper);
-    // Cover the flat end of the upper arm even when it swings straight forward.
-    if (spec.isFemale) shoulder.add(new THREE.Mesh(sharedGeo.femShoulderJoint, skinMat));
 
     const elbow = new THREE.Group();
     elbow.position.y = -0.265;
     shoulder.add(elbow);
 
+    const elbowJoint = new THREE.Mesh(
+      spec.isFemale ? sharedGeo.femElbowJoint : sharedGeo.maleElbowJoint,
+      spec.isFemale ? skinMat : outfitMat
+    );
+    elbow.add(elbowJoint);
+
     const fore = new THREE.Mesh(
       spec.isFemale ? sharedGeo.femForearm : sharedGeo.maleForearm,
-      spec.isOpponent ? outfitMat : skinMat
+      spec.isOpponent || !spec.isFemale ? outfitMat : skinMat
     );
-    fore.position.y = -0.125;
+    fore.position.y = -0.122;
     elbow.add(fore);
 
     const wrist = new THREE.Group();
-    wrist.position.y = -0.25;
+    wrist.position.y = -0.244;
     elbow.add(wrist);
 
-    const hand = new THREE.Mesh(sharedGeo.hand, skinMat);
+    const hand = new THREE.Mesh(
+      spec.isFemale ? sharedGeo.femHand : sharedGeo.maleHand,
+      skinMat
+    );
+    hand.position.y = -0.012;
     wrist.add(hand);
 
-    const bracelet = new THREE.Mesh(sharedGeo.bracelet, goldAccentMat);
-    bracelet.position.y = 0.022;
-    wrist.add(bracelet);
+    if (spec.isFemale) {
+      const bracelet = new THREE.Mesh(sharedGeo.bracelet, goldAccentMat);
+      bracelet.position.y = 0.018;
+      wrist.add(bracelet);
+    }
 
     return { shoulder, elbow, wrist, hand };
   }
@@ -1444,60 +2122,165 @@ export function createBarScene(scene) {
   danceLightPink.position.set(dancefloorCenter.x - 0.2, FLOOR_Y + 1.75, dancefloorCenter.z + 0.3);
   group.add(danceLightPink);
 
-  // 10. Shared Geometries for 7 Animated Patrons (4 Women + 2 Men + 1 AI Opponent)
+  // 10. Sculpted Shared Geometries for 7 Animated Patrons (4 Chic Women + 2 Men + 1 AI Opponent)
+  const longWaveStrands = [
+    // Center & back cascading Hollywood waves
+    createTaperedHairRibbon([
+      new THREE.Vector3( 0.000,  0.235, -0.078),
+      new THREE.Vector3( 0.012,  0.145, -0.116),
+      new THREE.Vector3(-0.010,  0.040, -0.104),
+      new THREE.Vector3( 0.012, -0.065, -0.122),
+      new THREE.Vector3( 0.000, -0.165, -0.108),
+    ], 0.046, 0.014, 16, 8),
+    createTaperedHairRibbon([
+      new THREE.Vector3(-0.048,  0.228, -0.062),
+      new THREE.Vector3(-0.072,  0.138, -0.102),
+      new THREE.Vector3(-0.062,  0.032, -0.092),
+      new THREE.Vector3(-0.082, -0.068, -0.108),
+      new THREE.Vector3(-0.068, -0.155, -0.092),
+    ], 0.042, 0.012, 16, 8),
+    createTaperedHairRibbon([
+      new THREE.Vector3( 0.048,  0.228, -0.062),
+      new THREE.Vector3( 0.072,  0.138, -0.102),
+      new THREE.Vector3( 0.062,  0.032, -0.092),
+      new THREE.Vector3( 0.082, -0.068, -0.108),
+      new THREE.Vector3( 0.068, -0.155, -0.092),
+    ], 0.042, 0.012, 16, 8),
+    // Lush side-shoulder flowing waves hugging temples & framing the neck & collarbone
+    createTaperedHairRibbon([
+      new THREE.Vector3(-0.072,  0.210, -0.018),
+      new THREE.Vector3(-0.092,  0.132, -0.026),
+      new THREE.Vector3(-0.090,  0.038, -0.008),
+      new THREE.Vector3(-0.104, -0.052,  0.010),
+      new THREE.Vector3(-0.096, -0.118,  0.018),
+    ], 0.031, 0.008, 14, 8),
+    createTaperedHairRibbon([
+      new THREE.Vector3( 0.072,  0.210, -0.018),
+      new THREE.Vector3( 0.092,  0.132, -0.026),
+      new THREE.Vector3( 0.090,  0.038, -0.008),
+      new THREE.Vector3( 0.104, -0.052,  0.010),
+      new THREE.Vector3( 0.096, -0.118,  0.018),
+    ], 0.031, 0.008, 14, 8),
+  ];
+
+  const ponytailStrands = [
+    createTaperedHairRibbon([
+      new THREE.Vector3( 0.000,  0.228, -0.092),
+      new THREE.Vector3( 0.004,  0.264, -0.140),
+      new THREE.Vector3(-0.008,  0.195, -0.174),
+      new THREE.Vector3( 0.010,  0.078, -0.160),
+      new THREE.Vector3( 0.000, -0.048, -0.172),
+    ], 0.038, 0.010, 16, 8),
+    createTaperedHairRibbon([
+      new THREE.Vector3(-0.012,  0.228, -0.094),
+      new THREE.Vector3(-0.032,  0.252, -0.136),
+      new THREE.Vector3(-0.042,  0.175, -0.162),
+      new THREE.Vector3(-0.028,  0.068, -0.148),
+      new THREE.Vector3(-0.038, -0.032, -0.158),
+    ], 0.030, 0.008, 14, 7),
+    createTaperedHairRibbon([
+      new THREE.Vector3( 0.012,  0.228, -0.094),
+      new THREE.Vector3( 0.032,  0.252, -0.136),
+      new THREE.Vector3( 0.042,  0.175, -0.162),
+      new THREE.Vector3( 0.028,  0.068, -0.148),
+      new THREE.Vector3( 0.038, -0.032, -0.158),
+    ], 0.030, 0.008, 14, 7),
+  ];
+
   const sharedGeo = {
-    shadowDisc:    new THREE.CircleGeometry(0.28, 16).rotateX(-Math.PI / 2),
-    femThigh:      new THREE.CylinderGeometry(0.062, 0.048, 0.42, 10),
-    femCalf:       new THREE.CylinderGeometry(0.044, 0.028, 0.42, 10),
-    maleThigh:     new THREE.CylinderGeometry(0.080, 0.068, 0.44, 10),
-    maleCalf:      new THREE.CylinderGeometry(0.064, 0.048, 0.44, 10),
-    heelVamp:      new THREE.BoxGeometry(0.064, 0.036, 0.13),
-    stiletto:      new THREE.CylinderGeometry(0.008, 0.006, 0.075, 6),
-    ankleStrap:    new THREE.TorusGeometry(0.034, 0.006, 6, 12).rotateX(Math.PI / 2),
-    maleShoe:      new THREE.BoxGeometry(0.086, 0.062, 0.19),
-    dressSkirt:    new THREE.CylinderGeometry(0.135, 0.225, 0.44, 16),
-    malePelvis:    new THREE.CylinderGeometry(0.165, 0.155, 0.15, 12),
-    femWaist:      new THREE.CylinderGeometry(0.118, 0.132, 0.20, 14),
-    femBust:       new THREE.CylinderGeometry(0.145, 0.118, 0.22, 14),
-    femShoulders:  new THREE.CylinderGeometry(0.145, 0.152, 0.07, 14),
-    femShoulderJoint: new THREE.SphereGeometry(0.036, 12, 8),
-    beltRing:      new THREE.TorusGeometry(0.125, 0.012, 8, 20).rotateX(Math.PI / 2),
-    necklace:      new THREE.TorusGeometry(0.064, 0.006, 6, 16),
-    pendant:       new THREE.OctahedronGeometry(0.013, 0),
-    maleTorso:     new THREE.CylinderGeometry(0.205, 0.162, 0.48, 14),
-    shirtV:        new THREE.ConeGeometry(0.085, 0.20, 4).rotateZ(Math.PI),
-    tie:           new THREE.BoxGeometry(0.036, 0.21, 0.012),
-    lapel:         new THREE.BoxGeometry(0.055, 0.19, 0.012),
-    pocketSquare:  new THREE.BoxGeometry(0.045, 0.018, 0.012),
-    maleBelt:      new THREE.CylinderGeometry(0.166, 0.166, 0.036, 14),
-    neck:          new THREE.CylinderGeometry(0.042, 0.048, 0.09, 10),
-    head:          new THREE.SphereGeometry(0.098, 14, 12),
-    eye:           new THREE.SphereGeometry(0.009, 6, 6),
-    nose:          new THREE.ConeGeometry(0.010, 0.024, 6).rotateX(Math.PI / 2),
-    lips:          new THREE.SphereGeometry(0.018, 8, 6).scale(1.5, 0.45, 0.4),
-    hairCrown:     new THREE.SphereGeometry(0.104, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    longWaves:     new THREE.CylinderGeometry(0.096, 0.118, 0.28, 12),
-    hairSideLock:  new THREE.CylinderGeometry(0.026, 0.022, 0.22, 8),
-    hairBun:       new THREE.SphereGeometry(0.056, 10, 8),
-    ponytail:      new THREE.CylinderGeometry(0.032, 0.018, 0.26, 10),
-    bobCut:        new THREE.CylinderGeometry(0.108, 0.114, 0.15, 14),
-    shortHair:     new THREE.SphereGeometry(0.095, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.48),
-    earring:       new THREE.SphereGeometry(0.012, 8, 6),
-    femArm:        new THREE.CylinderGeometry(0.032, 0.026, 0.27, 8),
-    femForearm:    new THREE.CylinderGeometry(0.025, 0.020, 0.25, 8),
-    maleArm:       new THREE.CylinderGeometry(0.048, 0.040, 0.27, 8),
-    maleForearm:   new THREE.CylinderGeometry(0.038, 0.030, 0.25, 8),
-    hand:          new THREE.SphereGeometry(0.028, 8, 6),
-    bracelet:      new THREE.TorusGeometry(0.026, 0.005, 6, 12).rotateX(Math.PI / 2),
-    clutch:        new THREE.BoxGeometry(0.105, 0.055, 0.028),
-    phone:         new THREE.BoxGeometry(0.046, 0.088, 0.008),
-    phoneScreen:   new THREE.PlaneGeometry(0.038, 0.074),
-    glassBase:     new THREE.CylinderGeometry(0.028, 0.028, 0.006, 10),
-    glassStem:     new THREE.CylinderGeometry(0.004, 0.004, 0.08, 6),
-    martiniBowl:   new THREE.ConeGeometry(0.042, 0.056, 12, 1, true).rotateX(Math.PI),
-    martiniLiquid: new THREE.ConeGeometry(0.034, 0.038, 10).rotateX(Math.PI),
-    rocksGlass:    new THREE.CylinderGeometry(0.034, 0.030, 0.082, 12),
-    rocksLiquid:   new THREE.CylinderGeometry(0.029, 0.027, 0.046, 10),
+    shadowDisc:          new THREE.CircleGeometry(0.28, 16).rotateX(-Math.PI / 2),
+    femThigh:            createLatheLimbGeometry([[0.038, -0.21], [0.045, -0.12], [0.056, 0.0], [0.065, 0.13], [0.068, 0.21]], 16),
+    femCalf:             createLatheLimbGeometry([[0.023, -0.21], [0.027, -0.12], [0.042, 0.02], [0.045, 0.11], [0.038, 0.21]], 16),
+    femKneeJoint:        new THREE.SphereGeometry(0.039, 12, 10),
+    maleThigh:           createLatheLimbGeometry([[0.064, -0.22], [0.072, -0.06], [0.080, 0.12], [0.084, 0.22]], 14),
+    maleCalf:            createLatheLimbGeometry([[0.048, -0.22], [0.056, -0.05], [0.064, 0.12], [0.062, 0.22]], 14),
+    maleKneeJoint:       new THREE.SphereGeometry(0.062, 10, 8),
+    heelVamp:            new THREE.ConeGeometry(0.030, 0.118, 12).rotateX(Math.PI * 0.5).scale(1.0, 0.52, 1.0),
+    heelCup:             new THREE.SphereGeometry(0.027, 10, 8).scale(0.92, 0.85, 1.15),
+    stiletto:            new THREE.CylinderGeometry(0.0065, 0.0042, 0.084, 8),
+    ankleStrap:          new THREE.TorusGeometry(0.027, 0.0045, 6, 14).rotateX(Math.PI / 2),
+    maleShoe:            new THREE.CapsuleGeometry(0.036, 0.115, 6, 12).rotateX(Math.PI * 0.5).scale(1.12, 0.78, 1.0),
+    dressSkirtSlit:      createSculptedDressSkirtGeometry('slit'),
+    dressSkirtFlared:    createSculptedDressSkirtGeometry('flared'),
+    dressSkirtSheath:    createSculptedDressSkirtGeometry('sheath'),
+    malePelvis:          new THREE.CylinderGeometry(0.168, 0.158, 0.15, 16).scale(1.06, 1.0, 0.82),
+    femBodiceOffShoulder:createHourglassBodiceGeometry(true),
+    femBodiceFitted:     createHourglassBodiceGeometry(false),
+    femDecolletage:      createDecolletageGeometry(),
+    femShoulderBridge:   new THREE.SphereGeometry(0.037, 14, 12).scale(1.12, 0.88, 0.94),
+    maleShoulderBridge:  new THREE.SphereGeometry(0.056, 12, 10).scale(1.10, 0.90, 0.94),
+    femStrapL:           createFittedDressStrapGeometry(-1),
+    femStrapR:           createFittedDressStrapGeometry(1),
+    shoulderStrap:       new THREE.TorusGeometry(0.040, 0.007, 6, 14, Math.PI * 0.85).rotateY(Math.PI * 0.5),
+    beltRing:            new THREE.TorusGeometry(0.102, 0.0085, 8, 28).rotateX(Math.PI / 2),
+    necklace:            createFittedNecklaceGeometry(),
+    pendant:             new THREE.SphereGeometry(0.0090, 12, 10).scale(0.85, 1.20, 0.72),
+    maleTorso:           createMaleBlazerTorsoGeometry(),
+    shirtV:              new THREE.ConeGeometry(0.080, 0.19, 4).rotateZ(Math.PI),
+    tie:                 new THREE.BoxGeometry(0.034, 0.21, 0.010),
+    lapel:               new THREE.BoxGeometry(0.052, 0.19, 0.012),
+    pocketSquare:        new THREE.BoxGeometry(0.042, 0.016, 0.010),
+    maleBelt:            new THREE.CylinderGeometry(0.168, 0.168, 0.034, 18).scale(1.06, 1.0, 0.80),
+    femNeck:             createTaperedNeckGeometry(true),
+    maleNeck:            createTaperedNeckGeometry(false),
+    femHead:             createSculptedHeadGeometry(true),
+    maleHead:            createSculptedHeadGeometry(false),
+    ear:                 new THREE.SphereGeometry(0.016, 10, 8).scale(0.45, 1.25, 0.78),
+    earStud:             new THREE.SphereGeometry(0.0042, 8, 6),
+    earLink:             new THREE.CylinderGeometry(0.0014, 0.0014, 0.014, 6),
+    earDrop:             new THREE.SphereGeometry(0.0072, 10, 8).scale(0.88, 1.18, 0.88),
+    femHairCrown:        new THREE.SphereGeometry(0.098, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    maleHairCrown:       new THREE.SphereGeometry(0.097, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    maleQuiff:           new THREE.SphereGeometry(0.058, 14, 10).scale(1.25, 0.55, 1.15),
+    bangWaveL:           createTaperedHairRibbon([
+      new THREE.Vector3(-0.010, 0.252,  0.044),
+      new THREE.Vector3(-0.050, 0.228,  0.052),
+      new THREE.Vector3(-0.081, 0.180,  0.032),
+      new THREE.Vector3(-0.076, 0.118,  0.010),
+    ], 0.019, 0.005, 12, 7),
+    bangWaveR:           createTaperedHairRibbon([
+      new THREE.Vector3( 0.010, 0.252,  0.044),
+      new THREE.Vector3( 0.050, 0.228,  0.052),
+      new THREE.Vector3( 0.081, 0.180,  0.032),
+      new THREE.Vector3( 0.076, 0.118,  0.010),
+    ], 0.019, 0.005, 12, 7),
+    wispL:               createTaperedHairRibbon([
+      new THREE.Vector3(-0.036, 0.236,  0.052),
+      new THREE.Vector3(-0.068, 0.205,  0.045),
+      new THREE.Vector3(-0.083, 0.156,  0.026),
+      new THREE.Vector3(-0.071, 0.112,  0.016),
+    ], 0.011, 0.003, 12, 6),
+    wispR:               createTaperedHairRibbon([
+      new THREE.Vector3( 0.036, 0.236,  0.052),
+      new THREE.Vector3( 0.068, 0.205,  0.045),
+      new THREE.Vector3( 0.083, 0.156,  0.026),
+      new THREE.Vector3( 0.071, 0.112,  0.016),
+    ], 0.011, 0.003, 12, 6),
+    hairTie:             new THREE.TorusGeometry(0.036, 0.008, 8, 16),
+    hairKnot:            new THREE.SphereGeometry(0.042, 12, 10),
+    longWaveStrands,
+    ponytailStrands,
+    bobShell:            createSculptedBobGeometry(),
+    femShoulderJoint:    createSculptedDeltoidGeometry(true),
+    maleShoulderJoint:   createSculptedDeltoidGeometry(false),
+    femElbowJoint:       new THREE.SphereGeometry(0.025, 10, 8),
+    maleElbowJoint:      new THREE.SphereGeometry(0.040, 10, 8),
+    femArm:              createLatheLimbGeometry([[0.024, -0.135], [0.026, -0.04], [0.0305, 0.06], [0.0345, 0.132], [0.028, 0.146]], 14),
+    femForearm:          createLatheLimbGeometry([[0.017, -0.122], [0.021, -0.02], [0.025, 0.08], [0.024, 0.122]], 14),
+    maleArm:             createLatheLimbGeometry([[0.040, -0.135], [0.044, 0.0], [0.051, 0.132], [0.042, 0.148]], 12),
+    maleForearm:         createLatheLimbGeometry([[0.030, -0.122], [0.035, 0.0], [0.040, 0.122]], 12),
+    femHand:             createSculptedHandGeometry(true),
+    maleHand:            createSculptedHandGeometry(false),
+    bracelet:            new THREE.TorusGeometry(0.022, 0.0042, 6, 14).rotateX(Math.PI / 2),
+    clutch:              new THREE.BoxGeometry(0.105, 0.052, 0.024),
+    phone:               new THREE.BoxGeometry(0.046, 0.088, 0.008),
+    phoneScreen:         new THREE.PlaneGeometry(0.038, 0.074),
+    glassBase:           new THREE.CylinderGeometry(0.028, 0.028, 0.006, 10),
+    glassStem:           new THREE.CylinderGeometry(0.004, 0.004, 0.08, 6),
+    martiniBowl:         new THREE.ConeGeometry(0.042, 0.056, 12, 1, true).rotateX(Math.PI),
+    martiniLiquid:       new THREE.ConeGeometry(0.034, 0.038, 10).rotateX(Math.PI),
+    rocksGlass:          new THREE.CylinderGeometry(0.034, 0.030, 0.082, 12),
+    rocksLiquid:         new THREE.CylinderGeometry(0.029, 0.027, 0.046, 10),
   };
 
   // 7 Distinct Stylish Patrons on staggered perimeter patrol loops.
@@ -1507,9 +2290,18 @@ export function createBarScene(scene) {
     {
       name: 'Elena',
       isFemale: true,
-      skinColor: 0xe2b494,
-      hairColor: 0x221612,
+      skinColor: 0xe8bea0,
+      hairColor: 0x241612,
+      hairHighlight: 0x7c5038,
       hairStyle: 'waves',
+      eyeColor: '#5c3c24',
+      lipColor: '#c02848',
+      blushColor: '#eb7a8d',
+      eyeshadowColor: '#72444e',
+      beautyMark: true,
+      fabricStyle: 'satin',
+      skirtStyle: 'slit',
+      jewelryStyle: 'pearl',
       outfitColor: 0xa6192e,
       accentColor: 0xff6b81,
       shoeColor: 0x161214,
@@ -1537,11 +2329,19 @@ export function createBarScene(scene) {
     {
       name: 'Chloe',
       isFemale: true,
-      skinColor: 0xebc2a4,
-      hairColor: 0xc99c58,
+      skinColor: 0xf0c9ad,
+      hairColor: 0xc99a56,
+      hairHighlight: 0xfbe2a8,
       hairStyle: 'ponytail',
+      eyeColor: '#2d6e5a',
+      lipColor: '#d05468',
+      blushColor: '#f28c98',
+      eyeshadowColor: '#7a5c44',
+      fabricStyle: 'velvet',
+      skirtStyle: 'flared',
+      jewelryStyle: 'gold',
       outfitColor: 0x0f5f4c,
-      accentColor: 0x4ade80,
+      accentColor: 0x5eead4,
       shoeColor: 0xc8a46e,
       drinkColor: 0xfde047,
       offShoulder: false,
@@ -1567,11 +2367,19 @@ export function createBarScene(scene) {
     {
       name: 'Sophia',
       isFemale: true,
-      skinColor: 0xd9a482,
+      skinColor: 0xe0ae8e,
       hairColor: 0x5c2c1d,
+      hairHighlight: 0xa86042,
       hairStyle: 'bob',
+      eyeColor: '#365884',
+      lipColor: '#b43248',
+      blushColor: '#e67888',
+      eyeshadowColor: '#5c4654',
+      fabricStyle: 'velvet',
+      skirtStyle: 'sheath',
+      jewelryStyle: 'pearl',
       outfitColor: 0x16171d,
-      accentColor: 0xd4af37,
+      accentColor: 0xe5c158,
       shoeColor: 0x6b1420,
       drinkColor: 0xfb7185,
       offShoulder: true,
@@ -1597,9 +2405,17 @@ export function createBarScene(scene) {
     {
       name: 'Maya',
       isFemale: true,
-      skinColor: 0xb98262,
-      hairColor: 0x141214,
+      skinColor: 0xc48c6b,
+      hairColor: 0x151216,
+      hairHighlight: 0x5c4866,
       hairStyle: 'ponytail',
+      eyeColor: '#482d1f',
+      lipColor: '#a62c52',
+      blushColor: '#d96c84',
+      eyeshadowColor: '#663c5e',
+      fabricStyle: 'satin',
+      skirtStyle: 'slit',
+      jewelryStyle: 'gold',
       outfitColor: 0x5c234d,
       accentColor: 0xe879f9,
       shoeColor: 0x141216,
@@ -1744,6 +2560,7 @@ export function createBarScene(scene) {
       homeZ: safeStart.z,
       v5Mode: null,
       returnTarget: null,
+      celebYieldTarget: null,
     };
   });
 
@@ -2034,6 +2851,37 @@ export function createBarScene(scene) {
   sweepDisc.renderOrder = 5;
   group.add(sweepDisc);
 
+  // Gentle warm close-up beauty fill SpotLight for celebrating woman's face (tight range so background stays balanced)
+  const celebFaceLight = new THREE.SpotLight(0xffe2be, 0.0, 2.6, Math.PI * 0.22, 0.85, 1.8);
+  celebFaceLight.castShadow = false;
+  celebFaceLight.position.set(0, FLOOR_Y + 1.72, -0.5);
+  celebFaceLight.target.position.set(0, FLOOR_Y + 1.50, -1.4);
+  group.add(celebFaceLight);
+  group.add(celebFaceLight.target);
+  let celebLightFade = 0;
+
+  function aimCelebrationFaceLight(cs) {
+    if (!cs || !cs.patron) return;
+    const p = cs.patron;
+    const scale = p.cfg?.scale || 1.0;
+    const faceX = p.x;
+    const faceY = FLOOR_Y + 1.54 * scale;
+    const faceZ = p.z;
+    const dx = cs.camBaseX - faceX;
+    const dz = cs.camBaseZ - faceZ;
+    const len = Math.max(0.1, Math.hypot(dx, dz));
+    const ux = dx / len;
+    const uz = dz / len;
+    // Slight warm beauty-key angle: ~0.88m toward camera, 0.18m lateral, +0.22m above eye level
+    celebFaceLight.position.set(
+      faceX + ux * 0.88 - uz * 0.18,
+      faceY + 0.22,
+      faceZ + uz * 0.88 + ux * 0.18
+    );
+    celebFaceLight.target.position.set(faceX, faceY - 0.04, faceZ);
+    celebFaceLight.target.updateMatrixWorld();
+  }
+
   // Active v5 choreography state slots
   let celebrationState = null;
   let sightlineState = null;
@@ -2054,6 +2902,7 @@ export function createBarScene(scene) {
     if (!patron) return;
     if (celebrationState && celebrationState.patron === patron) {
       celebrationState = null;
+      releaseCelebrationYields();
     }
     if (sightlineState && sightlineState.patron === patron) {
       if (patron.rig.drinkTray) patron.rig.drinkTray.visible = false;
@@ -2061,6 +2910,98 @@ export function createBarScene(scene) {
     }
     if (assistWalkState && assistWalkState.patron === patron) {
       assistWalkState = null;
+    }
+    if (patron.v5Mode === 'celeb_yield') {
+      patron.v5Mode = null;
+      patron.celebYieldTarget = null;
+    }
+  }
+
+  // Gently displace any nearby background patrons out of the celebration close-up sightline
+  // corridor so the celebrating woman always has a clean, glamorous, unobstructed portrait framing.
+  function keepCelebrationSightlineClear(cs, immediate = false) {
+    if (!cs || !cs.active) return;
+    const ox = cs.camBaseX;
+    const oz = cs.camBaseZ;
+    const dx = cs.standX - ox;
+    const dz = cs.standZ - oz;
+    const len = Math.max(0.1, Math.hypot(dx, dz));
+    const ux = dx / len;
+    const uz = dz / len;
+    // Perpendicular horizontal right axis of the close-up camera frustum
+    const rx = -uz;
+    const rz = ux;
+
+    for (let i = 0; i < patrons.length; i++) {
+      const other = patrons[i];
+      if (other === cs.patron) continue;
+      if (other.v5Mode === 'sightline' || other.v5Mode === 'assist') continue;
+
+      const vx = other.x - ox;
+      const vz = other.z - oz;
+      const along = vx * ux + vz * uz;
+      const lateral = vx * rx + vz * rz;
+      const distToWoman = Math.hypot(other.x - cs.standX, other.z - cs.standZ);
+
+      // Widening frustum corridor extending behind the celebrating woman all the way to the bar
+      const corridorHalfW = 1.45 + Math.max(0, along - 1.1) * 0.40;
+      const inFrustum = along > -0.45 && along < 6.4 && Math.abs(lateral) < corridorHalfW;
+
+      if (inFrustum || distToWoman < 2.25) {
+        // Keep existing clear destination to prevent target oscillation while gliding clear
+        if (other.v5Mode === 'celeb_yield' && other.celebYieldTarget) {
+          const tLat = (other.celebYieldTarget.x - ox) * rx + (other.celebYieldTarget.z - oz) * rz;
+          const tDist = Math.hypot(other.celebYieldTarget.x - cs.standX, other.celebYieldTarget.z - cs.standZ);
+          if (Math.abs(tLat) >= corridorHalfW + 0.30 && tDist >= 2.30) {
+            continue;
+          }
+        }
+
+        // Choose lateral exit direction with maximum room inside the lounge walls
+        let sideSign = Math.abs(lateral) > 0.12 ? Math.sign(lateral) : ((i % 2 === 0) ? 1 : -1);
+        const needShift = Math.max(corridorHalfW + 0.65 - Math.abs(lateral), 0.75);
+        let cand = clampSafePosition(
+          other.x + rx * sideSign * needShift,
+          other.z + rz * sideSign * needShift
+        );
+
+        // Verify clamped candidate is genuinely outside the frustum; otherwise flip side
+        const cLat = (cand.x - ox) * rx + (cand.z - oz) * rz;
+        if (Math.abs(cLat) < corridorHalfW + 0.25) {
+          sideSign = -sideSign;
+          const flipShift = corridorHalfW + 0.75 + Math.abs(lateral);
+          cand = clampSafePosition(
+            other.x + rx * sideSign * flipShift,
+            other.z + rz * sideSign * flipShift
+          );
+        }
+
+        other.celebYieldTarget = { x: cand.x, z: cand.z };
+        other.v5Mode = 'celeb_yield';
+
+        // If a patron is already directly behind the woman at trigger instant, give a gentle
+        // head-start glide so the close-up frame is crystal clear before the camera settles
+        if (immediate && Math.abs(lateral) < 1.35 && along > 0.4) {
+          const preBlend = 0.62;
+          const nudged = clampSafePosition(
+            other.x + (cand.x - other.x) * preBlend,
+            other.z + (cand.z - other.z) * preBlend
+          );
+          other.x = nudged.x;
+          other.z = nudged.z;
+          other.rig.root.position.set(other.x, FLOOR_Y, other.z);
+        }
+      }
+    }
+  }
+
+  function releaseCelebrationYields() {
+    for (const other of patrons) {
+      if (other.v5Mode === 'celeb_yield') {
+        other.v5Mode = null;
+        other.celebYieldTarget = null;
+        other.state = 'walk';
+      }
     }
   }
 
@@ -2072,6 +3013,7 @@ export function createBarScene(scene) {
     // Release any previous celebration cleanly
     if (celebrationState?.patron) {
       beginReturnToPatrol(celebrationState.patron);
+      releaseCelebrationYields();
     }
 
     const women = patrons.filter(p => p.isFemale && !p.isOpponent);
@@ -2109,6 +3051,7 @@ export function createBarScene(scene) {
     const faceAngle = Math.atan2(camBaseX - stand.x, camBaseZ - stand.z);
     patron.v5Mode = 'celebration';
     patron.returnTarget = null;
+    patron.celebYieldTarget = null;
     patron.mood = 'idle';
     patron.moodTimer = 0;
     patron.lookTarget = null;
@@ -2134,6 +3077,10 @@ export function createBarScene(scene) {
       heartSpawnAccum: 0,
       burstStage: 0,
     };
+
+    // Immediately begin clearing any background patrons from the close-up sightline
+    keepCelebrationSightlineClear(celebrationState, true);
+    aimCelebrationFaceLight(celebrationState);
 
     pulseClubLights(1.85);
     return true;
@@ -2431,10 +3378,15 @@ export function createBarScene(scene) {
     const topTarget = cameraPos && typeof cameraPos === 'object' && Number.isFinite(cameraPos.y) && cameraPos.y > 2.4 ? 1 : 0;
     topViewBlend += (topTarget - topViewBlend) * Math.min(1, safeDt * 5);
 
-    // 1. Gentle bartender idle glass-polishing sway
+    // 1. Gentle bartender idle glass-polishing sway (gently slides off-axis during celebration close-up)
     btArmL.rotation.z = 0.10 + Math.sin(elapsed * 2.2) * 0.08;
     btArmR.rotation.z = -0.10 + Math.cos(elapsed * 2.2) * 0.09;
-    bartender.position.x = -0.4 + Math.sin(elapsed * 0.42) * 0.45;
+    let btTargetX = -0.4 + Math.sin(elapsed * 0.42) * 0.45;
+    if (celebrationState?.active) {
+      const side = celebrationState.standX >= 0 ? -1 : 1;
+      btTargetX = clamp(celebrationState.standX + side * 2.25, -2.55, 2.55);
+    }
+    bartender.position.x += (btTargetX - bartender.position.x) * Math.min(1, safeDt * 4.5);
     bartender.rotation.y = Math.sin(elapsed * 0.42) * 0.16;
 
     // 2. Soft candle flame flicker & warm pulsing club / dancefloor lights
@@ -2529,7 +3481,10 @@ export function createBarScene(scene) {
         cs.active = false;
         celebrationState = null;
         beginReturnToPatrol(finishedPatron);
+        releaseCelebrationYields();
       } else {
+        // Continuously keep background patrons out of the close-up sightline corridor
+        keepCelebrationSightlineClear(cs, false);
         const p = cs.patron;
         if (cs.elapsed < cs.approachDuration) {
           const u = clamp(cs.elapsed / cs.approachDuration, 0, 1);
@@ -2595,6 +3550,21 @@ export function createBarScene(scene) {
       }
     }
 
+    // Gentle warm face fill light tracks celebrating woman and fades out cleanly afterwards
+    if (celebrationState && celebrationState.active) {
+      aimCelebrationFaceLight(celebrationState);
+      const remaining = Math.max(0, celebrationState.duration - celebrationState.elapsed);
+      const targetFade = remaining < 0.65 ? clamp(remaining / 0.65, 0, 1) : 1.0;
+      const rate = targetFade > celebLightFade ? 2.4 : 2.8;
+      celebLightFade += (targetFade - celebLightFade) * Math.min(1, safeDt * rate);
+      if (Math.abs(targetFade - celebLightFade) < 0.002) celebLightFade = targetFade;
+    } else if (celebLightFade > 0) {
+      celebLightFade = Math.max(0, celebLightFade - safeDt * 2.4);
+    }
+    const smoothCelebFade = celebLightFade * celebLightFade * (3 - 2 * celebLightFade);
+    const warmShimmer = 0.96 + 0.04 * Math.sin(elapsed * 2.8);
+    celebFaceLight.intensity = 1.40 * smoothCelebFade * warmShimmer * (1 - topViewBlend * 0.85);
+
     if (sightlineState) {
       const sl = sightlineState;
       sl.elapsed += safeDt;
@@ -2659,9 +3629,36 @@ export function createBarScene(scene) {
       const { rig, cfg } = p;
       const v5Mode = p.v5Mode;
 
-      // Handle smooth return walk from a v5 near-table choreography back to safe patrol
+      // Handle smooth displacement out of the celebration close-up sightline corridor
       let v5Walking = false;
-      if (v5Mode === 'return') {
+      if (v5Mode === 'celeb_yield') {
+        if (!celebrationState || !celebrationState.active) {
+          p.v5Mode = null;
+          p.celebYieldTarget = null;
+          p.state = 'walk';
+        } else {
+          const yt = p.celebYieldTarget || clampSafePosition(p.x, p.z);
+          const dx = yt.x - p.x;
+          const dz = yt.z - p.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.10) {
+            v5Walking = true;
+            const desiredAngle = Math.atan2(dx, dz);
+            p.facing = wrapAngle(p.facing + wrapAngle(desiredAngle - p.facing) * Math.min(1, safeDt * 6.5));
+            const step = Math.min(dist, 2.15 * safeDt);
+            const nextPos = clampSafePosition(p.x + (dx / dist) * step, p.z + (dz / dist) * step);
+            p.x = nextPos.x;
+            p.z = nextPos.z;
+            p.walkCycle += safeDt * (cfg.isFemale ? 6.6 : 6.0);
+            p.idleBlend = Math.max(0, p.idleBlend - safeDt * 4.5);
+          } else {
+            // Arrived safely outside the close-up framing: face table politely until celebration finishes
+            const lookAng = Math.atan2(-p.x, -p.z);
+            p.facing = wrapAngle(p.facing + wrapAngle(lookAng - p.facing) * Math.min(1, safeDt * 3.5));
+            p.idleBlend = Math.min(1, p.idleBlend + safeDt * 3.2);
+          }
+        }
+      } else if (v5Mode === 'return') {
         const rt = p.returnTarget || clampSafePosition(p.homeX, p.homeZ);
         const dx = rt.x - p.x;
         const dz = rt.z - p.z;
@@ -3129,3 +4126,5 @@ export function createBarScene(scene) {
     triggerPatronAssistWalk,
   };
 }
+
+export const buildBarScene = createBarScene;

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import * as config from '../js/config.js';
-import { computeAIShot, computeSpectatorAssistShot, createRulesEngine } from '../js/rules.js';
+import { analyzeShotDeviation, computeAIShot, computeSpectatorAssistShot, createRulesEngine } from '../js/rules.js';
 import { createPhysicsWorld } from '../js/physics.js';
+import { createProfileManager } from '../js/profile.js';
 
 const { BALL_RADIUS: R, HALF_W, HALF_H, POCKETS, HEAD_STRING_X } = config;
 
@@ -1659,3 +1660,250 @@ async function checkSpectatorAssist() {
 }
 await checkSpectatorAssist();
 pass('Assistance    Master aim, wild spin and power, 55% miscue roll and 70/30 personas');
+
+function checkCareerConfig() {
+  const tiers = [
+    ['bronze', '青铜', 0], ['silver', '白银', 300], ['gold', '黄金', 700],
+    ['platinum', '铂金', 1300], ['diamond', '钻石', 2100], ['master', '147宗师', 3200],
+  ];
+  assert.deepEqual(config.RANK_TIERS.map(t => [t.id, t.label, t.minPoints]), tiers);
+  for (const [i, tier] of config.RANK_TIERS.entries()) {
+    assert.ok(tier.icon && tier.color);
+    assert.equal(config.getRankTier(tier.minPoints), tier);
+    assert.equal(config.getRankTier(tier.minPoints - 1), config.RANK_TIERS[Math.max(0, i - 1)]);
+  }
+  assert.equal(config.getRankTier(10000).id, 'master');
+  assert.deepEqual(config.ACHIEVEMENTS.map(a => [a.id, a.points]), [
+    ['first_pot', 30], ['streak_3', 60], ['streak_5', 120], ['masse_bottle', 100],
+    ['jump_bottle', 100], ['snooker_30', 80], ['snooker_50', 150], ['chalk_master', 40],
+    ['spotlight_clutch', 120], ['online_first_win', 100], ['party_king', 70], ['challenge_clear', 90],
+  ]);
+  assert.ok(config.ACHIEVEMENTS.every(a => a.title && a.desc && a.icon));
+  assert.deepEqual(config.QUICK_CHAT_PHRASES.map(p => p.text), ['好球！', '神仙解球', '手下留情', '再来一局', '漂亮！']);
+  assert.equal(new Set(config.QUICK_CHAT_PHRASES.map(p => p.id)).size, 5);
+  assert.deepEqual(config.AVATAR_OPTIONS, ['🎱', '🕶️', '👑', '🔥', '🍸', '🦊', '🐉', '💎']);
+}
+checkCareerConfig();
+pass('Career        Six rank boundaries, twelve achievement rewards, quick chat and avatars');
+
+function checkShotDeviation() {
+  const cuePos = Object.freeze({ x: 0, z: -0.2 });
+  const balls = Object.freeze([Object.freeze({ id: 0, ...cuePos }), Object.freeze({ id: 3, x: 0, z: 0 })]);
+  const review = offset => analyzeShotDeviation({ cuePos, balls, variant: '8ball', angleRad: (90 + offset) / deg });
+  // Both side pockets are collinear. Only the lower one is ahead of the object ball.
+  const straight = review(0);
+  assert.deepEqual([straight.targetBallId, straight.pocketId, straight.directionLabel], [3, 4, '偏准']);
+  assert.deepEqual(straight.pocketPos, { x: 0, z: 0.635 });
+  assert.deepEqual(straight.ghostPos, { x: 0, z: -0.05715 });
+  near(straight.idealAngleRad, Math.PI / 2, 1e-12, 'straight aim');
+  for (const [offset, label] of [[-2.1, '偏左'], [2.1, '偏右'], [0.79, '偏准'], [-0.8, '偏左'], [0.8, '偏右']]) {
+    const result = review(offset);
+    assert.equal(result.pocketId, 4);
+    near(result.deltaDeg, offset, 1e-10, 'signed aim error');
+    assert.equal(result.directionLabel, label);
+    assert.ok(result.tipText.includes('偏差复盘') && result.tipText.includes(label));
+  }
+  assert.equal(review(90), null);
+  const wrap = analyzeShotDeviation({ cuePos: { x: 0.55, z: 0.026 }, balls, angleRad: 179.9 / deg });
+  assert.equal(wrap.pocketId, 0);
+  near(wrap.deltaDeg, -0.1 - Math.atan((0.026 - 0.05715 / Math.sqrt(5)) /
+    (0.55 - 2 * 0.05715 / Math.sqrt(5))) * deg, 1e-10, 'wrap at ±π');
+}
+checkShotDeviation();
+pass('Shot review   Straight pot, signed left/right misses, accuracy threshold and angle wrap');
+
+function checkSnookerDeviation() {
+  // The cue-to-ghost line is a 3-4-5 triangle ending one snooker diameter below the blue.
+  const cuePos = { x: -0.3, z: 0.4525 }, angleRad = Math.atan2(-4, 3);
+  const balls = [{ id: 0, ...cuePos }, { id: 1, x: -0.15, z: 0.2525 },
+    { id: 21, x: 0, z: 0, pocketed: true }, { id: 19, x: 0, z: 0 }];
+  const review = legalIds => analyzeShotDeviation({ cuePos, angleRad, balls, variant: 'snooker', legalIds });
+  const result = review(new Set([19, 21]));
+  assert.deepEqual(result, review([19]));
+  assert.deepEqual([result.targetBallId, result.pocketId, result.directionLabel], [19, 1, '偏准']);
+  assert.deepEqual(result.ghostPos, { x: 0, z: 0.0525 });
+  assert.deepEqual(result.pocketPos, { x: 0, z: -0.889 });
+  near(result.idealAngleRad, angleRad, 1e-12, 'snooker cut');
+  near(result.deltaDeg, 0, 1e-10, 'snooker aim error');
+  assert.equal(review([0, 21]), null);
+  assert.equal(review([]), null);
+  assert.equal(review().targetBallId, 19);
+}
+checkSnookerDeviation();
+pass('Shot review   Snooker diameter, pocket coordinates, closest legal ball and empty targets');
+
+function profileStorage() {
+  const data = new Map();
+  return {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, String(value)),
+  };
+}
+
+async function checkDailyBonus() {
+  let now = new Date(2026, 11, 31, 23, 59);
+  const options = { storage: profileStorage(), now: () => now };
+  const first = createProfileManager(options);
+  const initial = await first.init();
+  assert.equal(initial.dailyBonusAwarded, true);
+  assert.equal(initial.profile.points, 50);
+  assert.equal((await first.init()).dailyBonusAwarded, false);
+  const restored = createProfileManager(options);
+  assert.deepEqual(await restored.init(), { profile: initial.profile, dailyBonusAwarded: false });
+  now = new Date(2027, 0, 1, 0, 1);
+  const next = await restored.init();
+  assert.equal(next.dailyBonusAwarded, true);
+  assert.equal(next.profile.points, 100);
+  assert.equal((await createProfileManager(options).init()).dailyBonusAwarded, false);
+}
+await checkDailyBonus();
+pass('Daily bonus   +50 once per local date across reloads and a midnight year change');
+
+async function checkProfileAchievements() {
+  const manager = createProfileManager();
+  await manager.init();
+  const updates = [];
+  const unsubscribe = manager.onChange(profile => updates.push(profile.points));
+  assert.equal(manager.unlockAchievement('unknown'), null);
+  const pot = manager.unlockAchievement('first_pot');
+  assert.deepEqual([pot.id, pot.points], ['first_pot', 30]);
+  assert.equal(manager.unlockAchievement('first_pot'), null);
+  assert.deepEqual(updates, [80]);
+  unsubscribe();
+  const shot = ctx => manager.evaluateShotAchievements(ctx).map(a => a.id);
+  assert.deepEqual(shot({ legalPot: false, chalkLevel: 1, partyMode: true, spotlight: true }), []);
+  assert.deepEqual(shot({ legalPot: true, streak: 3, chalkLevel: 1 }), ['streak_3', 'chalk_master']);
+  assert.deepEqual(shot({ legalPot: true, streak: 5, partyMode: true }), ['streak_5', 'party_king']);
+  const silver = manager.getProfile();
+  assert.equal(silver.points, 370);
+  assert.equal(silver.tier.id, 'silver');
+  assert.equal(silver.nextTier.id, 'gold');
+  near(silver.progressPct, 17.5, 0.5, 'tier progress');
+  silver.achievements.length = 0;
+  assert.deepEqual(shot({ legalPot: true, streak: 5, partyMode: true }), []);
+  assert.deepEqual(shot({ variant: '8ball', legalPot: true, currentBreak: 50 }), []);
+  assert.deepEqual(shot({ variant: 'snooker', legalPot: true, currentBreak: 50 }), ['snooker_30', 'snooker_50']);
+  assert.deepEqual(shot({ legalPot: true, challengeId: 'bottle_masse' }), ['masse_bottle']);
+  assert.deepEqual(shot({ legalPot: true, challengeId: 'bottle_jump' }), ['jump_bottle']);
+  assert.deepEqual(shot({ legalPot: true, isClutchPot: true, challengeCleared: true }),
+    ['spotlight_clutch', 'challenge_clear']);
+  const expected = config.ACHIEVEMENTS.filter(a => a.id !== 'online_first_win');
+  assert.deepEqual(new Set(manager.getProfile().achievements), new Set(expected.map(a => a.id)));
+  assert.equal(manager.getProfile().points, expected.reduce((total, a) => total + a.points, 50));
+  assert.deepEqual(updates, [80]);
+}
+await checkProfileAchievements();
+pass('Achievements  Eleven shot rewards, duplicate prevention, tier progress and subscriptions');
+
+async function checkGuestUpgrade() {
+  const calls = [];
+  const guest = { id: 'g1', username: 'guest_1', isGuest: true, points: 0, wins: 0, losses: 0, games: 0, bestBreak: 0 };
+  const member = { ...guest, username: 'player1', nickname: '小林', avatar: '🦊', isGuest: false };
+  const options = { storage: profileStorage(), api: {
+    apiGuest: async data => ({ token: 'guest-token', profile: { ...guest, ...data } }),
+    apiRegister: async data => {
+      calls.push(['register', data.upgradeToken]);
+      return { token: 'member-token', profile: member };
+    },
+    apiMe: async token => {
+      calls.push(['me', token]);
+      return { profile: member };
+    },
+    apiReportMatch: async () => { throw new Error('offline'); },
+    apiLogin: async () => ({ token: 'new-token', profile: member }),
+  } };
+  const manager = createProfileManager(options);
+  await manager.init();
+  manager.unlockAchievement('first_pot');
+  await manager.updateGuest({ nickname: '小林', avatar: '🦊' });
+  const { profile: before } = await manager.recordMatchResult({ won: true, mode: 'ai', maxBreak: 8 });
+  assert.equal(before.token, 'guest-token');
+  assert.equal(before.points, 50 + 30 + 30 + 8 * 8);
+  await manager.register({ username: 'player1', password: 'test-pass' });
+  const upgraded = manager.getProfile();
+  assert.deepEqual(upgraded, { ...before, isGuest: false, username: 'player1', token: 'member-token' });
+  const restored = createProfileManager(options);
+  assert.deepEqual(await restored.init(), { profile: upgraded, dailyBonusAwarded: false });
+  assert.deepEqual(calls, [['register', 'guest-token'], ['me', 'member-token']]);
+  restored.logout();
+  const local = restored.getProfile();
+  assert.ok(local.isGuest && !local.token && !local.points && !local.games && !local.achievements.length);
+  await restored.login({ username: 'player1', password: 'test-pass' });
+  assert.deepEqual(restored.getProfile(), { ...upgraded, token: 'new-token' });
+}
+await checkGuestUpgrade();
+pass('Guest upgrade Guest token, offline progress, verification, logout and account restoration');
+
+async function checkProfileRecovery() {
+  const offline = () => { throw new Error('offline'); };
+  const blocked = createProfileManager({ storage: { getItem: offline, setItem: offline } });
+  await blocked.init();
+  blocked.unlockAchievement('first_pot');
+  assert.equal((await blocked.init()).profile.points, 80);
+
+  const options = { storage: profileStorage(), api: {
+    apiGuest: offline, apiMe: offline,
+    apiRegister: async ({ username, nickname, avatar }) => ({ token: 'saved-token', profile: {
+      id: 'member', username, nickname: nickname || username, avatar: avatar || '🎱', isGuest: false, points: 0,
+    } }),
+  } };
+  const manager = createProfileManager(options);
+  await manager.init();
+  await manager.updateGuest({ nickname: '球手', avatar: '👑' });
+  manager.unlockAchievement('first_pot');
+  const registered = await manager.register({ username: 'player2', password: 'test-pass' });
+  assert.deepEqual([registered.nickname, registered.avatar, registered.points], ['球手', '👑', 80]);
+  const cached = await createProfileManager(options).init();
+  assert.deepEqual(cached.profile, registered);
+  options.api.apiMe = async () => { throw Object.assign(new Error('unauthorized'), { status: 401 }); };
+  const { profile } = await createProfileManager(options).init();
+  assert.ok(profile.isGuest && !profile.token && !profile.points && !profile.achievements.length);
+}
+await checkProfileRecovery();
+pass('Recovery      Blocked storage, offline guest registration, cached session and expired token');
+
+async function checkMatchResults() {
+  let report, connected = true;
+  const member = { id: 'p1', username: 'ace', nickname: 'Ace', avatar: '🔥', isGuest: false,
+    points: 3100, wins: 8, losses: 2, games: 10, bestBreak: 30 };
+  const leaderboard = [{ rank: 1, nickname: 'Ace', points: 3245 }];
+  const manager = createProfileManager({ api: {
+    apiLogin: async () => ({ token: 'session', profile: member }),
+    apiReportMatch: async (token, payload) => {
+      if (!connected) throw new Error('offline');
+      report = { token, payload };
+      return { awarded: 145, profile: { ...member, points: 3245, wins: 9, games: 11 } };
+    },
+    apiLeaderboard: async () => {
+      if (!connected) throw new Error('offline');
+      return { leaderboard };
+    },
+  } });
+  await manager.init();
+  await manager.login({ username: 'ace', password: 'test-pass' });
+  const online = { won: true, variant: '8ball', mode: 'online', opponentType: 'human' };
+  const win = await manager.recordMatchResult(online);
+  assert.equal(report.token, 'session');
+  assert.equal(report.payload.bonusPoints, 100);
+  assert.equal(win.awarded, 145);
+  assert.deepEqual(win.newAchievements.map(a => a.id), ['online_first_win']);
+  assert.deepEqual([win.profile.points, win.profile.wins, win.profile.games], [3245, 9, 11]);
+  assert.deepEqual([win.profile.tier.id, win.profile.nextTier, win.profile.progressPct], ['master', null, 100]);
+  assert.deepEqual(await manager.fetchLeaderboard(), { leaderboard, offline: false });
+  connected = false;
+  const repeat = await manager.recordMatchResult(online);
+  assert.deepEqual(repeat.newAchievements, []);
+  assert.equal(repeat.awarded, 45);
+  const loss = await manager.recordMatchResult({ won: false, mode: 'ai', variant: 'snooker', difficulty: 'master',
+    maxStreak: 3, maxBreak: 42, trickShotId: 'masse_bottle' });
+  assert.equal(loss.awarded, 10 + 30 + 120 + 25);
+  const { points, wins, losses, games, bestBreak } = loss.profile;
+  assert.deepEqual([points, wins, losses, games, bestBreak], [3245 + 45 + loss.awarded, 10, 3, 13, 42]);
+  const fallback = await manager.fetchLeaderboard();
+  assert.equal(fallback.offline, true);
+  assert.equal(fallback.leaderboard.length, 1);
+  assert.equal(fallback.leaderboard[0].points, points);
+  assert.ok(!('token' in fallback.leaderboard[0]));
+}
+await checkMatchResults();
+pass('Match results Server awards, one online win reward, offline scoring, stats and leaderboard');

@@ -6,19 +6,9 @@
 // The room protocol itself lives in room.js (shared with the local Node server).
 
 import { Room as RoomCore, generateRoomCode, normalizeRoomCode } from './room.js';
+import { Accounts, CORS_HEADERS, jsonResponse } from './accounts.js';
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
-  'Access-Control-Allow-Headers': '*',
-};
-
-function json(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
-  });
-}
+export { Accounts };
 
 // { code: 'A7K2' } | { code: null } for a new room | { error: [status, message] }
 function parseRoomRoute(url) {
@@ -47,14 +37,17 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
-    if (url.pathname === '/health') return json({ ok: true, rooms: null, transport: 'cloudflare-workers' });
-    if (url.pathname !== '/ws' && !url.pathname.startsWith('/room/')) return json({ error: 'not_found' }, 404);
+    if (url.pathname === '/health') return jsonResponse({ ok: true, rooms: null, transport: 'cloudflare-workers' });
+    if (url.pathname.startsWith('/api/')) {
+      return env.ACCOUNTS.get(env.ACCOUNTS.idFromName('global')).fetch(request);
+    }
+    if (url.pathname !== '/ws' && !url.pathname.startsWith('/room/')) return jsonResponse({ error: 'not_found' }, 404);
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
-      return json({ error: 'websocket_required' }, 426);
+      return jsonResponse({ error: 'websocket_required' }, 426);
     }
 
     const route = parseRoomRoute(url);
-    if (route.error) return json({ error: route.error[1] }, route.error[0]);
+    if (route.error) return jsonResponse({ error: route.error[1] }, route.error[0]);
     if (route.code) return openRoom(request, env, route.code, false);
 
     // New room: pick a code that is not in use (the object answers 409 when it is).
@@ -62,7 +55,7 @@ export default {
       const response = await openRoom(request, env, generateRoomCode(), true);
       if (response.status !== 409) return response;
     }
-    return json({ error: 'rooms_busy' }, 503);
+    return jsonResponse({ error: 'rooms_busy' }, 503);
   },
 };
 

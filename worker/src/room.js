@@ -19,13 +19,35 @@ export function generateRoomCode() {
   return Array.from(bytes, byte => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('');
 }
 
+const CHAT_MAX_LENGTH = 160;
+const CHAT_RATE_MS = 400;
+const CHAT_HISTORY_LIMIT = 30;
+
 function cleanName(value, fallback) {
   const name = typeof value === 'string' ? value.trim().slice(0, 16) : '';
   return name || fallback;
 }
 
+function sanitizeText(value, maxLength) {
+  return typeof value === 'string'
+    ? value.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, maxLength)
+    : '';
+}
+
+function profileFields(profile = {}) {
+  const out = {};
+  if (profile.username) out.username = profile.username;
+  if (profile.avatar) out.avatar = profile.avatar;
+  if (profile.points !== null && profile.points !== undefined) out.points = profile.points;
+  if (profile.tier) out.tier = profile.tier;
+  if (profile.tierId) out.tierId = profile.tierId;
+  return out;
+}
+
 function slotView(slot) {
-  return slot ? { ...slot } : null;
+  if (!slot) return null;
+  const { id, ...rest } = slot;
+  return { clientId: id, id, ...rest };
 }
 
 export class Room {
@@ -42,6 +64,7 @@ export class Room {
     this.activeTurn = 0;
     this.coinQueue = [];
     this.lastShotResult = null;
+    this.chatHistory = []; // last 30 sanitized chat messages
   }
 
   get aiBackfill() {
@@ -55,6 +78,7 @@ export class Room {
   attach(send, close) {
     const client = {
       id: crypto.randomUUID(), name: '', role: null, joined: false,
+      profile: {}, lastChatAt: 0,
       send: text => { try { send(text); } catch { /* socket already gone */ } },
       close: () => { try { close(); } catch { /* socket already gone */ } },
     };
@@ -93,6 +117,8 @@ export class Room {
         return this.relay(client, msg);
       case 'emote':
         return this.emote(client, msg);
+      case 'chat':
+        return this.chat(client, msg);
       case 'spectator_nudge':
         return this.broadcast({ type: 'spectator_nudge', fromName: client.name, kind: msg.kind });
       case 'coin_queue':
@@ -111,7 +137,15 @@ export class Room {
     if (client.joined) return;
     if (!this.clients.has(client.id)) return;
 
-    client.name = cleanName(msg.name, '台球客');
+    client.name = cleanName(msg.name ?? msg.nickname, '台球客');
+    const points = Number(msg.points);
+    client.profile = {
+      username: sanitizeText(msg.username, 32),
+      avatar: sanitizeText(msg.avatar, 64),
+      points: Number.isFinite(points) ? Math.max(0, Math.floor(points)) : null,
+      tier: sanitizeText(msg.tier, 24),
+      tierId: sanitizeText(msg.tierId, 24),
+    };
     if (this.occupancy() === 1 && !this.slots.player1 && !this.slots.player2) {
       this.variant = msg.variant === 'snooker' ? 'snooker' : '8ball';
     }
@@ -123,7 +157,10 @@ export class Room {
       SLOTS.find(name => !this.slots[name]);
 
     if (seat) {
-      this.slots[seat] = { id: client.id, name: client.name, connected: true, isAI: false };
+      this.slots[seat] = {
+        id: client.id, name: client.name, connected: true, isAI: false,
+        ...profileFields(client.profile),
+      };
       this.coinQueue = this.coinQueue.filter(entry => entry.id !== client.id);
     }
     client.joined = true;
@@ -147,6 +184,31 @@ export class Room {
       type: 'emote', fromRole: client.role, fromName: client.name,
       emoteId: msg.emoteId, label: msg.label, emoji: msg.emoji,
     });
+  }
+
+  chat(client, msg) {
+    const now = Date.now();
+    if (now - client.lastChatAt < CHAT_RATE_MS) return;
+    const text = sanitizeText(msg.text, CHAT_MAX_LENGTH);
+    if (!text) return;
+    client.lastChatAt = now;
+    const message = {
+      id: crypto.randomUUID(),
+      senderId: client.id,
+      nickname: client.name,
+      avatar: client.profile.avatar ?? '',
+      tier: client.profile.tier ?? '',
+      role: client.role,
+      text,
+      ts: now,
+    };
+    const quickPhraseId = sanitizeText(msg.quickPhraseId, 32);
+    if (quickPhraseId) message.quickPhraseId = quickPhraseId;
+    this.chatHistory.push(message);
+    if (this.chatHistory.length > CHAT_HISTORY_LIMIT) {
+      this.chatHistory = this.chatHistory.slice(-CHAT_HISTORY_LIMIT);
+    }
+    this.broadcast({ type: 'chat', message });
   }
 
   updateCoinQueue(client, action) {
@@ -185,11 +247,12 @@ export class Room {
       clientId: client.id,
       variant: this.variant,
       players: { player1: slotView(this.slots.player1), player2: slotView(this.slots.player2) },
-      spectators: spectators.map(member => ({ id: member.id, name: member.name })),
+      spectators: spectators.map(member => ({ clientId: member.id, id: member.id, name: member.name, ...profileFields(member.profile) })),
       spectatorCount: spectators.length,
       coinQueue: this.coinQueue.map(entry => ({ ...entry })),
       activeTurn: this.activeTurn,
       aiBackfill: this.aiBackfill,
+      chatHistory: this.chatHistory.map(entry => ({ ...entry })),
       // Sent only on join so a late joiner can rebuild the table.
       ...(withHistory && this.lastShotResult ? { lastShotResult: this.lastShotResult } : {}),
     };

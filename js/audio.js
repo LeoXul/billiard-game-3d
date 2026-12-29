@@ -398,6 +398,16 @@ export function createAudioEngine() {
     }
   }
 
+  function playAchievementChime() {
+    if (!audible()) return;
+    const start = ctx.currentTime;
+    for (const [i, hz] of [880, 1320, 1760].entries()) {
+      const time = start + i * 0.085;
+      tone(time, hz, hz, 0.13, 0.65, 0.005);
+      tone(time, hz * 2.01, hz * 2, 0.04, 0.36, 0.003);
+    }
+  }
+
   function playPartyCardFlip() {
     if (!audible()) return;
     const t = ctx.currentTime;
@@ -432,6 +442,6 @@ export function createAudioEngine() {
     unlock, setMuted, isMuted: () => muted, playCueStrike, playBallClack, playCushionThud, playPocketDrop,
     playJawRattle, updateRollingSound, playChalkRub, playMiscue, playHeartbeat, playFocus: playHeartbeat,
     playCrowdCheer: (intensity = 1) => crowd(true, intensity), playCrowdGroan: () => crowd(false, 0.8),
-    playEmotePop, playBottleClink, playKissChime, playPartyCardFlip, playGlassSlam
+    playEmotePop, playBottleClink, playKissChime, playAchievementChime, playPartyCardFlip, playGlassSlam
   };
 }
