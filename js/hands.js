@@ -665,12 +665,26 @@ export function createPlayerHands() {
       !Number.isFinite(angleRad)
     ) {
       group.visible = false;
+      bridgeRoot.visible = false;
+      gripRoot.visible = false;
+      heldChalk.visible = false;
+      return;
+    }
+
+    const isFpv = cameraMode === 'fpv';
+    if (isFpv) {
+      group.visible = false;
+      bridgeRoot.visible = false;
+      gripRoot.visible = false;
+      heldChalk.visible = false;
       return;
     }
 
     group.visible = true;
-
-    const isFpv = cameraMode === 'fpv';
+    bridgeRoot.visible = true;
+    bridgeUpperArm.visible = true;
+    gripRoot.visible = true;
+    gripUpperArm.visible = true;
     const ballR = Number.isFinite(cueBallPos.y) && cueBallPos.y > 0.01 ? cueBallPos.y : 0.028575;
     const effAngle = angleRad + (Number.isFinite(swayYaw) ? swayYaw : 0);
 

@@ -830,11 +830,13 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
     new THREE.Vector2(0.00642, 0.032),
     new THREE.Vector2(0.00685, 0.24),
     new THREE.Vector2(0.007725, 0.380),
+    new THREE.Vector2(0.00774, 0.3825),
   ], shaftMat, 32, 0.380));
   cueMidShaftGroup.add(latheSegment([
     new THREE.Vector2(0.007725, 0.380),
     new THREE.Vector2(0.0086,  0.52),
     new THREE.Vector2(0.0108,  0.770),
+    new THREE.Vector2(0.01082, 0.7725),
   ], shaftMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.0108, 0.770),
@@ -3031,8 +3033,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const cosE = Math.cos(elevRad);
     const sinE = Math.sin(elevRad);
 
-    const flexYaw = clamp(Number.isFinite(swayOffset?.flexYaw) ? swayOffset.flexYaw : 0, -0.035, 0.035);
-    const flexPitch = clamp(Number.isFinite(swayOffset?.flexPitch) ? swayOffset.flexPitch : 0, -0.035, 0.035);
+    const flexYaw = clamp(Number.isFinite(swayOffset?.flexYaw) ? swayOffset.flexYaw : 0, -0.095, 0.095);
+    const flexPitch = clamp(Number.isFinite(swayOffset?.flexPitch) ? swayOffset.flexPitch : 0, -0.095, 0.095);
+    const vibSide = clamp(Number.isFinite(swayOffset?.vibSide) ? swayOffset.vibSide : 0, -0.025, 0.025);
+    const vibUp = clamp(Number.isFinite(swayOffset?.vibUp) ? swayOffset.vibUp : 0, -0.025, 0.025);
     const minTipDist = (pullback || 0) < 0 ? r * 0.25 : r * 0.92;
     const tipDist = Math.max(minTipDist, r + 0.014 + (pullback || 0));
     const tipX = cueX - dirX * (cosE * tipDist) + rightX * latOffset + dirX * (sinE * vertOffset);
@@ -3042,11 +3046,17 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     cueGroup.visible = true;
     cueGroup.position.set(tipX, tipY, tipZ);
     cueGroup.rotation.set(0, -effectiveAngle, cuePitch);
-    cueRearGroup.rotation.set(0, -flexYaw * 0.18, -flexPitch * 0.18);
-    cueMidShaftGroup.rotation.set(0, flexYaw * 0.45, flexPitch * 0.45);
-    cueTipShaftGroup.rotation.set(0, flexYaw * 0.75, flexPitch * 0.75);
+    cueRearGroup.position.set(-0.770, vibUp, vibSide);
+    cueMidShaftGroup.position.set(-0.770, vibUp, vibSide);
+    cueRearGroup.rotation.set(0, -flexYaw * 0.20, -flexPitch * 0.20);
+    cueMidShaftGroup.rotation.set(0, flexYaw * 0.50, flexPitch * 0.50);
+    cueTipShaftGroup.rotation.set(0, flexYaw * 0.85, flexPitch * 0.85);
     cueGroup.userData.elevationDeg = clampedElevDeg;
     cueGroup.userData.pitchRad = -cuePitch;
+    cueGroup.userData.flexYaw = flexYaw;
+    cueGroup.userData.flexPitch = flexPitch;
+    cueGroup.userData.vibSide = vibSide;
+    cueGroup.userData.vibUp = vibUp;
 
     if (Number.isFinite(opacity)) {
       const clampedOp = Math.max(0, Math.min(1, opacity));

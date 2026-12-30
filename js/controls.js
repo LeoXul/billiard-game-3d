@@ -7,6 +7,16 @@ const clamp = THREE.MathUtils.clamp;
 const wrap = a => Math.abs(a) <= Math.PI ? a : Math.atan2(Math.sin(a), Math.cos(a));
 const byId = id => document.getElementById(id);
 
+export const FPV_CAMERA = Object.freeze({
+  eyeHeightDiameters: 1.72,    // 1.5-2.0 ball diameters above cloth (~0.098m 8-ball, ~0.090m snooker)
+  eyeBack: 0.53,               // meters behind cue ball at 8-ball scale (scales by ball radius)
+  targetAhead: 1.00,           // meters ahead of cue ball at 8-ball scale
+  targetHeightDiameters: 1.22, // gaze target height in ball diameters (chin-on-cue horizon)
+  fovDesktop: 62,              // vertical FOV in landscape desktop (60-65°)
+  fovMobile: 64,               // vertical FOV in portrait mobile (60-65°)
+  near: 0.025,                 // near plane in FPV to avoid cue clipping; restored outside FPV
+});
+
 export function editingField(event) {
   const selector = 'input,textarea,select,[contenteditable]';
   return event.isComposing || !!event.target?.closest?.(selector) || !!document.activeElement?.closest(selector);
@@ -37,10 +47,11 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   let phase = 0, breathTime = 0, holdTime = 0, hypoxia01 = 0, heartRateBpm = 68;
   let bpmBoost = 0, swayBoost = 0, swayYaw = 0, swayPitch = 0, bob = 0;
   let chalkTime = null, hitStop = 0, cameraPulse = null;
-  let featherBlend = 0, featherPhase = 0, featherOffset = 0, flexYaw = 0, flexPitch = 0;
+  let featherBlend = 0, featherPhase = 0, featherOffset = 0, flexYaw = 0, flexPitch = 0, vibSide = 0, vibUp = 0;
   let blind = false, tipsy = false, locked = false, spike = 0, calm = 0;
   let remote = null, remotePitch = 0, remoteCue = null;
   const baseFov = camera.fov;
+  const baseNear = camera.near;
   const effectiveAngle = () => angleRad + swayYaw;
   const shiftDown = () => keys.has('ShiftLeft') || keys.has('ShiftRight');
   const focusActive = () => shiftDown() || keys.has('Focus') || focusPointer !== null || focusLocked;
@@ -320,7 +331,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     chalkTime = null;
     hitStop = 0;
     cameraPulse = null;
-    featherBlend = featherOffset = flexYaw = flexPitch = 0;
+    featherBlend = featherOffset = flexYaw = flexPitch = vibSide = vibUp = 0;
     updateFov(0);
     swayYaw = swayPitch = steadiness = bob = 0;
     const { isBreakShot } = rules.getState();
@@ -366,8 +377,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     strike.cb = null;
     strike.elapsed = 0;
     strike.impactDur = 0.022 + 0.012 * power01;
+    strike.vibDur = 0.095 + 0.085 * power01;
     strike.followDepth = 0.048 + 0.058 * power01 + Math.abs(strike.spinY || 0) * 0.018;
-    strike.follow = Math.max(0.06, 0.145 / (result?.speed || 2.5));
+    strike.follow = Math.max(strike.vibDur, 0.145 / (result?.speed || 2.5));
     if (result?.speed) {
       const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       cameraPulse = reducedMotion ? null : {
@@ -397,16 +409,25 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     return THREE.MathUtils.smoothstep(t, 0, 0.018) * (1 - t / d) ** 2 * Math.exp(-(t / d) * 1.2);
   }
 
+  function fpvTargetFov() {
+    const t = THREE.MathUtils.clamp((camera.aspect - 0.75) / (1.25 - 0.75), 0, 1);
+    return THREE.MathUtils.lerp(FPV_CAMERA.fovMobile, FPV_CAMERA.fovDesktop, t);
+  }
+
   function updateFov(dt) {
     if (cameraPulse) {
       cameraPulse.elapsed += dt;
       if (cameraPulse.elapsed >= cameraPulse.duration) cameraPulse = null;
     }
+    const fpvBlend = replayActive ? 0 : (pose?.fpv ?? 0);
+    const restingFov = THREE.MathUtils.lerp(baseFov, fpvTargetFov(), fpvBlend);
     const env = pulseEnvelope(cameraPulse);
     const punchPct = cameraPulse ? (0.004 + 0.008 * Math.pow(cameraPulse.power, 1.25)) : 0;
-    const fov = baseFov * (1 - punchPct * env);
-    if (camera.fov === fov) return;
+    const fov = restingFov * (1 - punchPct * env);
+    const near = THREE.MathUtils.lerp(baseNear, FPV_CAMERA.near, fpvBlend);
+    if (Math.abs(camera.fov - fov) <= 1e-6 && Math.abs(camera.near - near) <= 1e-6) return;
     camera.fov = fov;
+    camera.near = near;
     camera.updateProjectionMatrix();
   }
 
@@ -414,6 +435,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (!strike) {
       flexYaw = 0;
       flexPitch = 0;
+      vibSide = 0;
+      vibUp = 0;
       pullback = THREE.MathUtils.damp(pullback, remote?.pullback ?? drawLength(), 24, dt);
       return 1;
     }
@@ -421,6 +444,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (strike.cb) {
       flexYaw = 0;
       flexPitch = 0;
+      vibSide = 0;
+      vibUp = 0;
       // A quick release can arrive while the power control is still settling.
       if (strike.elapsed < strike.settle) {
         const k = THREE.MathUtils.smoothstep(strike.elapsed, 0, strike.settle);
@@ -434,6 +459,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     }
     // Phase 3: perceptible tip-to-cue-ball contact compression/resistance (~22-34ms)
     const impactDur = strike.impactDur ?? 0.028;
+    const vibDur = strike.vibDur ?? 0.14;
     const compress = 0.007 + 0.005 * power01;
     let retreat = 0;
     if (strike.elapsed < impactDur) {
@@ -448,20 +474,36 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       pullback = THREE.MathUtils.lerp(-compress, -followDepth, Easing.Cubic.Out(through)) + (followDepth + 0.24) * retreat;
     }
 
-    // Damped elastic shaft flex / micro-vibration scaled by power & spin
-    const stiffness = activeCue.id === 'carbon_break' ? 0.75 : (activeCue.id === 'ash_snooker' ? 1.12 : 1.0);
+    // Damped high-frequency elastic shudder (~31.5-41.5 Hz, avoids 30 Hz Nyquist aliasing)
+    const vibElapsed = Math.max(0, strike.elapsed - impactDur * 0.35);
+    const onset = THREE.MathUtils.smoothstep(strike.elapsed, 0, impactDur * 0.7);
+    const uVib = clamp(vibElapsed / vibDur, 0, 1);
+    const env = onset * (1 - uVib) * Math.exp(-uVib * 2.1) * (1 - retreat);
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const motionScale = reducedMotion ? 0.45 : 1.0;
+    const stiffness = activeCue.id === 'carbon_break' ? 0.82 : (activeCue.id === 'ash_snooker' ? 1.15 : 1.0);
+    const powerCurve = Math.pow(power01, 1.15);
     const spinMag = Math.hypot(strike.spinX || 0, strike.spinY || 0);
-    const flexAmp = stiffness * (0.0035 + 0.0115 * Math.pow(power01, 1.35)) * (1 + 0.35 * spinMag);
-    const env = Math.exp(-strike.elapsed * 14.5) * (1 - retreat);
-    const omega = 2 * Math.PI * (24 + 8 * power01);
+    const freqHz = 31.5 + 10.0 * power01;
+    const omegaLat = 2 * Math.PI * freqHz;
+    const omegaVert = 2 * Math.PI * (freqHz * 0.91);
     const screwBoost = (strike.spinY || 0) < -0.15 ? 1.25 : 1.0;
-    flexPitch = flexAmp * env * Math.sin(omega * strike.elapsed) * screwBoost;
-    flexYaw = flexAmp * 0.65 * env * Math.sin(omega * 0.92 * strike.elapsed + 0.7) * (Math.sign(strike.spinX || 0) || 1);
+    const latDir = Math.sign(strike.spinX || 0) || 1;
+
+    const flexAmp = stiffness * motionScale * (0.008 + 0.038 * powerCurve) * (1 + 0.28 * spinMag);
+    flexYaw = flexAmp * 0.92 * env * Math.sin(omegaLat * vibElapsed + 0.55) * latDir;
+    flexPitch = flexAmp * 0.72 * screwBoost * env * Math.sin(omegaVert * vibElapsed + 0.45);
+
+    const vibAmpM = stiffness * motionScale * (0.0018 + 0.0068 * powerCurve) * (1 + 0.20 * spinMag);
+    vibSide = vibAmpM * env * Math.sin(omegaLat * vibElapsed + 0.65) * latDir;
+    vibUp = vibAmpM * 0.62 * env * Math.cos(omegaVert * vibElapsed + 0.25);
 
     if (retreat === 1) {
       strike = null;
       flexYaw = 0;
       flexPitch = 0;
+      vibSide = 0;
+      vibUp = 0;
     }
     return 1 - retreat;
   }
@@ -472,13 +514,14 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const { halfW, halfH } = tableSpec();
     const draw = pullback + featherOffset + 0.09 * Math.sin(Math.PI * chalkingProgress);
     sceneApi.updateCue({ x: cueX, z: cueZ, spinX, spinY, elevationDeg }, angle, draw, visible, opacity,
-      { yaw: 0, pitch: swayPitch, handX: swayYaw * 0.055, handY: swayPitch * 0.12, flexYaw, flexPitch });
+      { yaw: 0, pitch: swayPitch, handX: swayYaw * 0.055, handY: swayPitch * 0.12, flexYaw, flexPitch, vibSide, vibUp });
     const group = sceneApi.cueGroup, r = physics.getBallRadius();
     // Raised strokes already have their pullback projected along the pitched shaft.
     if (visible && group && !elevationDeg) alignCue(group, cueX, cueZ, angle, draw, r, halfW, halfH);
     sceneApi.updateHands?.({
       cueBallPos: { x: cueX, y: r, z: cueZ }, angleRad, pullback: Math.max(0, draw), thrust: Math.max(0, -draw),
-      swayYaw, swayPitch, elevationDeg, elevation: -(group?.rotation.z ?? -0.058), visible, cameraMode,
+      swayYaw, swayPitch, elevationDeg, elevation: -(group?.rotation.z ?? -0.058),
+      visible: visible && cameraMode !== CAMERA_MODES.FPV, cameraMode,
       tableHalfW: halfW, tableHalfH: halfH, chalkingProgress
     });
   }
@@ -776,7 +819,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   function updateCamera(dt, cue, moving, inHand) {
     time += dt * 1000;
     const tracksCue = cameraMode === CAMERA_MODES.AIM || cameraMode === CAMERA_MODES.FPV;
-    const view = inHand ? 'top' : tracksCue && moving ? 'follow' : cameraMode;
+    const holdFpvStrike = cameraMode === CAMERA_MODES.FPV && !!strike;
+    const view = inHand ? 'top' : (tracksCue && moving && !holdFpvStrike) ? 'follow' : cameraMode;
     if (view !== lastView && pose) {
       blend?.tween.stop();
       const fraction = { t: 0 };
@@ -840,15 +884,26 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (pose.fpv > 0) {
       if (view === CAMERA_MODES.FPV) {
         const fx = Math.cos(angleRad), fz = Math.sin(angleRad);
-        eye.set(cue.x - 0.68 * fx * scale, r + 0.145 * scale + bob, cue.z - 0.68 * fz * scale);
-        target.set(cue.x + fx * 0.31 * scale, r + swayPitch * 0.12, cue.z + fz * 0.31 * scale);
+        const anchorX = strike?.x ?? cue.x, anchorZ = strike?.z ?? cue.z;
+        const ballScale = r / 0.028575;
+        const ballD = 2 * r;
+        const eyeBack = FPV_CAMERA.eyeBack * ballScale;
+        const targetAhead = FPV_CAMERA.targetAhead * ballScale;
+        let eyeY = ballD * FPV_CAMERA.eyeHeightDiameters + bob;
+        if (elevationDeg > 5) {
+          const elevRad = elevationDeg * Math.PI / 180;
+          eyeY = Math.max(eyeY, r + (eyeBack + 0.05) * Math.tan(Math.min(elevRad, 1.15)) + 0.045);
+        }
+        const targetY = ballD * FPV_CAMERA.targetHeightDiameters + swayPitch * 0.12;
+        eye.set(anchorX - eyeBack * fx, eyeY, anchorZ - eyeBack * fz);
+        target.set(anchorX + targetAhead * fx, targetY, anchorZ + targetAhead * fz);
       }
       camera.position.lerp(eye, pose.fpv);
       // Keep a world-space point on the cloth in frame throughout the descent.
       lookAt.lerp(target, pose.fpv);
     }
     camera.lookAt(lookAt);
-    if (cameraPulse && !blend && view !== 'free' && !orbit.enabled) {
+    if (cameraPulse && view !== 'free' && !orbit.enabled) {
       const env = pulseEnvelope(cameraPulse);
       const amp = (0.0014 + 0.0042 * Math.pow(cameraPulse.power, 1.4)) * env;
       const osc = Math.sin(cameraPulse.elapsed * 240);
@@ -877,7 +932,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     if (!active) return;
     cancelInput();
     cameraPulse = null;
-    featherBlend = featherOffset = flexYaw = flexPitch = 0;
+    featherBlend = featherOffset = flexYaw = flexPitch = vibSide = vibUp = 0;
     updateFov(0);
     orbit.enabled = false;
     positionCue(physics.getBall(0), false, 0);
@@ -887,7 +942,6 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function update(dt) {
     if (replayActive) return positionCue(physics.getBall(0), false, 0);
-    updateFov(dt);
     const state = rules.getState();
     const enabled = canPlay(state) && !state.ballInHand;
     updateGyro(dt, enabled);
@@ -950,6 +1004,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     sceneApi.updatePlacementRing(placement?.x ?? 0, placement?.z ?? 0,
       !!placement?.valid, state.ballInHand && !!placement);
     updateCamera(dt, cue, moving, state.ballInHand);
+    updateFov(dt);
   }
 
   function dispose() {
@@ -976,6 +1031,7 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     getAimState: () => ({ angleRad, effectiveAngle: effectiveAngle(), swayYaw, swayPitch, blind, tipsy, pullback, gyroEnabled,
       swayDeg: THREE.MathUtils.radToDeg(swayYaw), focus01, holdingBreath,
       power01, spinX, spinY, elevationDeg, cueId: activeCue.id, striking: !!strike?.cb,
+      flexYaw, flexPitch, vibSide, vibUp,
       chalking: chalkTime !== null, chalkingProgress: (chalkTime ?? 0) / 0.95 }),
     triggerChalk, setExternalStress, getBioState, consumeHitStop,
     triggerCueStrikeAnim, syncForNewTurn, dispose
