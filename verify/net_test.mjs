@@ -127,7 +127,7 @@ async function startServer() {
   const port = await freePort();
   const accountsFile = `${tmpdir()}/billiard-accounts-${randomBytes(6).toString('hex')}.json`;
   const child = spawn(process.execPath, [fileURLToPath(new URL('../server/local_ws_server.mjs', import.meta.url))], {
-    env: { ...process.env, WS_PORT: String(port), ACCOUNTS_DATA_FILE: accountsFile },
+    env: { ...process.env, ADMIN_TOKEN: 'test-admin', WS_PORT: String(port), ACCOUNTS_DATA_FILE: accountsFile },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -644,7 +644,7 @@ async function netClientChecks(server) {
       await until(() => lastState(c1).spectatorCount === 1 && lastState(c1).players.player2, 'player2 and spectator to show up');
       assert.equal(lastState(c2).variant, 'snooker');
       const state = c1.getState();
-      assert.deepEqual(Object.keys(state).sort(), ['activeTurn', 'aiBackfill', 'chatHistory', 'clientId', 'coinQueue', 'connected', 'players', 'role', 'roomId', 'shareUrl', 'spectatorCount', 'status', 'variant'].sort());
+      assert.deepEqual(Object.keys(state).sort(), ['activeTurn', 'aiBackfill', 'challengerQueue', 'chatHistory', 'clientId', 'coinQueue', 'connected', 'players', 'role', 'roomId', 'shareUrl', 'spectatorCount', 'status', 'variant', 'winStreak'].sort());
       assert.equal(state.connected, true);
       assert.equal(state.status, 'connected');
       assert.equal(state.role, 'player1');
@@ -735,7 +735,9 @@ async function netClientChecks(server) {
       assert.equal(c6.getState().status, 'disconnected');
       assert.deepEqual(c2.getState(), {
         connected: false, status: 'disconnected', roomId: null, role: null, clientId: null, variant: null, shareUrl: null,
-        spectatorCount: 0, coinQueue: [], aiBackfill: false, players: { player1: null, player2: null }, activeTurn: 0, chatHistory: [],
+        spectatorCount: 0, coinQueue: [],
+        challengerQueue: [],
+        winStreak: 0, aiBackfill: false, players: { player1: null, player2: null }, activeTurn: 0, chatHistory: [],
       });
       assert.ok(c2.calls.status.includes('disconnected'));
       await until(() => c1.calls.takeover.length === 1, 'disconnect ai_takeover');
@@ -1223,6 +1225,177 @@ async function chatChecks(server) {
 
 // ---- runner ----------------------------------------------------------------------------------
 
+async function v7Checks({ base, ws }) {
+  const api = (path, body, token) => requestJson(base + '/api/' + path, {
+    method: body ? 'POST' : 'GET', body, token,
+  });
+  const admin = async (path, body) => {
+    const result = await api('admin/' + path, body, 'test-admin');
+    assert.equal(result.status, 200, path + JSON.stringify(result.body));
+    return result.body;
+  };
+  const open = async (name, room = 'new', isPublic = true) => {
+    const conn = await connect(ws + '?room=' + room);
+    sockets.push(conn);
+    send(conn, { type: 'join', name, isPublic, tier: 'gold', avatar: 'star' });
+    return [conn, await next(conn, 'room_state')];
+  };
+  const [a, { roomId }] = await open('King');
+  const [b] = await open('Rival', roomId);
+  const [c, spectator] = await open('Next', roomId);
+  const [hidden, privateState] = await open('Hidden', 'new', false);
+  const listing = async () => (await api('lobby')).body;
+  await check('public lobby lists live occupants and deduplicates heartbeats', async () => {
+    const live = await listing();
+    assert.equal(live.rooms.some(r => r.roomId === privateState.roomId), false);
+    const room = live.rooms.find(r => r.roomId === roomId);
+    assert.equal(room.status, 'playing');
+    assert.equal(room.spectators, 1);
+    assert.deepEqual(room.player1, { name: 'King', tier: 'gold' });
+    for (let i = 0; i < 2; i++) {
+      const beat = await api('lobby/heartbeat', { clientId: 'visitor', device: 'mobile' });
+      assert.equal(beat.body.onlineCount, live.onlineCount + 1);
+    }
+  });
+  await check('quick match isolates variants and returns complementary roles', async () => {
+    const join = async (clientId, variant = '8ball') =>
+      (await api('matchmaking/join', { clientId, variant, name: clientId, tier: 'gold' })).body;
+    const first = await join('one');
+    assert.equal(first.matched, false);
+    assert.equal((await join('one')).ticketId, first.ticketId);
+    assert.equal((await join('other', 'snooker')).matched, false);
+    const second = await join('two');
+    assert.match(second.roomId, /^[A-Z0-9]{4}$/);
+    const poll = (await api('matchmaking/poll?ticketId=' + first.ticketId)).body;
+    assert.equal(poll.roomId, second.roomId);
+    assert.equal(poll.role, 'player1');
+    assert.equal(second.role, 'player2');
+    assert.ok(poll.waitMs >= 0);
+  });
+  await check('queue join, duplicate prevention, leave and legacy mirror', async () => {
+    for (const [type, length] of [['queue_join', 1], ['queue_join', 1], ['queue_leave', 0], ['queue_join', 1]]) {
+      send(c, { type });
+      const state = await next(c, 'room_state');
+      assert.equal(state.challengerQueue.length, length);
+      assert.equal(state.coinQueue.length, length);
+      if (length) assert.deepEqual(state.challengerQueue[0],
+        { id: spectator.clientId, name: 'Next', tier: 'gold', avatar: 'star' });
+    }
+  });
+  await check('king defends twice, then challenger takes the table', async () => {
+    for (const [winnerRole, streak, king, rival] of [
+      ['player1', 1, 'King', 'Next'], ['player1', 2, 'King', 'Rival'], ['player2', 1, 'Rival', 'Next'],
+    ]) {
+      send(a, { type: 'match_complete', winnerRole });
+      const state = await next(c, 'room_state');
+      assert.equal(state.winStreak, streak);
+      assert.equal(state.players.player1.name, king);
+      assert.equal(state.players.player2.name, rival);
+      assert.equal(state.role, rival === 'Next' ? 'player2' : 'spectator');
+      assert.equal(state.challengerQueue.length, 1);
+    }
+    const room = (await listing()).rooms.find(r => r.roomId === roomId);
+    assert.equal(room.winStreak, 1);
+    assert.equal(room.queueCount, 1);
+  });
+  await check('chat danmaku flags, color validation and sanitized events', async () => {
+    send(a, { type: 'chat', text: '<hello>', danmaku: false, color: '#abcd12' });
+    const chat = await next(b, 'chat');
+    assert.equal(chat.message.text, 'hello');
+    assert.equal(chat.message.danmaku, false);
+    assert.equal(chat.color, '#abcd12');
+    send(b, { type: 'chat', text: 'default', color: 'url(bad)' });
+    const plain = await next(c, msg => msg.type === 'chat' && msg.message.text === 'default');
+    assert.equal(plain.danmaku, true);
+    assert.equal(plain.message.color, undefined);
+    send(c, { type: 'danmaku_event', text: '<great>' });
+    const event = await next(a, 'danmaku_event');
+    assert.equal(event.style, 'gold');
+    assert.equal(event.text, 'great');
+    assert.ok(event.ts > 0);
+  });
+  await check('admin rejects missing, incorrect and unconfigured credentials', async () => {
+    for (const token of [undefined, 'wrong']) assert.equal((await api('admin/overview', undefined, token)).status, 401);
+    const worker = (await import('../worker/src/index.js')).default;
+    const res = await worker.fetch(new Request(base + '/api/admin/overview'), {});
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).error, 'admin_not_configured');
+    assert.equal((await admin('overview')).rooms.some(r => r.roomId === privateState.roomId), true);
+  });
+  const user = (await api('auth/register', { username: 'track_v7', password: 'test_pass', device: 'mobile' })).body;
+  await check('public event config controls match awards and recent history', async () => {
+    assert.equal((await api('config/public')).body.event.active, false);
+    const config = { announcement: 'Double points', event: { active: true, name: 'Final', multiplier: 2 } };
+    await admin('config', config);
+    assert.deepEqual((await api('config/public')).body, { ok: true, ...config });
+    const match = await api('match', { won: true, eventMultiplier: 99, maxBreak: 2, durationSec: 70 }, user.token);
+    assert.equal(match.body.awarded, 92);
+    const { matches } = await admin('matches?limit=1');
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].pointsAwarded, 92);
+    assert.equal(matches[0].device, 'mobile');
+    const overview = await admin('overview');
+    assert.equal(overview.dailyTrend.length, 7);
+    assert.ok(overview.todayMatches >= 1 && overview.todayDau >= 1);
+    assert.ok(overview.dailyTrend.at(-1).peakOnline >= 4);
+  });
+  await check('admin user search exposes only public fields and deletion revokes sessions', async () => {
+    const { users } = await admin('users?filter=registered&q=TRACK_V7');
+    assert.equal(users.length, 1);
+    assert.equal(users[0].totalMatches, 1);
+    assert.equal(users[0].bestBreak, 2);
+    for (const record of (await admin('users')).users) {
+      for (const key of ['passwordHash', 'salt', 'token', 'tokens']) assert.ok(!(key in record));
+    }
+    const login = await api('auth/login', { username: 'track_v7', password: 'test_pass' });
+    await admin('delete-user', { id: users[0].id });
+    for (const token of [user.token, login.body.token]) assert.equal((await api('auth/me', undefined, token)).status, 401);
+    assert.deepEqual((await admin('users?q=track_v7')).users, []);
+  });
+  await check('admin close-room removes registry entry', async () => {
+    await admin('close-room', { roomId });
+    send(c, { type: 'rematch' });
+    await next(c, 'rematch');
+    assert.equal((await listing()).rooms.some(r => r.roomId === roomId), false);
+  });
+  await check('lobby expires tickets, heartbeats and rooms independently', async () => {
+    const { LobbyCore } = await import('../worker/src/lobby.js');
+    const lobby = new LobbyCore();
+    const post = (path, body) => lobby.fetch(new Request(base + path, { method: 'POST', body: JSON.stringify(body) }));
+    await post('/api/matchmaking/join', { clientId: 'waiting' });
+    await post('/api/lobby/heartbeat', { clientId: 'visitor' });
+    await post('/internal/room-update', { roomId: 'ABCD', player1: { name: 'Host' } });
+    const now = Date.now();
+    lobby.prune(now + 30001);
+    assert.equal(lobby.tickets.size, 0);
+    assert.equal(lobby.onlineCount(), 2);
+    lobby.prune(now + 60001);
+    assert.equal(lobby.onlineCount(), 1);
+    lobby.prune(now + 120001);
+    assert.equal(lobby.rooms.size, 0);
+  });
+  await check('account storage retains lifetime totals beyond the 200-match history', async () => {
+    const { AccountsCore } = await import('../worker/src/accounts.js');
+    let saved;
+    const storage = { load: () => saved, save: data => { saved = data; } };
+    const accounts = new AccountsCore(storage);
+    const guest = await accounts.handle('POST', '/api/auth/guest', '{}');
+    for (let i = 0; i < 202; i++) {
+      await accounts.handle('POST', '/api/match', JSON.stringify({ won: false, durationSec: i }),
+        'Bearer ' + guest.body.token, new Headers({ 'X-Client-Device': 'mobile' }));
+    }
+    const restored = new AccountsCore({ ...storage, load: () => structuredClone(saved) });
+    const { body } = await restored.handle('GET', '/internal/admin/stats');
+    assert.equal(body.totalMatches, 202);
+    assert.equal(body.modeBreakdown.ai, 202);
+    assert.equal(body.deviceBreakdown.mobile, 1);
+    const history = await restored.handle('GET', '/internal/admin/matches?limit=500');
+    assert.equal(history.body.matches.length, 200);
+    assert.equal(history.body.matches.at(-1).durationSec, 2);
+  });
+  for (const conn of [a, b, c, hidden]) closeSocket(conn);
+}
+
 const server = await startServer();
 try {
   console.log('Room protocol');
@@ -1235,6 +1408,8 @@ try {
   await accountChecks(server);
   console.log('In-room chat');
   await chatChecks(server);
+  console.log('Lobby, King of the Table and admin');
+  await v7Checks(server);
 } catch (error) {
   console.error(`\nFAILED after ${passed} passing checks: ${error.stack ?? error}`);
   process.exitCode = 1;
@@ -1245,6 +1420,7 @@ try {
 
 server.child.kill('SIGTERM');
 const code = await server.exited;
+try { unlinkSync(server.accountsFile + '.config'); } catch { /* no config saved */ }
 try { unlinkSync(server.accountsFile); } catch { /* already removed */ }
 if (process.exitCode) process.exit(process.exitCode);
 console.log(`\nAll ${passed} checks passed (server exited with code ${code}).`);

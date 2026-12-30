@@ -22,3 +22,11 @@ class_name = "Accounts"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room", "Accounts"]
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Lobby"]

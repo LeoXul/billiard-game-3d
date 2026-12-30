@@ -7,8 +7,10 @@
 //
 // Listen: process.env.WS_PORT || 8767 on 127.0.0.1.
 
+import { routeApi } from '../worker/src/index.js';
+import { LobbyCore } from '../worker/src/lobby.js';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +47,19 @@ const accounts = new AccountsCore({
   },
   digest: (password, salt) => createHash('sha256').update(`${salt}:${password}`).digest('hex'),
 });
+
+const configFile = ACCOUNTS_FILE + '.config';
+const lobby = new LobbyCore({
+  get() {
+    try { return JSON.parse(readFileSync(configFile, 'utf8')); }
+    catch (err) { if (err.code !== 'ENOENT') throw err; }
+  },
+  put(key, value) {
+    mkdirSync(dirname(configFile), { recursive: true });
+    writeFileSync(configFile, JSON.stringify(value));
+  },
+}, request => accounts.fetch(request).catch(err => console.warn('Peak update failed', err)));
+const adminToken = process.env.ADMIN_TOKEN || 'local-dev-admin';
 
 // ---- Wire format --------------------------------------------------------------------------
 
@@ -231,10 +246,11 @@ function rejectUpgrade(socket, status, text) {
   socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n`);
 }
 
-function getRoom(code) {
+function getRoom(code, isPublic) {
   let room = rooms.get(code);
   if (!room) {
-    room = new Room();
+    room = new Room(snapshot => lobby.updateRoom(snapshot));
+    room.isPublic = isPublic;
     room.roomId = code;
     rooms.set(code, room);
   }
@@ -277,7 +293,7 @@ function onUpgrade(req, socket, head) {
     `Sec-WebSocket-Accept: ${accept}\r\n` +
     'Access-Control-Allow-Origin: *\r\n\r\n',
   );
-  new Connection(socket, getRoom(code), head);
+  new Connection(socket, getRoom(code, url.searchParams.get('isPublic') !== 'false'), head);
 }
 
 const server = createServer(async (req, res) => {
@@ -287,11 +303,20 @@ const server = createServer(async (req, res) => {
     res.writeHead(204, CORS);
     return res.end();
   }
+  if (['/admin', '/admin/', '/admin.html'].includes(pathname)) {
+    try {
+      const html = readFileSync(new URL('../admin.html', import.meta.url));
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(html);
+    } catch { return sendJson(res, 404, { error: 'not_found' }); }
+  }
   if (pathname.startsWith('/api/')) {
     try {
       const body = req.method === 'POST' ? await readBody(req) : '';
-      const result = await accounts.handle(req.method, pathname, body, req.headers.authorization);
-      return sendJson(res, result.status, result.body);
+      const request = new Request(url, { method: req.method, headers: req.headers, body: body || undefined });
+      const result = await routeApi(request, accounts, lobby, adminToken, timingSafeEqual);
+      res.writeHead(result.status, Object.fromEntries(result.headers));
+      return res.end(await result.text());
     } catch (err) {
       console.error('[accounts] request failed', err);
       return sendJson(res, 500, { error: 'internal_error' });
@@ -311,6 +336,8 @@ server.on('upgrade', onUpgrade);
 
 const keepalive = setInterval(() => {
   const now = Date.now();
+  lobby.prune(now);
+  for (const room of rooms.values()) room.notifyLobby();
   for (const connection of [...connections]) {
     if (now - connection.lastSeen > DEAD_AFTER_MS) connection.close(1001, 'heartbeat_timeout');
     else connection.write(OPCODE.PING, Buffer.alloc(0));

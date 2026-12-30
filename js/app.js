@@ -6,6 +6,9 @@ import * as ruleApi from './rules.js';
 import { createControls, editingField } from './controls.js';
 import { createProfileManager } from './profile.js';
 import { createAudioEngine } from './audio.js';
+import { createLobbyUI } from './lobby_ui.js';
+import { createDanmakuOverlay } from './danmaku.js';
+import { createNetClient, apiLobby, apiPublicConfig } from './net.js';
 
 const $ = id => document.getElementById(id);
 const {
@@ -544,7 +547,7 @@ async function init() {
   const ownsTurn = s => !room || (roomReady() && room.role !== 'spectator' && room.activeTurn === s.currentPlayer - 1 &&
     (room.role === 'player' + s.currentPlayer || computerTurn(s)));
   const panelsClosed = () => help.hidden && cuePanel.hidden && challengePanel.hidden && onlineModal.hidden &&
-    $('account-modal').hidden && $('leaderboard-modal').hidden && gameover.hidden;
+    $('lobby-modal').hidden && $('account-modal').hidden && $('leaderboard-modal').hidden && gameover.hidden;
   const inputBlocked = s => !!(assist || celebration || pendingCelebration || onlineShot || !ownsTurn(s) || computerTurn(s));
   const header = document.querySelector('.hud-top');
   const dock = document.querySelector('.play-panel');
@@ -571,9 +574,48 @@ async function init() {
   const accounts = setupAccounts(profiles, dismissAssist);
   const gyro = setupGyro(controls, announce);
   const toggleFullscreen = setupFullscreen(announce, () => { resize(); frameTable(); });
+  const danmaku = createDanmakuOverlay($('danmaku-layer'));
+  let selectedDanmakuColor = '#ffffff';
+  let lastLocalDanmakuEvent = { text: '', at: 0 };
+  const danmakuToggleBtn = $('btn-danmaku-toggle');
+  function syncDanmakuToggle() {
+    if (!danmakuToggleBtn) return;
+    const on = danmaku.isEnabled();
+    danmakuToggleBtn.textContent = on ? '弹幕 开' : '弹幕 关';
+    danmakuToggleBtn.setAttribute('aria-pressed', String(on));
+  }
+  syncDanmakuToggle();
+  if (danmakuToggleBtn) {
+    danmakuToggleBtn.onclick = () => {
+      danmaku.toggle();
+      syncDanmakuToggle();
+    };
+  }
+  const danmakuColorBar = $('danmaku-colors');
+  if (danmakuColorBar) {
+    const colorDots = [...danmakuColorBar.querySelectorAll('.danmaku-color-dot')];
+    for (const dot of colorDots) {
+      dot.onclick = () => {
+        selectedDanmakuColor = dot.dataset.color || '#ffffff';
+        for (const item of colorDots) item.setAttribute('aria-pressed', String(item === dot));
+      };
+    }
+  }
+  function emitCelebrationDanmaku(text, style = 'gold') {
+    if (!text) return;
+    lastLocalDanmakuEvent = { text, at: performance.now() };
+    danmaku.emitEvent(text, style);
+    if (room && net) net.sendDanmakuEvent(text, style);
+  }
+  function receiveDanmakuEvent(msg) {
+    const text = msg?.text;
+    if (!text) return;
+    if (text === lastLocalDanmakuEvent.text && performance.now() - lastLocalDanmakuEvent.at < 1800) return;
+    danmaku.emitEvent(text, msg.style || 'gold');
+  }
   const chat = setupChat((text, phraseId) => {
     if (!room || !net) return false;
-    net.sendChat(text, phraseId);
+    net.sendChat(text, phraseId, { danmaku: danmaku.isEnabled(), color: selectedDanmakuColor });
     return true;
   }, announce);
 
@@ -1032,6 +1074,21 @@ async function init() {
     const won = after.gameOver && (after.winner || legalPot);
     const fifty = after.variant === GAME_VARIANTS.SNOOKER && rulesBefore.currentBreak < 50 && after.currentBreak >= 50;
     if (won || fifty || streak >= 3) pendingCelebration = won ? 'hug' : 'kiss';
+    const actor = playerName(rulesBefore, rulesBefore.currentPlayer);
+    const actorWon = after.gameOver && (after.winner === rulesBefore.currentPlayer || (!after.winner && legalPot));
+    if (actorWon && after.variant === GAME_VARIANTS.EIGHT_BALL && pots.includes(8)) {
+      emitCelebrationDanmaku(`🎱 ${actor} 黑八绝杀获胜！`, 'gold');
+    } else if (actorWon && after.variant === GAME_VARIANTS.SNOOKER && !outcome.isFoul) {
+      emitCelebrationDanmaku(`🏆 ${actor} 黑球制胜！`, 'gold');
+    } else if (after.variant === GAME_VARIANTS.SNOOKER && legalPot && after.currentBreak >= 50 && rulesBefore.currentBreak < 50) {
+      emitCelebrationDanmaku(`👑 ${actor} 斯诺克单杆破 ${after.currentBreak} 分！`, 'gold');
+    } else if (after.variant === GAME_VARIANTS.SNOOKER && legalPot && after.currentBreak >= 30 && rulesBefore.currentBreak < 30) {
+      emitCelebrationDanmaku(`👑 ${actor} 斯诺克高分单杆 ${after.currentBreak} 分！`, 'gold');
+    } else if (rulesBefore.isBreakShot && legalPot && !challenge) {
+      emitCelebrationDanmaku(`💥 ${actor} 开球直接进球！`, 'gold');
+    } else if (legalPot && streak >= 3) {
+      emitCelebrationDanmaku(`🔥 ${actor} 豪取 ${streak} 连进！`, 'gold');
+    }
     if (distractions.checked && !after.gameOver && (!legalPot || spotlight) && Math.random() < 0.22) {
       assistDue = true;
     }
@@ -1068,6 +1125,7 @@ async function init() {
     $('btn-party').disabled = busy || (!!room && (room.role !== 'player1' || room.activeTurn !== 0));
     $('mode-select').disabled = $('variant-select').disabled = $('btn-restart').disabled = !!room;
     $('btn-online').disabled = !room && busy;
+    if ($('btn-lobby')) $('btn-lobby').disabled = !room && busy;
     $('shot-number').textContent = '第 ' + (s.shotCount + (s.gameOver ? 0 : 1)) + ' 杆';
     for (const n of [1, 2]) {
       const prefix = 'p' + n + '-';
@@ -1284,6 +1342,7 @@ async function init() {
     show(cuePanel, false);
     show(challengePanel, false);
     show(onlineModal, false);
+    lobbyUI.close();
     announce('');
     updateHUD();
     updateReplay(0);
@@ -1339,7 +1398,12 @@ async function init() {
     if (rules.isPartyMode?.() && !rulesState.gameOver && (rulesState.shotCounter ?? rulesState.shotCount) % 3 === 0) {
       drawPartyCard();
     }
-    if (room && onlineShot) publishShotResult(telemetry, outcome);
+    if (room && onlineShot) {
+      publishShotResult(telemetry, outcome);
+      if (rulesState.gameOver && rulesState.winner && (room.role === 'player1' || room.role === 'player2')) {
+        net?.sendMatchComplete?.('player' + rulesState.winner);
+      }
+    }
   }
 
   function advance(dt) {
@@ -1569,7 +1633,8 @@ async function init() {
   }
 
   function queued() {
-    return room?.coinQueue?.some(entry => entry.id === room.clientId) ?? false;
+    const list = room?.challengerQueue ?? room?.coinQueue ?? [];
+    return list.some(entry => (entry.clientId ?? entry.id) === room?.clientId);
   }
 
   function renderRoom() {
@@ -1598,6 +1663,7 @@ async function init() {
 
   function receiveRoom(state) {
     if (!state?.roomId || !roleLabels[state.role]) return;
+    const prevRoom = room;
     const first = !room || room.roomId !== state.roomId;
     if (first) {
       previousMode = rules.getState().mode;
@@ -1608,15 +1674,20 @@ async function init() {
     if (!first && (state.spectatorCount > room.spectatorCount || state.players?.player1?.id !== room.players?.player1?.id ||
         state.players?.player2?.id !== room.players?.player2?.id)) syncUntil = performance.now() + 450;
     room = { ...state, activeTurn: state.activeTurn ?? 0 };
-    if (first || (state.variant && state.variant !== physics.getVariant())) {
+    const promoted = !first && prevRoom?.role === 'spectator' && (state.role === 'player1' || state.role === 'player2');
+    const kothRotated = !first && rules.getState().gameOver && !state.lastShotResult &&
+      (promoted || (state.players?.player2?.id && state.players.player2.id !== prevRoom?.players?.player2?.id));
+    if (first || kothRotated || (state.variant && state.variant !== physics.getVariant())) {
       reset(GAME_MODES.PVP, state.variant === 'snooker' ? 'snooker' : '8ball');
       openOnlineModal(false);
-      if (state.lastShotResult) receiveResult(state.lastShotResult, true);
+      if (first && state.lastShotResult) receiveResult(state.lastShotResult, true);
     }
+    if (promoted) announce('轮到你上台攻擂！');
     if (!computerTurn(rules.getState())) ai = null;
     if (ownsTurn(rules.getState())) controls.applyRemoteAim(null);
     controls.setInputLocked(inputBlocked(rules.getState()));
     renderRoom();
+    lobbyUI.updateRoomState({ ...net?.getState?.(), ...state, connected: true, status: 'connected' });
   }
 
   function disconnectOnline() {
@@ -1628,6 +1699,7 @@ async function init() {
     client?.disconnect?.();
     chat.resetChat();
     renderRoom();
+    lobbyUI.updateRoomState({ connected: false, status: 'disconnected' });
     onlineStatus.textContent = '';
     openOnlineModal(false);
     if (wasPlaying) {
@@ -1767,9 +1839,15 @@ async function init() {
     $('lobby-options').inert = true;
     let client;
     try {
-      const { createNetClient } = await import('./net.js');
       client = net = createNetClient({
-        onChatHistory: chat.onChatHistory, onChat: message => chat.onChat(message, room?.clientId),
+        onChatHistory: chat.onChatHistory,
+        onChat: message => {
+          chat.onChat(message, room?.clientId);
+          if (message && message.danmaku !== false) {
+            danmaku.emit(message.text, { color: message.color, author: message.nickname, tier: message.tier });
+          }
+        },
+        onDanmakuEvent: receiveDanmakuEvent,
         onRoomState: receiveRoom, onAimSync: receiveAim, onShotCommit: receiveCommit, onShotResult: receiveResult,
         onEmote: msg => triggerEmote(msg.emoteId, true), onSpectatorNudge: receiveNudge, onAITakeover: receiveTakeover,
         onStatusChange: status => {
@@ -1818,11 +1896,54 @@ async function init() {
 
   const createOnlineRoom = name => connectOnline('create', name);
   const joinOnlineRoom = (roomId, name) => connectOnline('join', name, roomId);
+  const lobbyUI = createLobbyUI({
+    getProfile: () => {
+      const p = profiles.getProfile();
+      return { ...p, name: p.nickname };
+    },
+    getVariant: () => physics.getVariant(),
+    onJoinRoom: async (roomId, opts = {}) => {
+      if (room && room.roomId === roomId) {
+        if (opts.autoQueue && room.role === 'spectator') net?.sendQueueJoin?.();
+        return;
+      }
+      if (room) disconnectOnline();
+      const joined = await joinOnlineRoom(roomId);
+      if (joined && opts.autoQueue && room?.role === 'spectator') {
+        net?.sendQueueJoin?.();
+        announce('已进入观战并加入攻擂队列');
+      } else if (joined && opts.spectate && room?.role === 'spectator') {
+        announce('已进入房间观战');
+      }
+    },
+    onStartQuickAIMatch: variant => {
+      if (room) disconnectOnline();
+      reset(GAME_MODES.AI, variant || physics.getVariant());
+    },
+    onSelectCamera: mode => {
+      const targetMode = mode === 'top' ? CAMERA_MODES.TOP : mode === 'free' ? CAMERA_MODES.FREE : CAMERA_MODES.FPV;
+      setCamera(targetMode);
+    },
+    onQueueToggle: wantJoin => {
+      if (!room || !net) return;
+      if (wantJoin) net.sendQueueJoin();
+      else net.sendQueueLeave();
+    },
+    onShowToast: message => announce(message),
+  });
+  lobbyUI.refreshConfig();
+  if ($('btn-lobby')) {
+    $('btn-lobby').onclick = () => {
+      if (replay) return;
+      dismissAssist();
+      lobbyUI.open();
+    };
+  }
   $('btn-online').onclick = () => openOnlineModal();
   $('btn-online-close').onclick = () => openOnlineModal(false);
   onlineModal.onclick = e => { if (e.target === onlineModal) openOnlineModal(false); };
   $('btn-create-room').onclick = () => createOnlineRoom();
-  $('btn-quick-match').onclick = () => connectOnline('quick');
+  if ($('btn-online-quick-match')) $('btn-online-quick-match').onclick = () => connectOnline('quick');
   $('join-room').onsubmit = e => {
     e.preventDefault();
     joinOnlineRoom($('online-code').value);
@@ -1853,6 +1974,13 @@ async function init() {
     if (!Object.values(CAMERA_MODES).includes(mode)) return false;
     controls.setCameraMode(mode);
     $('camera-label').textContent = cameraNames[mode];
+    const bar = $('spectator-cam-bar');
+    if (bar) {
+      const mapped = mode === CAMERA_MODES.AIM ? CAMERA_MODES.FPV : mode;
+      for (const btn of bar.querySelectorAll('button[data-cam]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.cam === mapped));
+      }
+    }
     return true;
   }
 
@@ -1948,6 +2076,10 @@ async function init() {
     $(close).onclick = () => show(panel, false);
     panel.onclick = e => { if (e.target === panel) show(panel, false); };
   }
+  let lastLobbyEscapeAt = -Infinity;
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('lobby-modal').hidden) lastLobbyEscapeAt = performance.now();
+  }, true);
   window.addEventListener('keydown', e => {
     if (editingField(e) && e.key !== 'Escape') return;
     const fullscreenKey = e.code === 'KeyF' || (!e.code && e.key?.toLowerCase() === 'f');
@@ -1958,6 +2090,7 @@ async function init() {
       e.preventDefault();
       if (!e.repeat) stopReplay();
     } else if (e.key === 'Escape' && !e.isComposing) {
+      if (!$('lobby-modal').hidden || performance.now() - lastLobbyEscapeAt < 50) return;
       if (!$('account-modal').hidden) return accounts.closeAccountModal();
       if (!$('leaderboard-modal').hidden) return accounts.closeLeaderboard();
       if (!gameover.hidden) return closeScorecard();
@@ -2039,6 +2172,8 @@ async function init() {
     triggerSpotlightSweep, loadBottleChallenge, setPartyMode, drawPartyCard,
     getActivePartyCard: () => rules.getActivePartyCard?.() ?? null,
     openOnlineModal, createOnlineRoom, joinOnlineRoom, getOnlineState,
+    danmaku, lobbyUI, openLobby: () => lobbyUI.open(), closeLobby: () => lobbyUI.close(),
+    apiLobby, apiPublicConfig,
     getTableSpec, getHype: () => hype, isSpotlightActive: () => spotlight
   });
   show($('loading-overlay'), false);

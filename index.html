@@ -21,6 +21,19 @@
   <!-- Full-viewport 3D WebGL Canvas -->
   <canvas id="webgl-canvas" aria-label="3D 台球桌，拖动瞄准"></canvas>
   <div id="tipsy-vignette" aria-hidden="true"></div>
+  <div id="site-announcement-bar" class="site-announcement-bar" role="status" aria-live="polite" hidden></div>
+  <div id="danmaku-layer" aria-hidden="true"></div>
+  <div id="koth-hud" class="glass koth-hud" role="status" aria-live="polite" hidden>
+    <span class="koth-item">守擂连胜 <strong id="koth-streak">🔥0</strong></span>
+    <span class="koth-sep" aria-hidden="true">·</span>
+    <span class="koth-item">攻擂队列 <strong id="koth-queue-count">0</strong></span>
+    <button id="btn-koth-queue" type="button">加入攻擂队列</button>
+  </div>
+  <div id="spectator-cam-bar" class="glass spectator-cam-bar" role="group" aria-label="观战视角" hidden>
+    <button id="spectator-cam-top" type="button" data-cam="top" data-mode="top" aria-pressed="false">俯视</button>
+    <button id="spectator-cam-fpv" type="button" data-cam="fpv" data-mode="fpv" aria-pressed="false">选手视角</button>
+    <button id="spectator-cam-free" type="button" data-cam="free" data-mode="free" aria-pressed="false">自由视角</button>
+  </div>
 
   <!-- Loading Overlay (hidden once app initializes) -->
   <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
@@ -119,8 +132,22 @@
     </header>
 
     <aside id="chat-panel" class="glass" aria-label="房间聊天" hidden>
-      <header><strong>房间聊天</strong><button id="btn-chat-close" aria-label="收起聊天">×</button></header>
+      <header>
+        <strong>房间聊天</strong>
+        <div class="chat-header-actions">
+          <button id="btn-danmaku-toggle" type="button" aria-pressed="true" title="开启或关闭浮动弹幕">弹幕 开</button>
+          <button id="btn-chat-close" type="button" aria-label="收起聊天">×</button>
+        </div>
+      </header>
       <div id="chat-feed" role="log" aria-label="聊天记录"></div>
+      <div id="danmaku-colors" role="group" aria-label="弹幕颜色">
+        <span class="danmaku-colors-label">弹幕色</span>
+        <button type="button" class="danmaku-color-dot" data-color="#ffffff" style="--dot-color:#ffffff" aria-label="白色弹幕" aria-pressed="true"></button>
+        <button type="button" class="danmaku-color-dot" data-color="#ffd56b" style="--dot-color:#ffd56b" aria-label="金色弹幕" aria-pressed="false"></button>
+        <button type="button" class="danmaku-color-dot" data-color="#5eead4" style="--dot-color:#5eead4" aria-label="薄荷色弹幕" aria-pressed="false"></button>
+        <button type="button" class="danmaku-color-dot" data-color="#f472b6" style="--dot-color:#f472b6" aria-label="粉色弹幕" aria-pressed="false"></button>
+        <button type="button" class="danmaku-color-dot" data-color="#60a5fa" style="--dot-color:#60a5fa" aria-label="天蓝色弹幕" aria-pressed="false"></button>
+      </div>
       <div id="chat-phrases"></div>
       <form id="chat-form">
         <input id="chat-input" aria-label="聊天内容" placeholder="说点什么…" maxlength="160" autocomplete="off" enterkeyhint="send">
@@ -141,6 +168,7 @@
           <button id="btn-challenge" aria-haspopup="dialog">残局挑战</button>
           <button id="btn-party" aria-label="派对抽卡" aria-pressed="false" title="每打完三杆，下一杆抽取一张派对卡">派对抽卡</button>
           <button id="btn-online" aria-haspopup="dialog">联机对战</button>
+          <button id="btn-lobby" aria-haspopup="dialog" title="在线大厅与观战">大厅/观战</button>
         </div>
         <div id="hype-meter" aria-label="酒吧热度">
           <span>热度</span><meter id="hype-gauge" min="0" max="1" value="0" aria-label="酒吧热度"></meter>
@@ -239,7 +267,7 @@
         <label>昵称<input id="online-name" maxlength="16" placeholder="台球客" autocomplete="nickname"></label>
         <div class="online-actions">
           <button id="btn-create-room" class="primary">创建房间</button>
-          <button id="btn-quick-match">快速匹配</button>
+          <button id="btn-online-quick-match">快速匹配</button>
         </div>
         <small>创建房间后自动复制邀请链接。快速匹配等待 10 秒后，电脑将补位。</small>
         <form id="join-room">
@@ -263,6 +291,24 @@
         <button id="btn-leave-room">断开连接</button>
       </div>
       <small id="online-status" role="status"></small>
+    </section>
+  </div>
+
+  <div id="lobby-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lobby-title" hidden>
+    <section id="lobby-card" class="modal-card glass">
+      <header id="lobby-header">
+        <div class="lobby-heading">
+          <h2 id="lobby-title">在线大厅</h2>
+          <span id="lobby-online-pill" class="tier-badge">在线 — 人</span>
+        </div>
+        <button id="lobby-close-btn" type="button" aria-label="关闭大厅">×</button>
+      </header>
+      <div class="lobby-toolbar">
+        <button id="btn-quick-match" type="button" class="primary">一键快速匹配</button>
+        <button id="lobby-refresh-btn" type="button">刷新房间</button>
+      </div>
+      <span id="lobby-match-status" role="status"></span>
+      <div id="lobby-rooms-list"></div>
     </section>
   </div>
 

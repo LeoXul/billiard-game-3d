@@ -51,7 +51,8 @@ function slotView(slot) {
 }
 
 export class Room {
-  constructor() {
+  constructor(onStateChange) {
+    this.onStateChange = onStateChange;
     this.reset();
   }
 
@@ -62,9 +63,15 @@ export class Room {
     this.roomId = '';
     this.variant = '8ball';
     this.activeTurn = 0;
-    this.coinQueue = [];
+    this.challengerQueue = [];
+    this.winStreak = 0;
+    this.isPublic = true;
     this.lastShotResult = null;
     this.chatHistory = []; // last 30 sanitized chat messages
+  }
+
+  get coinQueue() {
+    return this.challengerQueue.map(({ id, name }) => ({ id, name }));
   }
 
   get aiBackfill() {
@@ -96,7 +103,7 @@ export class Room {
       Object.assign(this.slots[slot], { connected: false, isAI: true });
       this.takeover('disconnect', slot);
     } else {
-      this.coinQueue = this.coinQueue.filter(entry => entry.id !== client.id);
+      this.challengerQueue = this.challengerQueue.filter(entry => entry.id !== client.id);
     }
     this.broadcastState();
   }
@@ -117,6 +124,12 @@ export class Room {
         return this.relay(client, msg);
       case 'emote':
         return this.emote(client, msg);
+      case 'queue_join':
+      case 'queue_leave':
+        return this.updateCoinQueue(client, msg.type.slice(6));
+      case 'match_complete':
+        return this.complete(client, msg.winnerRole);
+      case 'danmaku_event':
       case 'chat':
         return this.chat(client, msg);
       case 'spectator_nudge':
@@ -146,7 +159,8 @@ export class Room {
       tier: sanitizeText(msg.tier, 24),
       tierId: sanitizeText(msg.tierId, 24),
     };
-    if (this.occupancy() === 1 && !this.slots.player1 && !this.slots.player2) {
+    if (!this.slots.player1 && !this.slots.player2) {
+      if (typeof msg.isPublic === 'boolean') this.isPublic = msg.isPublic;
       this.variant = msg.variant === 'snooker' ? 'snooker' : '8ball';
     }
 
@@ -157,11 +171,12 @@ export class Room {
       SLOTS.find(name => !this.slots[name]);
 
     if (seat) {
+      if (seat === 'player1' && this.slots.player1?.id !== msg.clientId) this.winStreak = 0;
       this.slots[seat] = {
         id: client.id, name: client.name, connected: true, isAI: false,
         ...profileFields(client.profile),
       };
-      this.coinQueue = this.coinQueue.filter(entry => entry.id !== client.id);
+      this.challengerQueue = this.challengerQueue.filter(entry => entry.id !== client.id);
     }
     client.joined = true;
     client.role = seat || 'spectator';
@@ -192,7 +207,13 @@ export class Room {
     const text = sanitizeText(msg.text, CHAT_MAX_LENGTH);
     if (!text) return;
     client.lastChatAt = now;
+    if (msg.type === 'danmaku_event') {
+      return this.broadcast({ type: msg.type, text, style: sanitizeText(msg.style, 24) || 'gold', ts: now });
+    }
+    const color = typeof msg.color === 'string' && /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|gold|white|red|blue|green|yellow|pink|cyan|purple|orange)$/i.test(msg.color)
+      ? msg.color : undefined;
     const message = {
+      danmaku: msg.danmaku !== false, color,
       id: crypto.randomUUID(),
       senderId: client.id,
       nickname: client.name,
@@ -208,14 +229,39 @@ export class Room {
     if (this.chatHistory.length > CHAT_HISTORY_LIMIT) {
       this.chatHistory = this.chatHistory.slice(-CHAT_HISTORY_LIMIT);
     }
-    this.broadcast({ type: 'chat', message });
+    this.broadcast({ type: 'chat', message, danmaku: message.danmaku, color });
   }
 
   updateCoinQueue(client, action) {
     if (client.role !== 'spectator') return;
-    const queued = this.coinQueue.some(entry => entry.id === client.id);
-    if (action === 'join' && !queued) this.coinQueue.push({ id: client.id, name: client.name });
-    if (action === 'leave' && queued) this.coinQueue = this.coinQueue.filter(entry => entry.id !== client.id);
+    const queued = this.challengerQueue.some(entry => entry.id === client.id);
+    if (action === 'join' && !queued) this.challengerQueue.push(this.challenger(client));
+    if (action === 'leave' && queued) this.challengerQueue = this.challengerQueue.filter(entry => entry.id !== client.id);
+    this.broadcastState();
+  }
+
+  challenger(client) {
+    return { id: client.id, name: client.name, tier: client.profile.tier, avatar: client.profile.avatar };
+  }
+
+  complete(client, winnerRole) {
+    if (!SLOTS.includes(client.role) || !SLOTS.includes(winnerRole)) return;
+    const winner = this.clients.get(this.slots[winnerRole]?.id);
+    const loser = this.clients.get(this.slots[winnerRole === 'player1' ? 'player2' : 'player1']?.id);
+    if (!winner || !loser) return;
+    this.winStreak = winnerRole === 'player1' ? this.winStreak + 1 : 1;
+    winner.role = 'player1';
+    this.slots.player1 = this.slots[winnerRole];
+    loser.role = 'spectator';
+    this.slots.player2 = null;
+    if (this.challengerQueue.length) {
+      const next = this.clients.get(this.challengerQueue.shift().id);
+      this.challengerQueue.push(this.challenger(loser));
+      next.role = 'player2';
+      this.slots.player2 = { id: next.id, name: next.name, connected: true, isAI: false, ...profileFields(next.profile) };
+    }
+    this.activeTurn = 0;
+    this.lastShotResult = null;
     this.broadcastState();
   }
 
@@ -249,7 +295,10 @@ export class Room {
       players: { player1: slotView(this.slots.player1), player2: slotView(this.slots.player2) },
       spectators: spectators.map(member => ({ clientId: member.id, id: member.id, name: member.name, ...profileFields(member.profile) })),
       spectatorCount: spectators.length,
-      coinQueue: this.coinQueue.map(entry => ({ ...entry })),
+      coinQueue: this.coinQueue,
+      challengerQueue: this.challengerQueue.map(entry => ({ ...entry })),
+      winStreak: this.winStreak,
+      isPublic: this.isPublic,
       activeTurn: this.activeTurn,
       aiBackfill: this.aiBackfill,
       chatHistory: this.chatHistory.map(entry => ({ ...entry })),
@@ -270,7 +319,18 @@ export class Room {
     }
   }
 
+  notifyLobby() {
+    if (!this.onStateChange) return;
+    const { roomId, variant, isPublic, winStreak, slots } = this;
+    const player1 = slots.player1?.connected ? slots.player1 : null;
+    const player2 = slots.player2?.connected ? slots.player2 : null;
+    const spectators = [...this.clients.values()].filter(c => c.role === 'spectator').length;
+    this.onStateChange({ roomId, variant, isPublic, winStreak, player1, player2, spectators,
+      occupancy: spectators + Number(!!player1) + Number(!!player2), queueCount: this.challengerQueue.length });
+  }
+
   broadcastState(historyClient = null) {
+    this.notifyLobby();
     for (const client of this.clients.values()) {
       if (client.joined) client.send(JSON.stringify(this.roomState(client, client === historyClient)));
     }

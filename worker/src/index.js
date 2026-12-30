@@ -9,6 +9,61 @@ import { Room as RoomCore, generateRoomCode, normalizeRoomCode } from './room.js
 import { Accounts, CORS_HEADERS, jsonResponse } from './accounts.js';
 
 export { Accounts };
+export { Lobby } from './lobby.js';
+
+const globalObject = binding => binding?.get(binding.idFromName('global'));
+
+async function authorized(header, token, timingSafeEqual) {
+  const digest = value => crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  const [expected, actual] = await Promise.all([digest('Bearer ' + token), digest(header || '')]);
+  if (timingSafeEqual) return timingSafeEqual(expected, actual);
+  if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(expected, actual);
+  const a = new Uint8Array(expected);
+  const b = new Uint8Array(actual);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+export async function routeApi(request, accounts, lobby, adminToken, timingSafeEqual) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '');
+  const internal = (target, name) => {
+    url.pathname = '/internal/' + name;
+    return target.fetch(new Request(url, request));
+  };
+  if (path.startsWith('/api/admin/')) {
+    if (!adminToken) return jsonResponse({ error: 'admin_not_configured' }, 503);
+    if (!await authorized(request.headers.get('Authorization'), adminToken, timingSafeEqual)) {
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    }
+    switch (request.method + ' ' + path) {
+      case 'GET /api/admin/overview': {
+        const [live, stats] = await Promise.all([
+          internal(lobby, 'overview'), internal(accounts, 'admin/stats'),
+        ]);
+        if (!live.ok || !stats.ok) return jsonResponse({ error: 'overview_unavailable' }, 503);
+        return jsonResponse({ ...await live.json(), ...await stats.json() });
+      }
+      case 'GET /api/admin/users':
+      case 'GET /api/admin/matches':
+      case 'POST /api/admin/delete-user': return internal(accounts, path.slice(5));
+      case 'POST /api/admin/config': return internal(lobby, 'config');
+      case 'POST /api/admin/close-room': return internal(lobby, 'close-room');
+      default: return jsonResponse({ error: 'not_found' }, 404);
+    }
+  }
+  if (path === '/api/lobby' || path === '/api/lobby/heartbeat' ||
+      path.startsWith('/api/matchmaking/') || path === '/api/config/public') {
+    return lobby.fetch(request);
+  }
+  if (request.method === 'POST' && ['/api/match', '/api/match/report'].includes(path)) {
+    const { event } = await (await lobby.fetch(new Request('https://lobby.internal/api/config/public'))).json();
+    request = new Request(request);
+    request.headers.set('X-Event-Multiplier', String(event.active ? event.multiplier : 1));
+  }
+  return accounts.fetch(request);
+}
 
 // { code: 'A7K2' } | { code: null } for a new room | { error: [status, message] }
 function parseRoomRoute(url) {
@@ -26,10 +81,11 @@ function parseRoomRoute(url) {
 }
 
 async function openRoom(request, env, code, create) {
-  const inner = new Request(`https://room.internal/ws?room=${code}${create ? '&create=1' : ''}`, {
-    headers: request.headers,
-  });
-  return env.ROOM.get(env.ROOM.idFromName(code)).fetch(inner);
+  const url = new URL('https://room.internal/ws');
+  url.searchParams.set('room', code);
+  if (create) url.searchParams.set('create', '1');
+  if (new URL(request.url).searchParams.get('isPublic') === 'false') url.searchParams.set('isPublic', 'false');
+  return env.ROOM.get(env.ROOM.idFromName(code)).fetch(new Request(url, { headers: request.headers }));
 }
 
 export default {
@@ -39,7 +95,13 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
     if (url.pathname === '/health') return jsonResponse({ ok: true, rooms: null, transport: 'cloudflare-workers' });
     if (url.pathname.startsWith('/api/')) {
-      return env.ACCOUNTS.get(env.ACCOUNTS.idFromName('global')).fetch(request);
+      return routeApi(request, globalObject(env.ACCOUNTS), globalObject(env.LOBBY), env.ADMIN_TOKEN);
+    }
+    if (env.ASSETS && !/^\/(api|ws|room|health)(\/|$)/.test(url.pathname)) {
+      if (['/admin', '/admin/'].includes(url.pathname)) {
+        return env.ASSETS.fetch(new Request(new URL('/admin.html', request.url), request));
+      }
+      return env.ASSETS.fetch(request);
     }
     if (url.pathname !== '/ws' && !url.pathname.startsWith('/room/')) return jsonResponse({ error: 'not_found' }, 404);
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
@@ -62,8 +124,21 @@ export default {
 // Durable Object: one instance per room code. It owns the room state (inherited from
 // the shared protocol core) and upgrades the socket into it.
 export class Room extends RoomCore {
-  constructor() {
-    super();
+  constructor(state, env) {
+    super(snapshot => {
+      const send = async () => {
+        await globalObject(env.LOBBY).fetch(new Request('https://lobby.internal/internal/room-update', {
+          method: 'POST', body: JSON.stringify(snapshot),
+        }));
+      };
+      this.pending = (this.pending || Promise.resolve()).then(send).catch(err => console.warn('Lobby update failed', err));
+      state.waitUntil(this.pending);
+      if (snapshot.occupancy && !this.refresh) this.refresh = setInterval(() => this.notifyLobby(), 60000);
+      if (!snapshot.occupancy) {
+        clearInterval(this.refresh);
+        this.refresh = null;
+      }
+    });
     this.roomId = '';
   }
 
@@ -79,7 +154,10 @@ export class Room extends RoomCore {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
-    if (!this.roomId) this.roomId = code;
+    if (!this.roomId) {
+      this.roomId = code;
+      this.isPublic = url.searchParams.get('isPublic') !== 'false';
+    }
 
     const member = this.attach(
       text => server.send(text),

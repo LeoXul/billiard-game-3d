@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>台球俱乐部 · 运营管理后台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230b0d10'/%3E%3Ccircle cx='32' cy='32' r='14.5' fill='%23f4f1e8'/%3E%3Ccircle cx='32' cy='27.2' r='4.3' fill='none' stroke='%23090a0c' stroke-width='3.2'/%3E%3Ccircle cx='32' cy='36.2' r='5' fill='none' stroke='%23090a0c' stroke-width='3.3'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles_admin.css" />
+  <script type="module" src="/js/admin.js"></script>
+</head>
+<body>
+  <!-- Token login gate -->
+  <div id="admin-login-gate" class="login-gate">
+    <div class="login-card">
+      <div class="login-emblem" aria-hidden="true">8</div>
+      <h1 class="login-title">台球俱乐部 · 运营管理后台</h1>
+      <p class="login-subtitle">请输入管理员口令（ADMIN_TOKEN）以查看实时运营数据</p>
+      <form id="admin-login-form" class="login-form" autocomplete="on">
+        <label class="field-label" for="admin-token-input">管理口令</label>
+        <input id="admin-token-input" class="input" type="password" name="admin-token"
+               placeholder="请输入 ADMIN_TOKEN" autocomplete="current-password" />
+        <p id="admin-login-error" class="login-error" role="alert" aria-live="assertive"></p>
+        <button id="admin-login-btn" class="btn btn-primary btn-block" type="submit">登录后台</button>
+      </form>
+      <p class="login-footnote">口令仅保存在本次浏览器会话中，关闭标签页后自动清除。</p>
+    </div>
+  </div>
+
+  <!-- Authenticated dashboard -->
+  <div id="admin-app" class="admin-app" hidden>
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-ball" aria-hidden="true">8</span>
+        <div>
+          <h1 class="topbar-title">台球俱乐部 · 运营管理后台</h1>
+          <p id="admin-status" class="topbar-status" aria-live="polite">等待加载…</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="toggle-label" for="admin-autorefresh">
+          <input id="admin-autorefresh" type="checkbox" checked />
+          <span>15秒自动刷新</span>
+        </label>
+        <button id="admin-refresh-btn" class="btn btn-ghost" type="button">刷新</button>
+        <a class="btn btn-ghost" href="/">返回游戏</a>
+        <button id="admin-logout-btn" class="btn btn-danger-ghost" type="button">退出登录</button>
+      </div>
+    </header>
+
+    <main class="admin-main">
+      <!-- Section 1: KPI cards + 7-day trend -->
+      <section class="panel" aria-labelledby="section-kpi">
+        <div class="panel-head">
+          <h2 id="section-kpi" class="panel-title">实时经营概览</h2>
+          <span class="panel-hint">所有时间均为北京时间 (UTC+8)</span>
+        </div>
+        <div class="kpi-grid">
+          <article class="kpi-card">
+            <div class="kpi-label">实时在线人数</div>
+            <div id="kpi-online" class="kpi-value gold">—</div>
+            <div class="kpi-sub">当前实时心跳与对局 occupants</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">活跃桌台 / 观战数</div>
+            <div class="kpi-value"><span id="kpi-rooms" class="num">—</span><span class="kpi-slash">/</span><span id="kpi-spectators" class="num">—</span></div>
+            <div class="kpi-sub">桌台数 / 观战人数</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">累计注册 / 游客数</div>
+            <div class="kpi-value"><span id="kpi-registered" class="num">—</span><span class="kpi-slash">/</span><span id="kpi-guests" class="num">—</span></div>
+            <div class="kpi-sub">注册账号 / 游客账号</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">今日新增 / DAU</div>
+            <div class="kpi-value"><span id="kpi-today-new" class="num">—</span><span class="kpi-slash">/</span><span id="kpi-dau" class="num">—</span></div>
+            <div class="kpi-sub">今日注册+游客 / 日活跃用户</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">今日 / 累计对局数</div>
+            <div class="kpi-value"><span id="kpi-today-matches" class="num">—</span><span class="kpi-slash">/</span><span id="kpi-total-matches" class="num">—</span></div>
+            <div class="kpi-sub">今日 / 历史总计</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">PC vs 手机比例</div>
+            <div class="kpi-value kpi-device-value"><span id="kpi-device" class="num">—</span></div>
+            <div id="kpi-device-bar" class="device-bar" aria-hidden="true"><span class="device-pc"></span><span class="device-mobile"></span></div>
+            <div id="kpi-device-detail" class="kpi-sub">PC / 手机</div>
+          </article>
+        </div>
+
+        <div class="trend-block">
+          <div class="subhead">近 7 日每日趋势</div>
+          <div class="table-scroll">
+            <table class="data-table trend-table">
+              <thead>
+                <tr>
+                  <th>日期</th><th>DAU</th><th>新增</th><th>对局数</th><th>峰值在线</th><th>对局走势</th>
+                </tr>
+              </thead>
+              <tbody id="trend-body">
+                <tr><td colspan="6" class="empty">暂无趋势数据</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Active rooms -->
+      <section class="panel" aria-labelledby="section-rooms">
+        <div class="panel-head">
+          <h2 id="section-rooms" class="panel-title">实时活跃桌台</h2>
+          <span id="rooms-count" class="panel-hint">0 桌</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr><th>房号</th><th>玩法</th><th>对战双方</th><th>守擂连胜</th><th>观战/排队</th><th>操作</th></tr>
+            </thead>
+            <tbody id="rooms-body">
+              <tr><td colspan="6" class="empty">暂无活跃桌台</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 3: Users -->
+      <section class="panel" aria-labelledby="section-users">
+        <div class="panel-head panel-head-wrap">
+          <h2 id="section-users" class="panel-title">玩家与游客登录明细</h2>
+          <div class="user-controls">
+            <div class="filter-tabs" role="tablist" aria-label="用户类型筛选">
+              <button class="tab active" type="button" role="tab" aria-selected="true" data-filter="all">全部</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-filter="registered">注册</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-filter="guest">游客</button>
+            </div>
+            <input id="user-search" class="input search-input" type="search" placeholder="搜索昵称 / 账号 / ID" aria-label="搜索用户" />
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr><th>昵称/账号</th><th>类型</th><th>段位积分</th><th>胜/负</th><th>设备</th><th>最后活跃</th><th>操作</th></tr>
+            </thead>
+            <tbody id="users-body">
+              <tr><td colspan="7" class="empty">暂无用户数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p id="users-count" class="table-foot">共 0 条</p>
+      </section>
+
+      <!-- Section 4: Match history -->
+      <section class="panel" aria-labelledby="section-matches">
+        <div class="panel-head">
+          <h2 id="section-matches" class="panel-title">最近对局流水</h2>
+          <span class="panel-hint">最多显示 50 条</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr><th>时间</th><th>模式</th><th>玩法</th><th>选手</th><th>胜负</th><th>积分变化</th><th>单杆最高分</th></tr>
+            </thead>
+            <tbody id="matches-body">
+              <tr><td colspan="7" class="empty">暂无对局记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 5: Announcement & event config -->
+      <section class="panel" aria-labelledby="section-config">
+        <div class="panel-head">
+          <h2 id="section-config" class="panel-title">赛事与全站公告管理</h2>
+          <span class="panel-hint">保存后立即生效</span>
+        </div>
+        <form id="config-form" class="config-form">
+          <div class="config-field config-wide">
+            <label class="field-label" for="config-announcement">全站公告</label>
+            <textarea id="config-announcement" class="input textarea" rows="3" maxlength="256" placeholder="输入全站公告内容，留空则关闭公告"></textarea>
+          </div>
+          <div class="config-field">
+            <label class="toggle-label" for="config-event-active">
+              <input id="config-event-active" type="checkbox" />
+              <span>开启赛事活动</span>
+            </label>
+          </div>
+          <div class="config-field">
+            <label class="field-label" for="config-event-name">赛事名称</label>
+            <input id="config-event-name" class="input" type="text" maxlength="256" placeholder="例如：周末台球公开赛" />
+          </div>
+          <div class="config-field">
+            <label class="field-label" for="config-event-multiplier">积分倍率</label>
+            <select id="config-event-multiplier" class="input">
+              <option value="1">1x</option>
+              <option value="1.5">1.5x</option>
+              <option value="2">2x</option>
+            </select>
+          </div>
+          <div class="config-actions">
+            <button id="config-save-btn" class="btn btn-primary" type="submit">保存生效</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div id="admin-toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

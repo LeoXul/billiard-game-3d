@@ -8,7 +8,7 @@
 export const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Client-Device, X-Event-Multiplier',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -65,7 +65,7 @@ function equalHex(a, b) {
 }
 
 function emptyData() {
-  return { users: {}, byName: {}, tokens: {} };
+  return { users: {}, byName: {}, tokens: {}, matchesHistory: [], dailyStats: {}, variantBreakdown: {}, modeBreakdown: {}, totalMatches: 0 };
 }
 
 function normalizeData(raw) {
@@ -74,6 +74,9 @@ function normalizeData(raw) {
   data.users = raw.users && typeof raw.users === 'object' ? raw.users : {};
   data.byName = raw.byName && typeof raw.byName === 'object' ? raw.byName : {};
   data.tokens = raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {};
+  for (const key of ['matchesHistory', 'dailyStats', 'variantBreakdown', 'modeBreakdown']) {
+    data[key] = raw[key] ?? data[key];
+  }
   // Rebuild the username index and fill in any fields missing from older files.
   for (const user of Object.values(data.users)) {
     if (!user || typeof user !== 'object') continue;
@@ -86,8 +89,14 @@ function normalizeData(raw) {
     user.bestBreak = Math.max(0, Math.floor(Number(user.bestBreak) || 0));
     if (!Array.isArray(user.achievements)) user.achievements = [];
     if (!user.createdAt) user.createdAt = new Date().toISOString();
+    user.lastLoginAt ??= user.createdAt;
+    user.lastSeenAt ??= user.lastLoginAt;
+    user.device ??= 'desktop';
+    user.totalMatches = user.games;
+    data.totalMatches += user.games;
     if (!user.isGuest && user.username) data.byName[user.username.toLowerCase()] = user.id;
   }
+  data.totalMatches = raw.totalMatches ?? data.totalMatches;
   return data;
 }
 
@@ -184,6 +193,47 @@ function response(status, body) {
   return { status, body: status === 204 ? null : body };
 }
 
+function beijingDay(offset = 0) {
+  return new Date(Date.now() + (8 + offset * 24) * 3600000).toISOString().slice(0, 10);
+}
+
+function emptyDay() {
+  return { newUsers: 0, newGuests: 0, activeIds: [], matchesPlayed: 0, onlineMatches: 0, aiMatches: 0, peakOnline: 0 };
+}
+
+function touch(data, user, device, login = false) {
+  user.lastSeenAt = new Date().toISOString();
+  if (login) user.lastLoginAt = user.lastSeenAt;
+  user.device = device ?? user.device ?? 'desktop';
+  user.totalMatches = user.games;
+  const day = data.dailyStats[beijingDay()] ??= emptyDay();
+  if (!day.activeIds.includes(user.id)) day.activeIds.push(user.id);
+  return day;
+}
+
+function adminUser(user) {
+  const { games, tierId, ...profile } = publicUser(user);
+  return { ...profile, tier: tierId, tierLabel: profile.tier, totalMatches: games,
+    device: user.device, lastLoginAt: user.lastLoginAt, lastSeenAt: user.lastSeenAt };
+}
+
+function stats(data) {
+  const users = Object.values(data.users);
+  const totalGuests = users.filter(u => u.isGuest).length;
+  const deviceBreakdown = { mobile: 0, desktop: 0 };
+  for (const user of users) deviceBreakdown[user.device]++;
+  const dailyTrend = Array.from({ length: 7 }, (_, i) => {
+    const date = beijingDay(i - 6);
+    const { activeIds, ...day } = data.dailyStats[date] ?? emptyDay();
+    return { date, ...day, dau: activeIds.length };
+  });
+  const today = dailyTrend[6];
+  return { totalRegistered: users.length - totalGuests, totalGuests, todayNewUsers: today.newUsers,
+    todayNewGuests: today.newGuests, todayDau: today.dau, todayMatches: today.matchesPlayed,
+    totalMatches: data.totalMatches, variantBreakdown: data.variantBreakdown,
+    modeBreakdown: data.modeBreakdown, deviceBreakdown, dailyTrend };
+}
+
 export class AccountsCore {
   constructor({ load, save, digest = webDigest }) {
     this.load = load;
@@ -216,20 +266,71 @@ export class AccountsCore {
     return run;
   }
 
-  async handle(method, pathname, rawBody, authHeader) {
-    const methodUpper = String(method || 'GET').toUpperCase();
-    const path = pathname.replace(/\/+$/, '') || '/';
-    if (methodUpper === 'OPTIONS') return response(204, null);
-    if (path === '/api/auth/guest' && methodUpper === 'POST') return this.guest(rawBody);
-    if (path === '/api/auth/register' && methodUpper === 'POST') return this.register(rawBody, authHeader);
-    if (path === '/api/auth/login' && methodUpper === 'POST') return this.login(rawBody);
-    if (path === '/api/auth/me' && methodUpper === 'GET') return this.me(authHeader);
-    if (path === '/api/match/report' && methodUpper === 'POST') return this.reportMatch(rawBody, authHeader);
-    if (path === '/api/leaderboard' && methodUpper === 'GET') return this.leaderboard();
-    return response(404, { error: 'not_found' });
+  async fetch(request) {
+    const url = new URL(request.url);
+    const raw = request.method === 'POST' ? await request.text() : '';
+    const result = await this.handle(request.method, url.pathname + url.search, raw,
+      request.headers.get('Authorization'), request.headers);
+    return jsonResponse(result.body, result.status);
   }
 
-  guest(rawBody) {
+  async handle(method, pathname, rawBody, authHeader, headers = new Headers()) {
+    const url = new URL(pathname, 'https://accounts.internal');
+    const path = url.pathname.replace(/\/+$/, '');
+    const body = parseBody(rawBody);
+    const device = headers.get('X-Client-Device') || body?.device;
+    const platform = device === 'mobile' || device === 'desktop' ? device : undefined;
+    const route = method.toUpperCase() + ' ' + path;
+    if (method === 'OPTIONS') return response(204, null);
+    switch (route) {
+      case 'POST /api/auth/guest': return this.guest(rawBody, platform);
+      case 'POST /api/auth/register': return this.register(rawBody, authHeader, platform);
+      case 'POST /api/auth/login': return this.login(rawBody, platform);
+      case 'GET /api/auth/me': return this.me(authHeader, platform);
+      case 'POST /api/match':
+      case 'POST /api/match/report':
+        return this.reportMatch(rawBody, authHeader, platform, Number(headers.get('X-Event-Multiplier') ?? body?.eventMultiplier));
+      case 'GET /api/leaderboard': return this.leaderboard();
+    }
+    if (!path.startsWith('/internal/admin/')) return response(404, { error: 'not_found' });
+    return this.mutate(data => {
+      const success = (fields, changed = false) => ({ changed, response: response(200, { ok: true, ...fields }) });
+      const params = url.searchParams;
+      switch (route) {
+        case 'GET /internal/admin/stats': return success(stats(data));
+        case 'GET /internal/admin/users': {
+          const filter = params.get('filter');
+          const q = (params.get('q') || '').toLowerCase();
+          const users = Object.values(data.users)
+            .filter(u => filter === 'guest' ? u.isGuest : filter !== 'registered' || !u.isGuest)
+            .filter(u => [u.username, u.nickname, u.id].some(value => value.toLowerCase().includes(q)))
+            .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt)).map(adminUser);
+          return success({ users });
+        }
+        case 'GET /internal/admin/matches':
+          return success({ matches: data.matchesHistory.slice(0, positiveInt(params.get('limit')) || 50) });
+        case 'POST /internal/admin/peak': {
+          const day = data.dailyStats[beijingDay()] ??= emptyDay();
+          const peak = positiveInt(body?.onlineCount);
+          if (peak <= day.peakOnline) return success();
+          day.peakOnline = peak;
+          return success({}, true);
+        }
+        case 'POST /internal/admin/delete-user': {
+          const id = body?.id;
+          if (typeof id !== 'string' || !Object.hasOwn(data.users, id)) return { response: response(404, { error: 'user_not_found' }) };
+          const user = data.users[id];
+          if (!user.isGuest) delete data.byName[user.username.toLowerCase()];
+          delete data.users[id];
+          for (const [token, owner] of Object.entries(data.tokens)) if (owner === id) delete data.tokens[token];
+          return success({}, true);
+        }
+        default: return { response: response(404, { error: 'not_found' }) };
+      }
+    });
+  }
+
+  guest(rawBody, device) {
     return this.mutate(async data => {
       const body = parseBody(rawBody) || {};
       const user = {
@@ -251,11 +352,12 @@ export class AccountsCore {
       const token = randomHex(24);
       data.users[user.id] = user;
       data.tokens[token] = user.id;
+      touch(data, user, device, true).newGuests++;
       return { changed: true, response: response(200, { token, profile: publicUser(user) }) };
     });
   }
 
-  register(rawBody, authHeader) {
+  register(rawBody, authHeader, device) {
     return this.mutate(async data => {
       const body = parseBody(rawBody);
       if (!body) return { changed: false, response: response(400, { error: 'invalid_json' }) };
@@ -314,11 +416,12 @@ export class AccountsCore {
       }
       data.byName[key] = user.id;
       data.tokens[token] = user.id;
+      touch(data, user, device, true).newUsers++;
       return { changed: true, response: response(200, { token, profile: publicUser(user) }) };
     });
   }
 
-  login(rawBody) {
+  login(rawBody, device) {
     return this.mutate(async data => {
       const body = parseBody(rawBody);
       if (!body) return { changed: false, response: response(400, { error: 'invalid_json' }) };
@@ -335,19 +438,21 @@ export class AccountsCore {
       }
       const token = randomHex(24);
       data.tokens[token] = user.id;
+      touch(data, user, device, true);
       return { changed: true, response: response(200, { token, profile: publicUser(user) }) };
     });
   }
 
-  me(authHeader) {
+  me(authHeader, device) {
     return this.mutate(async data => {
       const auth = userForToken(data, authHeader);
       if (!auth) return { changed: false, response: response(401, { error: 'unauthorized' }) };
-      return { changed: false, response: response(200, { profile: publicUser(auth.user) }) };
+      touch(data, auth.user, device);
+      return { changed: true, response: response(200, { profile: publicUser(auth.user) }) };
     });
   }
 
-  reportMatch(rawBody, authHeader) {
+  reportMatch(rawBody, authHeader, device, multiplier) {
     return this.mutate(async data => {
       const auth = userForToken(data, authHeader);
       if (!auth) return { changed: false, response: response(401, { error: 'unauthorized' }) };
@@ -359,15 +464,32 @@ export class AccountsCore {
       const user = auth.user;
       const awarded = computeMatchAward(body);
       const explicit = Number(body.points ?? body.pointsDelta ?? body.delta);
-      const delta = Number.isFinite(explicit)
+      const baseAward = Number.isFinite(explicit)
         ? Math.min(MAX_POINTS_PER_REPORT, Math.max(0, Math.floor(explicit)))
         : awarded;
+      const delta = Math.round(baseAward * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1));
+      if (!Number.isSafeInteger(user.points + delta)) return { response: response(400, { error: 'invalid_award' }) };
       user.points = Math.max(0, user.points + delta);
       user.games += 1;
       if (result === 'win') user.wins += 1;
       if (result === 'loss') user.losses += 1;
       const maxBreak = positiveInt(body.maxBreak);
       if (maxBreak > user.bestBreak) user.bestBreak = maxBreak;
+      const day = touch(data, user, device);
+      const mode = cleanText(body.mode).toLowerCase() || 'ai';
+      const variant = cleanText(body.variant) || '8ball';
+      day.matchesPlayed++;
+      if (['online', 'pvp'].includes(mode)) day.onlineMatches++;
+      else if (mode === 'ai') day.aiMatches++;
+      data.totalMatches++;
+      for (const [counts, key] of [[data.modeBreakdown, mode], [data.variantBreakdown, variant]]) {
+        Object.defineProperty(counts, key, { value: (Object.hasOwn(counts, key) ? counts[key] : 0) + 1,
+          writable: true, enumerable: true, configurable: true });
+      }
+      data.matchesHistory.unshift({ id: randomHex(16), ts: Date.now(), mode, variant, playerName: user.nickname,
+        opponentName: cleanText(body.opponentName), won: result === 'win', pointsAwarded: delta, maxBreak,
+        durationSec: positiveInt(body.durationSec), device: user.device });
+      data.matchesHistory.splice(200);
       const fields = Array.isArray(body.achievements) ? body.achievements.filter(id => typeof id === 'string') : [];
       if (fields.length) {
         const unlocked = new Set(user.achievements);
@@ -429,11 +551,6 @@ export class Accounts {
 
   async fetch(request) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
-    return this.state.blockConcurrencyWhile(async () => {
-      const url = new URL(request.url);
-      const rawBody = request.method === 'POST' ? await request.text() : '';
-      const result = await this.core.handle(request.method, url.pathname, rawBody, request.headers.get('Authorization'));
-      return jsonResponse(result.body, result.status);
-    });
+    return this.state.blockConcurrencyWhile(() => this.core.fetch(request));
   }
 }
