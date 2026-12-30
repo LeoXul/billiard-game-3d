@@ -656,10 +656,11 @@ function createSculptedDeltoidGeometry(isFemale) {
         new THREE.Vector2(0.0295, -0.072),
         new THREE.Vector2(0.0335, -0.048),
         new THREE.Vector2(0.0375, -0.022),
-        new THREE.Vector2(0.0400,  0.002),
-        new THREE.Vector2(0.0370,  0.022),
-        new THREE.Vector2(0.0250,  0.036),
-        new THREE.Vector2(0.0040,  0.041),
+        new THREE.Vector2(0.0398,  0.000),
+        new THREE.Vector2(0.0375,  0.018),
+        new THREE.Vector2(0.0295,  0.031),
+        new THREE.Vector2(0.0165,  0.038),
+        new THREE.Vector2(0.0000,  0.0405),
       ]
     : [
         new THREE.Vector2(0.0465, -0.078),
@@ -668,7 +669,7 @@ function createSculptedDeltoidGeometry(isFemale) {
         new THREE.Vector2(0.0590,  0.006),
         new THREE.Vector2(0.0530,  0.030),
         new THREE.Vector2(0.0345,  0.048),
-        new THREE.Vector2(0.0050,  0.054),
+        new THREE.Vector2(0.0000,  0.0540),
       ];
   const geo = new THREE.LatheGeometry(pts, 18);
   geo.scale(1.05, 1.0, 0.94);
@@ -826,17 +827,26 @@ function createTaperedHairRibbon(curvePoints, baseRadius, tipRadius, tubularSegs
 }
 
 function createSculptedBobGeometry() {
-  // Smooth Parisian chin-length bob hugging temples & curving softly inward at the cheekbones
+  // Smooth Parisian chin-length bob hugging temples & curving softly inward at the jawline.
+  // Ordered bottom-to-top for outward-facing LatheGeometry normals, tapering seamlessly inside
+  // the rounded femHairCrown dome (y_local > 0.01) to a closed apex with zero open top rim.
   const pts = [
-    new THREE.Vector2(0.085,  0.094),
-    new THREE.Vector2(0.102,  0.054),
-    new THREE.Vector2(0.106,  0.005),
-    new THREE.Vector2(0.107, -0.048),
-    new THREE.Vector2(0.100, -0.092),
-    new THREE.Vector2(0.086, -0.112),
+    new THREE.Vector2(0.076, -0.114),
+    new THREE.Vector2(0.094, -0.098),
+    new THREE.Vector2(0.105, -0.068),
+    new THREE.Vector2(0.106, -0.028),
+    new THREE.Vector2(0.101,  0.004),
+    new THREE.Vector2(0.094,  0.026),
+    new THREE.Vector2(0.084,  0.046),
+    new THREE.Vector2(0.066,  0.068),
+    new THREE.Vector2(0.036,  0.084),
+    new THREE.Vector2(0.000,  0.090),
   ];
-  // Wrap ~250 deg around back & both sides, leaving the front face cleanly framed
-  const geo = new THREE.LatheGeometry(pts, 24, Math.PI * 0.70, Math.PI * 1.60);
+  // In Three.js LatheGeometry: x = r*sin(phi), z = r*cos(phi), so phi=0 is +Z (front face)
+  // and phi=PI is -Z (back of head). Open [-0.36*PI, +0.36*PI] around +Z to keep the entire
+  // front face cleanly exposed while wrapping ~230 deg around both sides and the back.
+  const halfFaceGap = Math.PI * 0.36;
+  const geo = new THREE.LatheGeometry(pts, 28, halfFaceGap, Math.PI * 2 - halfFaceGap * 2);
   geo.scale(0.96, 1.0, 1.02);
   geo.computeVertexNormals();
   return geo;
@@ -894,7 +904,7 @@ function buildLayeredHair(style, hairMat, accentMat, sharedGeo) {
     hairGroup.add(crown);
 
     const bobShell = new THREE.Mesh(sharedGeo.bobShell, hairMat);
-    bobShell.position.set(0, 0.165, -0.008);
+    bobShell.position.set(0, 0.173, -0.011);
     hairGroup.add(bobShell);
 
     const bangL = new THREE.Mesh(sharedGeo.bangWaveL, hairMat);
@@ -1135,16 +1145,7 @@ function buildPatronMesh(spec, sharedGeo, shadowMat) {
       torso.add(shBridge);
     }
 
-    if (spec.offShoulder) {
-      // Chic draped satin off-shoulder straps hugging upper deltoids
-      const strapL = new THREE.Mesh(sharedGeo.shoulderStrap, outfitMat);
-      strapL.position.set(-0.144, 0.348, 0.002);
-      strapL.rotation.z = 0.30;
-      const strapR = new THREE.Mesh(sharedGeo.shoulderStrap, outfitMat);
-      strapR.position.set(0.144, 0.348, 0.002);
-      strapR.rotation.z = -0.30;
-      torso.add(strapL, strapR);
-    } else {
+    if (!spec.offShoulder) {
       // Tailored sleeveless dress straps seated flush over the collarbone/shoulders
       const strapL = new THREE.Mesh(sharedGeo.femStrapL, outfitMat);
       const strapR = new THREE.Mesh(sharedGeo.femStrapR, outfitMat);
@@ -2211,7 +2212,6 @@ export function createBarScene(scene) {
     maleShoulderBridge:  new THREE.SphereGeometry(0.056, 12, 10).scale(1.10, 0.90, 0.94),
     femStrapL:           createFittedDressStrapGeometry(-1),
     femStrapR:           createFittedDressStrapGeometry(1),
-    shoulderStrap:       new THREE.TorusGeometry(0.040, 0.007, 6, 14, Math.PI * 0.85).rotateY(Math.PI * 0.5),
     beltRing:            new THREE.TorusGeometry(0.102, 0.0085, 8, 28).rotateX(Math.PI / 2),
     necklace:            createFittedNecklaceGeometry(),
     pendant:             new THREE.SphereGeometry(0.0090, 12, 10).scale(0.85, 1.20, 0.72),
