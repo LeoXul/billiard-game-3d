@@ -4,9 +4,16 @@ compatibility_date = "2025-01-01"
 
 # Live deployment (2026-12-29): one Worker serves the static frontend and the
 # realtime backend, attached to the custom domain pool.leoxulei.com.
-# Static files uploaded: index.html, styles.css, js/, vendor/, assets/ (no *.md),
-# plus worker/src/accounts.js because js/profile.js imports ../worker/src/accounts.js.
-# /ws and /api/* are not asset paths, so they reach this Worker's fetch handler.
+# Static files uploaded: index.html, admin.html, styles.css, styles_admin.css,
+# js/, vendor/, assets/ (no *.md), plus worker/src/accounts.js because
+# js/profile.js imports ../worker/src/accounts.js (filtered via ../.assetsignore).
+# run_worker_first = true ensures static pages like / and /admin reach the
+# Worker first so HTTP -> HTTPS redirect runs before serving assets.
+
+[assets]
+directory = ".."
+binding = "ASSETS"
+run_worker_first = true
 
 # One Durable Object instance per 4-char room code (idFromName(code)).
 [[durable_objects.bindings]]

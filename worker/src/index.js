@@ -89,8 +89,11 @@ async function openRoom(request, env, code, create) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.protocol === 'http:' && url.hostname === 'pool.leoxulei.com') {
+      return Response.redirect('https://' + url.host + url.pathname + url.search, 301);
+    }
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
     if (url.pathname === '/health') return jsonResponse({ ok: true, rooms: null, transport: 'cloudflare-workers' });
@@ -99,7 +102,8 @@ export default {
     }
     if (env.ASSETS && !/^\/(api|ws|room|health)(\/|$)/.test(url.pathname)) {
       if (['/admin', '/admin/'].includes(url.pathname)) {
-        return env.ASSETS.fetch(new Request(new URL('/admin.html', request.url), request));
+        const res = await env.ASSETS.fetch(new Request(new URL('/admin.html', request.url), request));
+        if (res.status < 300 || res.status >= 400 || res.status === 304) return res;
       }
       return env.ASSETS.fetch(request);
     }

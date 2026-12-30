@@ -1,0 +1,10 @@
+.*
+*.md
+LICENSE
+start_game.sh
+server/
+verify/
+worker/wrangler.toml
+worker/src/index.js
+worker/src/lobby.js
+worker/src/room.js

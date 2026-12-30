@@ -1,5 +1,6 @@
 import {
   apiLobby, apiLobbyHeartbeat, apiPublicConfig, apiQuickMatchJoin, apiQuickMatchPoll, detectClientDevice,
+  safeUuid,
 } from './net.js';
 
 function element(tag, text, className) {
@@ -28,7 +29,7 @@ function playerLabel(player) {
 export function createLobbyUI({
   getProfile, getVariant, onJoinRoom, onStartQuickAIMatch, onSelectCamera, onQueueToggle, onShowToast,
 } = {}) {
-  const clientId = getProfile?.()?.clientId || crypto.randomUUID();
+  const clientId = getProfile?.()?.clientId || safeUuid();
   const listeners = new AbortController();
   const listen = (node, type, handler) => node.addEventListener(type, handler, { signal: listeners.signal });
   const destroyed = () => listeners.signal.aborted;
