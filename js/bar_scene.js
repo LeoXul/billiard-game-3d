@@ -4128,3 +4128,4 @@ export function createBarScene(scene) {
 }
 
 export const buildBarScene = createBarScene;
+
