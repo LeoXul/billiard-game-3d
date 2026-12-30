@@ -68,6 +68,7 @@ export class Room {
     this.isPublic = true;
     this.lastShotResult = null;
     this.chatHistory = []; // last 30 sanitized chat messages
+    this.crazyUsed = { player1: false, player2: false };
   }
 
   get coinQueue() {
@@ -132,6 +133,8 @@ export class Room {
       case 'danmaku_event':
       case 'chat':
         return this.chat(client, msg);
+      case 'crazy_danmaku':
+        return this.crazyDanmaku(client);
       case 'spectator_nudge':
         return this.broadcast({ type: 'spectator_nudge', fromName: client.name, kind: msg.kind });
       case 'coin_queue':
@@ -189,6 +192,7 @@ export class Room {
 
     if (msg.type === 'shot_result' && client.role !== 'spectator') {
       if (msg.nextTurn === 0 || msg.nextTurn === 1) this.activeTurn = msg.nextTurn;
+      if (msg.rematch) this.crazyUsed = { player1: false, player2: false };
       this.lastShotResult = out;
       this.broadcastState();
     }
@@ -210,8 +214,9 @@ export class Room {
     if (msg.type === 'danmaku_event') {
       return this.broadcast({ type: msg.type, text, style: sanitizeText(msg.style, 24) || 'gold', ts: now });
     }
-    const color = typeof msg.color === 'string' && /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|gold|white|red|blue|green|yellow|pink|cyan|purple|orange)$/i.test(msg.color)
-      ? msg.color : undefined;
+    const rawColor = typeof msg.color === 'string' ? msg.color.trim() : '';
+    const color = rawColor && /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|gold|white|red|blue|green|yellow|pink|cyan|purple|orange)$/i.test(rawColor)
+      ? rawColor : undefined;
     const message = {
       danmaku: msg.danmaku !== false, color,
       id: crypto.randomUUID(),
@@ -230,6 +235,18 @@ export class Room {
       this.chatHistory = this.chatHistory.slice(-CHAT_HISTORY_LIMIT);
     }
     this.broadcast({ type: 'chat', message, danmaku: message.danmaku, color });
+  }
+
+  crazyDanmaku(client) {
+    if (!SLOTS.includes(client.role)) {
+      return client.send(JSON.stringify({ type: 'error', message: '仅对战选手可使用疯狂弹幕' }));
+    }
+    if (this.crazyUsed[client.role]) {
+      return client.send(JSON.stringify({ type: 'error', message: '本局疯狂弹幕已使用' }));
+    }
+    this.crazyUsed[client.role] = true;
+    this.broadcast({ type: 'crazy_danmaku', fromRole: client.role, fromName: client.name, ts: Date.now() });
+    this.broadcastState();
   }
 
   updateCoinQueue(client, action) {
@@ -262,6 +279,7 @@ export class Room {
     }
     this.activeTurn = 0;
     this.lastShotResult = null;
+    this.crazyUsed = { player1: false, player2: false };
     this.broadcastState();
   }
 
@@ -280,6 +298,7 @@ export class Room {
   rematch(client) {
     this.activeTurn = 0;
     this.lastShotResult = null;
+    this.crazyUsed = { player1: false, player2: false };
     this.broadcast({ type: 'rematch', fromRole: client.role, fromName: client.name });
     this.broadcastState();
   }
@@ -301,6 +320,7 @@ export class Room {
       isPublic: this.isPublic,
       activeTurn: this.activeTurn,
       aiBackfill: this.aiBackfill,
+      crazyUsed: { ...this.crazyUsed },
       chatHistory: this.chatHistory.map(entry => ({ ...entry })),
       // Sent only on join so a late joiner can rebuild the table.
       ...(withHistory && this.lastShotResult ? { lastShotResult: this.lastShotResult } : {}),

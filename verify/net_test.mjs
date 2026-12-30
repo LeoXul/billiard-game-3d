@@ -644,7 +644,8 @@ async function netClientChecks(server) {
       await until(() => lastState(c1).spectatorCount === 1 && lastState(c1).players.player2, 'player2 and spectator to show up');
       assert.equal(lastState(c2).variant, 'snooker');
       const state = c1.getState();
-      assert.deepEqual(Object.keys(state).sort(), ['activeTurn', 'aiBackfill', 'challengerQueue', 'chatHistory', 'clientId', 'coinQueue', 'connected', 'players', 'role', 'roomId', 'shareUrl', 'spectatorCount', 'status', 'variant', 'winStreak'].sort());
+      assert.deepEqual(Object.keys(state).sort(), ['activeTurn', 'aiBackfill', 'challengerQueue', 'chatHistory', 'clientId', 'coinQueue', 'connected', 'crazyUsed', 'players', 'role', 'roomId', 'shareUrl', 'spectatorCount', 'status', 'variant', 'winStreak'].sort());
+      assert.deepEqual(state.crazyUsed, { player1: false, player2: false });
       assert.equal(state.connected, true);
       assert.equal(state.status, 'connected');
       assert.equal(state.role, 'player1');
@@ -737,7 +738,8 @@ async function netClientChecks(server) {
         connected: false, status: 'disconnected', roomId: null, role: null, clientId: null, variant: null, shareUrl: null,
         spectatorCount: 0, coinQueue: [],
         challengerQueue: [],
-        winStreak: 0, aiBackfill: false, players: { player1: null, player2: null }, activeTurn: 0, chatHistory: [],
+        winStreak: 0, aiBackfill: false, players: { player1: null, player2: null }, activeTurn: 0,
+        crazyUsed: { player1: false, player2: false }, chatHistory: [],
       });
       assert.ok(c2.calls.status.includes('disconnected'));
       await until(() => c1.calls.takeover.length === 1, 'disconnect ai_takeover');
@@ -1357,6 +1359,138 @@ async function v7Checks({ base, ws }) {
     send(c, { type: 'rematch' });
     await next(c, 'rematch');
     assert.equal((await listing()).rooms.some(r => r.roomId === roomId), false);
+  });
+
+  await check('GET/POST /api/chat/global stores messages, filters by since, sanitizes XSS, enforces rate limit', async () => {
+    const empty = await api('chat/global');
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.body.messages, []);
+
+    const badEmpty = await api('chat/global', { clientId: 'gc-bad', name: '甲', text: ' <> \x07 ' });
+    assert.equal(badEmpty.status, 400);
+    const badLong = await api('chat/global', { clientId: 'gc-bad', name: '甲', text: 'A'.repeat(161) });
+    assert.equal(badLong.status, 400);
+
+    const first = await api('chat/global', {
+      clientId: 'gc-1', name: '阿强', tier: '黄金', avatar: '🎱', role: 'player',
+      text: '你好 <img src=x onerror=alert(1)> 公屏！', color: '#ffd56b',
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.body.ok, true);
+    const m1 = first.body.message;
+    assert.ok(m1.id && m1.ts > 0);
+    assert.equal(m1.name, '阿强');
+    assert.equal(m1.tier, '黄金');
+    assert.equal(m1.avatar, '🎱');
+    assert.equal(m1.role, 'player');
+    assert.equal(m1.text, '你好 img src=x onerror=alert(1) 公屏！');
+    assert.equal(m1.color, '#ffd56b');
+    assert.equal(m1.danmaku, true);
+
+    const tooFast = await api('chat/global', { clientId: 'gc-1', name: '阿强', text: '连发测试' });
+    assert.equal(tooFast.status, 429);
+
+    const second = await api('chat/global', {
+      clientId: 'gc-2', name: '观战客', tier: '青铜', avatar: '🕶️', role: 'spectator',
+      text: '精彩一杆！', color: 'url(bad)', danmaku: false,
+    });
+    assert.equal(second.status, 200);
+    assert.equal(second.body.message.role, 'spectator');
+    assert.equal(second.body.message.color, '#ffffff');
+    assert.equal(second.body.message.danmaku, false);
+
+    const all = await api('chat/global');
+    assert.equal(all.status, 200);
+    assert.equal(all.body.messages.length, 2);
+    assert.equal(all.body.messages[0].id, m1.id);
+
+    const filtered = await api('chat/global?since=' + m1.ts);
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.body.messages.length, 1);
+    assert.equal(filtered.body.messages[0].id, second.body.message.id);
+  });
+
+  await check('POST /api/admin/clear-chat enforces auth and empties global chat history', async () => {
+    const noAuth = await api('admin/clear-chat', {});
+    assert.equal(noAuth.status, 401);
+    const wrongAuth = await api('admin/clear-chat', {}, 'wrong-token');
+    assert.equal(wrongAuth.status, 401);
+    const cleared = await admin('clear-chat', {});
+    assert.equal(cleared.ok, true);
+    const after = await api('chat/global');
+    assert.equal(after.status, 200);
+    assert.deepEqual(after.body.messages, []);
+  });
+
+  await check('spectator room chat + danmaku broadcasts role=spectator to player1, player2 and spectators', async () => {
+    const [p1, st1] = await open('主球手');
+    const [p2] = await open('对手', st1.roomId);
+    const [spec1] = await open('观战甲', st1.roomId);
+    const [spec2] = await open('观战乙', st1.roomId);
+    try {
+      await next(p1, msg => msg.type === 'room_state' && msg.spectatorCount === 2, 'room_state with 2 spectators');
+      send(spec1, { type: 'chat', text: '观战来加油！', danmaku: true, color: '#5eead4' });
+      for (const conn of [p1, p2, spec1, spec2]) {
+        const msg = await next(conn, m => m.type === 'chat' && m.message?.text === '观战来加油！', 'spectator chat broadcast');
+        assert.equal(msg.message.role, 'spectator');
+        assert.equal(msg.message.nickname, '观战甲');
+        assert.equal(msg.message.danmaku, true);
+        assert.equal(msg.danmaku, true);
+        assert.equal(msg.color, '#5eead4');
+        assert.equal(msg.message.color, '#5eead4');
+      }
+    } finally {
+      for (const conn of [p1, p2, spec1, spec2]) closeSocket(conn);
+    }
+  });
+
+  await check('crazy_danmaku works once per match, rejects duplicate and spectator, resets on rematch and match_complete', async () => {
+    const [p1, st1] = await open('一哥');
+    const [p2] = await open('二哥', st1.roomId);
+    const [spec] = await open('旁观者', st1.roomId);
+    try {
+      assert.deepEqual(st1.crazyUsed, { player1: false, player2: false });
+      await next(p1, msg => msg.type === 'room_state' && msg.spectatorCount === 1, 'room ready');
+
+      // Spectator rejected
+      send(spec, { type: 'crazy_danmaku' });
+      const specErr = await next(spec, 'error', 'spectator crazy_danmaku error');
+      assert.ok(specErr.message);
+
+      // Player1 succeeds once
+      send(p1, { type: 'crazy_danmaku' });
+      for (const conn of [p1, p2, spec]) {
+        const crazy = await next(conn, 'crazy_danmaku', 'crazy_danmaku broadcast');
+        assert.equal(crazy.fromRole, 'player1');
+        assert.equal(crazy.fromName, '一哥');
+        assert.ok(crazy.ts > 0);
+        const updated = await next(conn, m => m.type === 'room_state' && m.crazyUsed?.player1 === true, 'crazyUsed updated');
+        assert.deepEqual(updated.crazyUsed, { player1: true, player2: false });
+      }
+
+      // 2nd attempt in same match rejected
+      send(p1, { type: 'crazy_danmaku' });
+      const dupErr = await next(p1, 'error', 'duplicate crazy_danmaku error');
+      assert.equal(dupErr.message, '本局疯狂弹幕已使用');
+
+      // Reset on rematch
+      send(p1, { type: 'rematch' });
+      const afterRematch = await next(p1, m => m.type === 'room_state' && m.crazyUsed?.player1 === false, 'crazyUsed reset on rematch');
+      assert.deepEqual(afterRematch.crazyUsed, { player1: false, player2: false });
+
+      // Player1 can use again after rematch
+      send(p1, { type: 'crazy_danmaku' });
+      const crazyAgain = await next(p2, 'crazy_danmaku', 'crazy_danmaku after rematch');
+      assert.equal(crazyAgain.fromRole, 'player1');
+      await next(p1, m => m.type === 'room_state' && m.crazyUsed?.player1 === true, 'crazyUsed true again');
+
+      // Reset on match_complete
+      send(p1, { type: 'match_complete', winnerRole: 'player1' });
+      const afterComplete = await next(p1, m => m.type === 'room_state' && m.crazyUsed?.player1 === false, 'crazyUsed reset on match_complete');
+      assert.deepEqual(afterComplete.crazyUsed, { player1: false, player2: false });
+    } finally {
+      for (const conn of [p1, p2, spec]) closeSocket(conn);
+    }
   });
   await check('lobby expires tickets, heartbeats and rooms independently', async () => {
     const { LobbyCore } = await import('../worker/src/lobby.js');

@@ -49,14 +49,26 @@ const accounts = new AccountsCore({
 });
 
 const configFile = ACCOUNTS_FILE + '.config';
+function readLobbyStore() {
+  try {
+    const data = JSON.parse(readFileSync(configFile, 'utf8'));
+    if (data && typeof data === 'object' && data.__store === true) return data;
+    return data ? { __store: true, config: data } : { __store: true };
+  } catch (err) {
+    if (err.code === 'ENOENT') return { __store: true };
+    throw err;
+  }
+}
 const lobby = new LobbyCore({
-  get() {
-    try { return JSON.parse(readFileSync(configFile, 'utf8')); }
-    catch (err) { if (err.code !== 'ENOENT') throw err; }
+  get(key) {
+    const store = readLobbyStore();
+    return store[key];
   },
   put(key, value) {
+    const store = readLobbyStore();
+    store[key] = value;
     mkdirSync(dirname(configFile), { recursive: true });
-    writeFileSync(configFile, JSON.stringify(value));
+    writeFileSync(configFile, JSON.stringify(store));
   },
 }, request => accounts.fetch(request).catch(err => console.warn('Peak update failed', err)));
 const adminToken = process.env.ADMIN_TOKEN || 'local-dev-admin';
@@ -313,7 +325,11 @@ const server = createServer(async (req, res) => {
   if (pathname.startsWith('/api/')) {
     try {
       const body = req.method === 'POST' ? await readBody(req) : '';
-      const request = new Request(url, { method: req.method, headers: req.headers, body: body || undefined });
+      const headers = { ...req.headers };
+      if (!headers['x-forwarded-for'] && req.socket?.remoteAddress) {
+        headers['x-forwarded-for'] = req.socket.remoteAddress;
+      }
+      const request = new Request(url, { method: req.method, headers, body: body || undefined });
       const result = await routeApi(request, accounts, lobby, adminToken, timingSafeEqual);
       res.writeHead(result.status, Object.fromEntries(result.headers));
       return res.end(await result.text());

@@ -2,6 +2,12 @@ import { generateRoomCode, normalizeRoomCode } from './room.js';
 import { jsonResponse } from './accounts.js';
 
 const clean = value => typeof value === 'string' ? value.replace(/[<>\x00-\x1f]/g, '').trim().slice(0, 256) : '';
+const cleanChat = (value, maxLength) => typeof value === 'string'
+  ? value.replace(/[<>\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLength) : '';
+const SAFE_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|gold|white|red|blue|green|yellow|pink|cyan|purple|orange)$/i;
+const GLOBAL_CHAT_LIMIT = 50;
+const GLOBAL_CHAT_MAX_LENGTH = 160;
+const GLOBAL_CHAT_RATE_MS = 400;
 const ok = fields => jsonResponse({ ok: true, ...fields });
 const invalid = () => jsonResponse({ error: 'invalid_request' }, 400);
 
@@ -12,15 +18,21 @@ export class LobbyCore {
     this.closed = new Map();
     this.presence = new Map();
     this.tickets = new Map();
+    this.chatRate = new Map();
+    this.globalChat = [];
     this.storage = storage;
     this.config = { announcement: '', event: { active: false, name: '', multiplier: 1 } };
-    this.ready = Promise.resolve(storage?.get('config')).then(value => {
-      if (value) this.config = value;
+    this.ready = Promise.all([
+      Promise.resolve(storage?.get('config')),
+      Promise.resolve(storage?.get('globalChat')),
+    ]).then(([configValue, chatValue]) => {
+      if (configValue) this.config = configValue;
+      if (Array.isArray(chatValue)) this.globalChat = chatValue.slice(-GLOBAL_CHAT_LIMIT);
     });
   }
 
   prune(now) {
-    for (const [map, ttl] of [[this.rooms, 120000], [this.closed, 120000], [this.presence, 60000], [this.tickets, 30000]]) {
+    for (const [map, ttl] of [[this.rooms, 120000], [this.closed, 120000], [this.presence, 60000], [this.tickets, 30000], [this.chatRate, 60000]]) {
       for (const [key, entry] of map) if (now - entry.updatedAt > ttl) map.delete(key);
     }
   }
@@ -94,11 +106,61 @@ export class LobbyCore {
   async fetch(request) {
     await this.ready;
     const url = new URL(request.url);
-    const body = request.method === 'POST' ? await request.json().catch(() => null) : {};
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return invalid();
     const now = Date.now();
     this.prune(now);
+    if (request.method === 'POST' && url.pathname === '/internal/clear-chat') {
+      this.globalChat = [];
+      await this.storage?.put('globalChat', []);
+      return ok({ cleared: true });
+    }
+    const body = request.method === 'POST' ? await request.json().catch(() => null) : {};
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return invalid();
     switch (request.method + ' ' + url.pathname) {
+      case 'GET /api/chat/global': {
+        const rawSince = url.searchParams.get('since');
+        const since = rawSince !== null && rawSince !== '' ? Number(rawSince) : null;
+        const messages = since !== null && Number.isFinite(since)
+          ? this.globalChat.filter(msg => msg.ts > since)
+          : this.globalChat.slice(-GLOBAL_CHAT_LIMIT);
+        return ok({ messages });
+      }
+      case 'POST /api/chat/global': {
+        const rawText = typeof body.text === 'string'
+          ? body.text.replace(/[<>\u0000-\u001F\u007F]/g, '').trim()
+          : '';
+        if (!rawText || rawText.length > GLOBAL_CHAT_MAX_LENGTH) {
+          return jsonResponse({ error: 'invalid_text' }, 400);
+        }
+        const senderKey = clean(body.clientId)
+          || (request.headers.get('Authorization') || '').trim()
+          || (request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || '').split(',')[0].trim()
+          || 'anon:' + (cleanChat(body.name, 16) || 'default');
+        const prev = this.chatRate.get(senderKey);
+        if (prev && now - prev.updatedAt < GLOBAL_CHAT_RATE_MS) {
+          return jsonResponse({ error: 'rate_limited' }, 429);
+        }
+        this.chatRate.set(senderKey, { updatedAt: now });
+        const rawColor = typeof body.color === 'string' ? body.color.trim() : '';
+        const color = rawColor && SAFE_COLOR_RE.test(rawColor) ? rawColor : '#ffffff';
+        const ts = Math.max(now, (this.globalChat.at(-1)?.ts ?? 0) + 1);
+        const message = {
+          id: crypto.randomUUID(),
+          name: cleanChat(body.name, 16) || '游客',
+          tier: cleanChat(body.tier, 24),
+          avatar: cleanChat(body.avatar, 64) || '🎱',
+          role: body.role === 'spectator' ? 'spectator' : 'player',
+          text: rawText,
+          color,
+          danmaku: body.danmaku !== false,
+          ts,
+        };
+        this.globalChat.push(message);
+        if (this.globalChat.length > GLOBAL_CHAT_LIMIT) {
+          this.globalChat = this.globalChat.slice(-GLOBAL_CHAT_LIMIT);
+        }
+        await this.storage?.put('globalChat', this.globalChat);
+        return ok({ message });
+      }
       case 'GET /api/lobby':
       case 'GET /internal/overview': {
         const admin = url.pathname === '/internal/overview';

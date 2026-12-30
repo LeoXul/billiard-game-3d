@@ -99,6 +99,15 @@ export function apiPublicConfig() {
   return apiRequest('/api/config/public');
 }
 
+export function apiGlobalChat(since) {
+  const query = Number.isFinite(since) ? '?since=' + encodeURIComponent(String(since)) : '';
+  return apiRequest('/api/chat/global' + query);
+}
+
+export function apiSendGlobalChat(payload = {}, token) {
+  return apiRequest('/api/chat/global', { method: 'POST', body: payload, token: tokenOf(token) });
+}
+
 export function apiRegister(payload = {}, guestToken) {
   const { username, password, nickname, avatar, upgradeToken, ...rest } = payload || {};
   const body = { username, password, ...(nickname !== undefined ? { nickname } : {}),
@@ -193,7 +202,8 @@ export function createNetClient(handlers = {}) {
 
   const state = {
     status: 'idle', roomId: null, role: null, clientId: null, variant: null, players: { player1: null, player2: null },
-    spectatorCount: 0, coinQueue: [], challengerQueue: [], winStreak: 0, aiBackfill: false, activeTurn: 0, chatHistory: [],
+    spectatorCount: 0, coinQueue: [], challengerQueue: [], winStreak: 0, aiBackfill: false, activeTurn: 0,
+    crazyUsed: { player1: false, player2: false }, chatHistory: [],
   };
 
   function setStatus(status) {
@@ -213,7 +223,8 @@ export function createNetClient(handlers = {}) {
     lastChatSignature = '';
     Object.assign(state, {
       status: 'idle', roomId: null, role: null, clientId: null, variant: null, players: { player1: null, player2: null },
-      spectatorCount: 0, coinQueue: [], challengerQueue: [], winStreak: 0, aiBackfill: false, activeTurn: 0, chatHistory: [],
+      spectatorCount: 0, coinQueue: [], challengerQueue: [], winStreak: 0, aiBackfill: false, activeTurn: 0,
+      crazyUsed: { player1: false, player2: false }, chatHistory: [],
     });
   }
 
@@ -237,6 +248,9 @@ export function createNetClient(handlers = {}) {
     state.winStreak = Number(msg.winStreak) || 0;
     state.aiBackfill = !!msg.aiBackfill;
     state.activeTurn = msg.activeTurn ?? 0;
+    if (msg.crazyUsed && typeof msg.crazyUsed === 'object') {
+      state.crazyUsed = { player1: !!msg.crazyUsed.player1, player2: !!msg.crazyUsed.player2 };
+    }
     if (Array.isArray(msg.chatHistory)) {
       state.chatHistory = msg.chatHistory.slice(-30);
       const signature = state.chatHistory.map(entry => entry?.id ?? entry?.ts).join(',');
@@ -269,6 +283,9 @@ export function createNetClient(handlers = {}) {
       case 'shot_result': return emit('onShotResult', msg);
       case 'emote': return emit('onEmote', msg);
       case 'danmaku_event': return emit('onDanmakuEvent', msg);
+      case 'crazy_danmaku': return emit('onCrazyDanmaku', msg);
+      case 'error': return emit('onError', msg);
+      case 'rematch': return emit('onRematch', msg);
       case 'chat': {
         const message = msg.message;
         if (message) {
@@ -403,6 +420,7 @@ export function createNetClient(handlers = {}) {
     sendQueueLeave: () => send({ type: 'queue_leave' }),
     sendMatchComplete: winnerRole => send({ type: 'match_complete', winnerRole }),
     sendDanmakuEvent: (text, style = 'gold') => send({ type: 'danmaku_event', text, style }),
+    sendCrazyDanmaku: () => send({ type: 'crazy_danmaku' }),
     sendSpectatorNudge: kind => send({ type: 'spectator_nudge', kind }),
     toggleCoinQueue: join => send({ type: 'coin_queue', action: join ? 'join' : 'leave' }),
     requestAITakeover: () => send({ type: 'request_ai_takeover' }),
@@ -422,6 +440,7 @@ export function createNetClient(handlers = {}) {
       aiBackfill: state.aiBackfill,
       players: state.players,
       activeTurn: state.activeTurn,
+      crazyUsed: { ...state.crazyUsed },
       chatHistory: state.chatHistory.map(entry => ({ ...entry })),
     }),
   };

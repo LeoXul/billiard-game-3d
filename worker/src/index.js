@@ -50,10 +50,12 @@ export async function routeApi(request, accounts, lobby, adminToken, timingSafeE
       case 'POST /api/admin/delete-user': return internal(accounts, path.slice(5));
       case 'POST /api/admin/config': return internal(lobby, 'config');
       case 'POST /api/admin/close-room': return internal(lobby, 'close-room');
+      case 'POST /api/admin/clear-chat': return internal(lobby, 'clear-chat');
       default: return jsonResponse({ error: 'not_found' }, 404);
     }
   }
   if (path === '/api/lobby' || path === '/api/lobby/heartbeat' ||
+      path === '/api/chat/global' ||
       path.startsWith('/api/matchmaking/') || path === '/api/config/public') {
     return lobby.fetch(request);
   }

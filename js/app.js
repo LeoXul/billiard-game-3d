@@ -8,7 +8,7 @@ import { createProfileManager } from './profile.js';
 import { createAudioEngine } from './audio.js';
 import { createLobbyUI } from './lobby_ui.js';
 import { createDanmakuOverlay } from './danmaku.js';
-import { createNetClient, apiLobby, apiPublicConfig } from './net.js';
+import { createNetClient, apiLobby, apiPublicConfig, apiGlobalChat, apiSendGlobalChat, safeUuid } from './net.js';
 
 const $ = id => document.getElementById(id);
 const {
@@ -300,10 +300,14 @@ function setupGyro(controls, announce) {
   return { setGyroEnabled, recenterGyro: controls.recenterGyro, injectGyroSample: controls.injectGyroSample };
 }
 
-function setupChat(transmit, announce) {
+function setupChat({ transmitRoom, transmitGlobal, getSendDanmaku, getDanmakuColor, announce }) {
   const panel = $('chat-panel'), button = $('btn-chat'), input = $('chat-input');
   const badge = $('chat-unread'), toast = $('chat-toast'), feed = $('chat-feed');
-  let history = [], unread = 0, toastTimer, lastSent = -Infinity;
+  const titleEl = $('chat-panel-title');
+  const tabGlobal = $('tab-chat-global'), tabRoom = $('tab-chat-room');
+  let roomHistory = [], globalHistory = [], renderedChannel = null, renderedIds = [];
+  let activeChannel = 'global', roomAvailable = false;
+  let unread = 0, toastTimer, lastSent = -Infinity;
 
   function clearUnread() {
     unread = 0;
@@ -319,9 +323,80 @@ function setupChat(transmit, announce) {
   }
   window.visualViewport?.addEventListener('resize', sizeChat);
   window.visualViewport?.addEventListener('scroll', sizeChat);
+
+  function renderRow(message) {
+    const row = element('div', null, 'chat-message');
+    const name = message.nickname || message.name || '游客';
+    row.append(element('strong', (message.avatar || '🎱') + ' ' + name));
+    if (message.role === 'spectator') {
+      row.append(element('span', '观战', 'spectator-badge'));
+    }
+    if (message.tier || Number.isFinite(message.points)) {
+      row.append(tierBadge(message));
+    }
+    row.append(element('span', message.text, 'chat-text'));
+    return row;
+  }
+
+  function renderActiveFeed() {
+    const list = activeChannel === 'room' ? roomHistory : globalHistory;
+    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+    const sameChannel = renderedChannel === activeChannel;
+    const start = sameChannel && list.length ? renderedIds.indexOf(list[0].id) : -1;
+    if (!sameChannel || start < 0) {
+      feed.replaceChildren();
+      renderedIds = [];
+      renderedChannel = activeChannel;
+    } else {
+      for (let i = 0; i < start; i++) feed.firstElementChild?.remove();
+      renderedIds = renderedIds.slice(start);
+    }
+    for (const message of list.slice(renderedIds.length)) {
+      feed.append(renderRow(message));
+      renderedIds.push(message.id);
+    }
+    if (atBottom) feed.scrollTop = feed.scrollHeight;
+  }
+
+  function syncTabs() {
+    if (tabGlobal) tabGlobal.setAttribute('aria-selected', String(activeChannel === 'global'));
+    if (tabRoom) {
+      tabRoom.disabled = !roomAvailable;
+      tabRoom.setAttribute('aria-selected', String(activeChannel === 'room'));
+    }
+    if (titleEl) titleEl.textContent = activeChannel === 'room' ? '房间聊天' : '全服公屏';
+  }
+
+  function setChannel(channel) {
+    const next = channel === 'room' && roomAvailable ? 'room' : 'global';
+    if (next === activeChannel) {
+      syncTabs();
+      return;
+    }
+    activeChannel = next;
+    syncTabs();
+    renderActiveFeed();
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function setRoomAvailable(available) {
+    const wasAvailable = roomAvailable;
+    roomAvailable = Boolean(available);
+    if (roomAvailable && !wasAvailable) {
+      activeChannel = 'room';
+    } else if (!roomAvailable) {
+      roomHistory = [];
+      activeChannel = 'global';
+    }
+    syncTabs();
+    renderActiveFeed();
+  }
+
   function openChat() {
     clearUnread();
     show(panel, true);
+    syncTabs();
+    renderActiveFeed();
     sizeChat();
     button.setAttribute('aria-expanded', 'true');
     feed.scrollTop = feed.scrollHeight;
@@ -331,33 +406,35 @@ function setupChat(transmit, announce) {
     show(panel, false);
     button.setAttribute('aria-expanded', 'false');
   }
-  function onChatHistory(messages) {
-    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
-    const next = messages.slice(-30);
-    // Keep existing log nodes so assistive technology only announces new lines.
-    const start = next.length ? history.findIndex(m => m.id === next[0].id) : -1;
-    if (start < 0) feed.replaceChildren();
-    else for (let i = 0; i < start; i++) feed.firstElementChild.remove();
-    for (const message of next.slice(feed.childElementCount)) {
-      const row = element('div', null, 'chat-message');
-      row.append(element('strong', (message.avatar || '🎱') + ' ' + message.nickname), tierBadge(message),
-        element('span', message.text, 'chat-text'));
-      feed.append(row);
-    }
-    history = next;
-    if (atBottom) feed.scrollTop = feed.scrollHeight;
-  }
-  function onChat(message, clientId) {
-    if (!message) return;
-    // Some transports publish the updated history just before the live event.
-    if (!history.some(m => m.id === message.id)) onChatHistory([...history, message]);
-    if (!panel.hidden || message.senderId === clientId) return;
+  function notifyUnread(senderName, text) {
+    if (!panel.hidden) return;
     badge.textContent = ++unread;
     show(badge, true);
-    toast.textContent = message.nickname + '：' + message.text;
+    toast.textContent = senderName + '：' + text;
     show(toast, true);
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => show(toast, false), 3400);
+  }
+  function onChatHistory(messages) {
+    roomHistory = (messages || []).slice(-30);
+    if (activeChannel === 'room') renderActiveFeed();
+  }
+  function onChat(message, clientId) {
+    if (!message) return;
+    if (!roomHistory.some(m => m.id === message.id)) {
+      roomHistory = [...roomHistory, message].slice(-30);
+      if (activeChannel === 'room') renderActiveFeed();
+    }
+    if (message.senderId !== clientId) {
+      notifyUnread(message.nickname || message.name || '游客', message.text);
+    }
+  }
+  function appendGlobalMessage(message, { notify = false } = {}) {
+    if (!message || globalHistory.some(m => m.id === message.id)) return false;
+    globalHistory = [...globalHistory, message].slice(-50);
+    if (activeChannel === 'global') renderActiveFeed();
+    if (notify) notifyUnread(message.name || message.nickname || '游客', message.text);
+    return true;
   }
   function sendChat(text, phraseId) {
     const value = String(text ?? '').replace(/[<>\x00-\x1f\x7f]/g, '').trim().slice(0, 160);
@@ -367,18 +444,27 @@ function setupChat(transmit, announce) {
       announce('发送太快，请稍等一下');
       return false;
     }
-    if (!transmit(value, phraseId)) {
-      announce('请先加入联机房间');
-      return false;
+    const opts = { danmaku: Boolean(getSendDanmaku?.() ?? true), color: getDanmakuColor?.() || '#ffffff' };
+    if (activeChannel === 'room') {
+      if (!transmitRoom(value, phraseId, opts)) {
+        announce('请先加入联机房间');
+        return false;
+      }
+      lastSent = now;
+      return true;
     }
     lastSent = now;
+    transmitGlobal(value, opts);
     return true;
   }
   for (const phrase of QUICK_CHAT_PHRASES) {
     const chip = element('button', phrase.text);
+    chip.type = 'button';
     chip.onclick = () => sendChat(phrase.text, phrase.id);
     $('chat-phrases').append(chip);
   }
+  if (tabGlobal) tabGlobal.onclick = () => setChannel('global');
+  if (tabRoom) tabRoom.onclick = () => setChannel('room');
   $('chat-form').onsubmit = e => {
     e.preventDefault();
     if (sendChat(input.value)) input.value = '';
@@ -392,10 +478,17 @@ function setupChat(transmit, announce) {
     clearUnread();
     input.value = '';
     lastSent = -Infinity;
-    onChatHistory([]);
+    roomHistory = [];
+    setRoomAvailable(false);
   }
-  return { onChatHistory, onChat, resetChat, openChat, closeChat, sendChat,
-    getChatMessages: () => structuredClone(history) };
+  syncTabs();
+  return {
+    onChatHistory, onChat, appendGlobalMessage, setRoomAvailable, setChannel,
+    resetChat, openChat, closeChat, sendChat,
+    getActiveChannel: () => activeChannel,
+    getChatMessages: () => structuredClone(activeChannel === 'room' ? roomHistory : globalHistory),
+    getGlobalMessages: () => structuredClone(globalHistory),
+  };
 }
 
 function ballDot(id) {
@@ -533,7 +626,8 @@ async function init() {
   let breakAttack = null;
   const onlineModal = $('online-modal'), assistPrompt = $('assist-prompt'), cardBanner = $('party-card-banner');
   let offer = null, assist = null, assistDue = false, celebration = null, pendingCelebration = null;
-  let shake = null, cardTimer, pendingCard = false;
+  let shake = null, crazySway = null, cardTimer, pendingCard = false;
+  let localCrazyUsed = false, aiCrazyPenaltyShots = 0;
   let net = null, room = null, onlineShot = null, matchTimer, connecting = false;
   let historyRows = [], previousMode, previousVariant, previousPartyMode, syncUntil = 0;
   const computerTurn = s => room ? !!room.players?.['player' + s.currentPlayer]?.isAI :
@@ -577,7 +671,17 @@ async function init() {
   const danmaku = createDanmakuOverlay($('danmaku-layer'));
   let selectedDanmakuColor = '#ffffff';
   let lastLocalDanmakuEvent = { text: '', at: 0 };
+  const globalClientId = safeUuid();
+  const seenGlobalIds = new Set();
+  const ownGlobalIds = new Set();
+  let lastGlobalTs = 0;
+  let globalHydrated = false;
+  let globalPollPending = false;
+
   const danmakuToggleBtn = $('btn-danmaku-toggle');
+  const sendDanmakuCheckbox = $('chat-send-danmaku');
+  const crazyDanmakuBtn = $('btn-crazy-danmaku');
+
   function syncDanmakuToggle() {
     if (!danmakuToggleBtn) return;
     const on = danmaku.isEnabled();
@@ -613,11 +717,143 @@ async function init() {
     if (text === lastLocalDanmakuEvent.text && performance.now() - lastLocalDanmakuEvent.at < 1800) return;
     danmaku.emitEvent(text, msg.style || 'gold');
   }
-  const chat = setupChat((text, phraseId) => {
-    if (!room || !net) return false;
-    net.sendChat(text, phraseId, { danmaku: danmaku.isEnabled(), color: selectedDanmakuColor });
+
+  function updateCrazyButton() {
+    if (!crazyDanmakuBtn) return;
+    if (room) {
+      const isSpectator = room.role === 'spectator';
+      show(crazyDanmakuBtn, !isSpectator);
+      if (isSpectator) {
+        crazyDanmakuBtn.disabled = true;
+        return;
+      }
+      const used = Boolean(room.crazyUsed?.[room.role]);
+      crazyDanmakuBtn.disabled = used;
+      crazyDanmakuBtn.textContent = used ? '🔥 疯狂弹幕 (0/1 已用)' : '🔥 疯狂弹幕 (1/1)';
+      return;
+    }
+    show(crazyDanmakuBtn, true);
+    crazyDanmakuBtn.disabled = localCrazyUsed;
+    crazyDanmakuBtn.textContent = localCrazyUsed ? '🔥 疯狂弹幕 (0/1 已用)' : '🔥 疯狂弹幕 (1/1)';
+  }
+
+  function applyAICrazyPenaltyToPlan(plan) {
+    if (!plan || !Number.isFinite(plan.angleRad)) return;
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    plan.angleRad += dir * (0.045 + Math.random() * 0.035);
+  }
+
+  function triggerCrazyDanmaku() {
+    if (room) {
+      if (room.role === 'spectator') return false;
+      if (room.crazyUsed?.[room.role]) {
+        announce('本局疯狂弹幕已使用', true);
+        return false;
+      }
+      net?.sendCrazyDanmaku?.();
+      return true;
+    }
+    if (localCrazyUsed) {
+      announce('本局疯狂弹幕已使用', true);
+      return false;
+    }
+    localCrazyUsed = true;
+    updateCrazyButton();
+    const me = profiles.getProfile();
+    danmaku.triggerCrazyDanmakuStorm({ isTarget: false, fromName: me.nickname });
+    if (rules.getState().mode === GAME_MODES.AI) {
+      if (ai && !ai.penalized) {
+        applyAICrazyPenaltyToPlan(ai.plan);
+        ai.penalized = true;
+      } else {
+        aiCrazyPenaltyShots = 1;
+      }
+      announce('AI 被你的疯狂弹幕晃神了！');
+    } else {
+      announce('已释放疯狂弹幕！');
+    }
     return true;
-  }, announce);
+  }
+  if (crazyDanmakuBtn) crazyDanmakuBtn.onclick = triggerCrazyDanmaku;
+
+  function spawnGlobalMessageDanmaku(message) {
+    if (!message || message.danmaku === false || !danmaku.isEnabled()) return;
+    danmaku.emit(message.text, {
+      color: message.color,
+      author: message.name,
+      tier: message.tier,
+      role: message.role,
+    });
+  }
+
+  const chat = setupChat({
+    transmitRoom: (text, phraseId, opts) => {
+      if (!room || !net) return false;
+      net.sendChat(text, phraseId, opts);
+      return true;
+    },
+    transmitGlobal: (text, opts) => {
+      const profile = profiles.getProfile();
+      const payload = {
+        clientId: globalClientId,
+        name: profile.nickname || '游客',
+        tier: profile.tier?.label || '',
+        avatar: profile.avatar || '🎱',
+        role: room?.role === 'spectator' ? 'spectator' : 'player',
+        text,
+        color: opts.color,
+        danmaku: opts.danmaku,
+      };
+      apiSendGlobalChat(payload, profile.token).then(res => {
+        const message = res?.message;
+        if (!message) return;
+        seenGlobalIds.add(message.id);
+        ownGlobalIds.add(message.id);
+        if (message.ts > lastGlobalTs) lastGlobalTs = message.ts;
+        chat.appendGlobalMessage(message, { notify: false });
+        spawnGlobalMessageDanmaku(message);
+      }).catch(err => {
+        if (err?.status === 429) announce('发送太快，请稍等一下');
+        else announce('公屏发送失败，请稍后重试');
+      });
+    },
+    getSendDanmaku: () => sendDanmakuCheckbox?.checked ?? true,
+    getDanmakuColor: () => selectedDanmakuColor,
+    announce,
+  });
+
+  async function pollGlobalChat() {
+    if (document.hidden || globalPollPending) return;
+    globalPollPending = true;
+    try {
+      const data = await apiGlobalChat(globalHydrated && lastGlobalTs > 0 ? lastGlobalTs : undefined);
+      const list = Array.isArray(data?.messages) ? data.messages : [];
+      const silent = !globalHydrated;
+      globalHydrated = true;
+      for (const message of list) {
+        if (!message?.id) continue;
+        if (message.ts > lastGlobalTs) lastGlobalTs = message.ts;
+        if (seenGlobalIds.has(message.id)) continue;
+        seenGlobalIds.add(message.id);
+        if (seenGlobalIds.size > 200) {
+          const first = seenGlobalIds.values().next().value;
+          if (first) seenGlobalIds.delete(first);
+        }
+        const fromOther = !ownGlobalIds.has(message.id);
+        chat.appendGlobalMessage(message, { notify: !silent && fromOther });
+        if (!silent && fromOther) spawnGlobalMessageDanmaku(message);
+      }
+    } catch {
+      // Transient offline / local server absence must stay quiet.
+    } finally {
+      globalPollPending = false;
+    }
+  }
+  pollGlobalChat();
+  setInterval(pollGlobalChat, 3000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollGlobalChat();
+  });
 
   function getChalkLevel() {
     return coatings[rules.getState().currentPlayer];
@@ -836,6 +1072,12 @@ async function init() {
       const amount = shake.intensity * (1 - shake.elapsed / shake.duration) ** 2;
       camera.translateX(amount * Math.sin(90 * shake.elapsed + 1));
       camera.translateY(amount * Math.cos(73 * shake.elapsed) * 0.6);
+    }
+    if (crazySway) {
+      const fade = 1 - smoothstep(crazySway.elapsed, crazySway.duration * 0.65, crazySway.duration);
+      const t = crazySway.elapsed;
+      camera.translateX(0.011 * fade * Math.sin(t * 7.2));
+      camera.translateY(0.006 * fade * Math.cos(t * 5.8));
     }
   }
 
@@ -1287,7 +1529,13 @@ async function init() {
   function updateAI(dt, state) {
     if (!ai) {
       const plan = computeAIShot(physics.getBallStates(), state, physics, state.difficulty);
-      ai = { plan, start: controls.getAimState(), elapsed: 0 };
+      let penalized = false;
+      if (aiCrazyPenaltyShots > 0) {
+        aiCrazyPenaltyShots = 0;
+        applyAICrazyPenaltyToPlan(plan);
+        penalized = true;
+      }
+      ai = { plan, start: controls.getAimState(), elapsed: 0, penalized };
     }
     ai.elapsed += dt;
     const delay = AI_DIFFICULTY_PROFILES[state.difficulty].thinkDelayMs / 1000;
@@ -1413,6 +1661,7 @@ async function init() {
     }
     dt = controls.consumeHitStop(dt);
     if (shake && (shake.elapsed += dt) >= shake.duration) shake = null;
+    if (crazySway && (crazySway.elapsed += dt) >= crazySway.duration) crazySway = null;
     if (celebration && (celebration.elapsed += dt) >= 4.5) celebration = null;
     if (!celebration && pendingCelebration) {
       triggerWomanCelebration(pendingCelebration);
@@ -1492,8 +1741,10 @@ async function init() {
     scorecardDismissed = false;
     match = { shots: 0, pots: 0, streak: 0, maxStreak: 0, maxBreak: 0, bonus: 0 };
     show(gameover, false);
-    assist = celebration = pendingCelebration = shake = onlineShot = null;
+    assist = celebration = pendingCelebration = shake = crazySway = onlineShot = null;
     assistDue = false;
+    localCrazyUsed = false;
+    aiCrazyPenaltyShots = 0;
     historyRows = [];
     applyPartyCard(null);
     challenge = layout;
@@ -1521,6 +1772,7 @@ async function init() {
     show(help, false);
     show(cuePanel, false);
     show(challengePanel, false);
+    updateCrazyButton();
     updateHUD();
     frameTable();
     advance(0);
@@ -1641,6 +1893,7 @@ async function init() {
     show($('room-pill'), !!room);
     show($('lobby-options'), !room);
     show($('lobby-connected'), !!room);
+    updateCrazyButton();
     if (!room) return;
     const spectator = room.role === 'spectator';
     $('room-code').textContent = room.roomId;
@@ -1670,6 +1923,7 @@ async function init() {
       previousVariant = rules.getState().variant;
       previousPartyMode = !!rules.isPartyMode?.();
       if (state.role !== 'player1') setPartyMode(false);
+      chat.setRoomAvailable(true);
     }
     if (!first && (state.spectatorCount > room.spectatorCount || state.players?.player1?.id !== room.players?.player1?.id ||
         state.players?.player2?.id !== room.players?.player2?.id)) syncUntil = performance.now() + 450;
@@ -1844,10 +2098,39 @@ async function init() {
         onChat: message => {
           chat.onChat(message, room?.clientId);
           if (message && message.danmaku !== false) {
-            danmaku.emit(message.text, { color: message.color, author: message.nickname, tier: message.tier });
+            danmaku.emit(message.text, {
+              color: message.color,
+              author: message.nickname,
+              tier: message.tier,
+              role: message.role,
+            });
           }
         },
         onDanmakuEvent: receiveDanmakuEvent,
+        onCrazyDanmaku: msg => {
+          const isTarget = !!room && (
+            (room.role === 'player1' && msg.fromRole === 'player2') ||
+            (room.role === 'player2' && msg.fromRole === 'player1')
+          );
+          danmaku.triggerCrazyDanmakuStorm({ isTarget, fromName: msg.fromName });
+          if (isTarget) {
+            crazySway = { elapsed: 0, duration: 4.0 };
+            announce('对手向你释放了疯狂弹幕！');
+          } else if (room && msg.fromRole === room.role) {
+            announce('已向对手释放疯狂弹幕！');
+          } else {
+            announce((msg.fromName || '选手') + ' 释放了疯狂弹幕！');
+          }
+        },
+        onError: msg => {
+          if (msg?.message) announce(msg.message, true);
+        },
+        onRematch: () => {
+          if (room) {
+            room.crazyUsed = { player1: false, player2: false };
+            updateCrazyButton();
+          }
+        },
         onRoomState: receiveRoom, onAimSync: receiveAim, onShotCommit: receiveCommit, onShotResult: receiveResult,
         onEmote: msg => triggerEmote(msg.emoteId, true), onSpectatorNudge: receiveNudge, onAITakeover: receiveTakeover,
         onStatusChange: status => {
@@ -2159,7 +2442,9 @@ async function init() {
   }
   Object.assign(window.__game, {
     ...accounts, ...gyro, toggleFullscreen, getProfile: profiles.getProfile,
-    openChat: chat.openChat, closeChat: chat.closeChat, sendChat: chat.sendChat, getChatMessages: chat.getChatMessages,
+    openChat: chat.openChat, closeChat: chat.closeChat, sendChat: chat.sendChat,
+    getChatMessages: chat.getChatMessages, getGlobalMessages: chat.getGlobalMessages,
+    setChatChannel: chat.setChannel, triggerCrazyDanmaku,
     getLastShotAnalysis: () => structuredClone(lastAnalysis), showScorecardDemo,
     ready: true, getState, shoot, stepPhysics, setMode: reset, setVariant, setDifficulty, setCue, setCamera,
     reset: () => reset(), triggerReplay: () => startReplay(highlight), skipReplay: stopReplay,

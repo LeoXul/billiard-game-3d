@@ -19,6 +19,8 @@ const refreshBtn = $('admin-refresh-btn');
 const logoutBtn = $('admin-logout-btn');
 const searchInput = $('user-search');
 const configForm = $('config-form');
+const clearChatBtn = $('btn-clear-global-chat');
+const clearChatStatus = $('clear-chat-status');
 const toastEl = $('admin-toast');
 
 const beijingFormatter = new Intl.DateTimeFormat('zh-CN', {
@@ -485,6 +487,24 @@ configForm.addEventListener('submit', async event => {
     saveBtn.disabled = false;
   }
 });
+
+if (clearChatBtn) {
+  clearChatBtn.addEventListener('click', async () => {
+    if (!window.confirm('确定清空全服公屏聊天记录吗？此操作无法撤销。')) return;
+    clearChatBtn.disabled = true;
+    if (clearChatStatus) clearChatStatus.textContent = '正在清空…';
+    try {
+      await adminFetch('/api/admin/clear-chat', { method: 'POST', body: {} });
+      if (clearChatStatus) clearChatStatus.textContent = `已于 ${formatBeijingShort(Date.now())} 清空`;
+      showToast('已清空全服公屏聊天记录', 'success');
+    } catch (err) {
+      if (clearChatStatus) clearChatStatus.textContent = '清空失败';
+      if (err.status !== 401) showToast(err.message || '清空公屏失败，请重试', 'error');
+    } finally {
+      clearChatBtn.disabled = false;
+    }
+  });
+}
 
 // ---------- Filters ----------
 document.querySelectorAll('.filter-tabs .tab').forEach(tab => {

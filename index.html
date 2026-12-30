@@ -21,6 +21,7 @@
   <!-- Full-viewport 3D WebGL Canvas -->
   <canvas id="webgl-canvas" aria-label="3D 台球桌，拖动瞄准"></canvas>
   <div id="tipsy-vignette" aria-hidden="true"></div>
+  <div id="crazy-sway-overlay" aria-hidden="true"></div>
   <div id="site-announcement-bar" class="site-announcement-bar" role="status" aria-live="polite" hidden></div>
   <div id="danmaku-layer" aria-hidden="true"></div>
   <div id="koth-hud" class="glass koth-hud" role="status" aria-live="polite" hidden>
@@ -62,6 +63,7 @@
     <symbol id="cue" viewBox="0 0 24 24"><path d="m2 19 3 3L22 3l-1-1L2 19Zm6-5 2 2"/><circle cx="6.5" cy="6.5" r="3.5"/></symbol>
     <symbol id="focus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/><circle cx="12" cy="12" r="1"/></symbol>
     <symbol id="replay" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 .7 6M3 5v5h5"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5Z"/></symbol>
     <symbol id="strike" viewBox="0 0 24 24"><circle cx="16" cy="8" r="5"/><path d="m2 22 8-8M2 16l5-5m1 11 5-5"/></symbol>
   </svg>
   <div class="hud-root">
@@ -99,6 +101,7 @@
       </div>
       <nav class="utilities glass" aria-label="游戏工具">
         <button id="btn-replay" disabled title="回放上一杆" aria-label="回放上一杆"><svg><use href="#replay"/></svg><span>回放上一杆</span></button>
+        <button id="btn-chat" type="button" title="俱乐部聊天" aria-label="聊天" aria-expanded="false" aria-controls="chat-panel"><svg><use href="#chat"/></svg><span>聊天</span><span id="chat-unread" hidden></span></button>
         <button id="btn-audio" title="静音" aria-label="静音" aria-pressed="true"><svg><use href="#sound"/><path class="mute" d="m16 10 5 5m0-5-5 5"/></svg></button>
         <button id="btn-restart" title="重新开局" aria-label="重新开局"><svg><use href="#restart"/></svg></button>
         <button id="btn-fullscreen" title="全屏 (F)" aria-label="全屏" aria-pressed="false" aria-keyshortcuts="F"><svg><use href="#expand"/></svg></button>
@@ -117,7 +120,6 @@
         <span id="room-role"></span><span id="room-spectators"></span>
         <span id="room-wait" role="status"></span>
         <button id="btn-coin-queue" hidden>压硬币排队</button>
-        <button id="btn-chat" aria-expanded="false" aria-controls="chat-panel">聊天<span id="chat-unread" hidden></span></button>
         <button id="btn-disconnect">断开连接</button>
       </div>
       <div id="toast-banner" role="status" hidden></div>
@@ -131,22 +133,35 @@
       </div>
     </header>
 
-    <aside id="chat-panel" class="glass" aria-label="房间聊天" hidden>
+    <aside id="chat-panel" class="glass" aria-label="俱乐部聊天" hidden>
       <header>
-        <strong>房间聊天</strong>
+        <strong id="chat-panel-title">全服公屏</strong>
         <div class="chat-header-actions">
           <button id="btn-danmaku-toggle" type="button" aria-pressed="true" title="开启或关闭浮动弹幕">弹幕 开</button>
           <button id="btn-chat-close" type="button" aria-label="收起聊天">×</button>
         </div>
       </header>
+      <div id="chat-tabs" role="tablist" aria-label="聊天频道">
+        <button id="tab-chat-global" type="button" role="tab" data-channel="global" aria-selected="true">全服公屏</button>
+        <button id="tab-chat-room" type="button" role="tab" data-channel="room" aria-selected="false" disabled>房间聊天</button>
+      </div>
       <div id="chat-feed" role="log" aria-label="聊天记录"></div>
-      <div id="danmaku-colors" role="group" aria-label="弹幕颜色">
-        <span class="danmaku-colors-label">弹幕色</span>
-        <button type="button" class="danmaku-color-dot" data-color="#ffffff" style="--dot-color:#ffffff" aria-label="白色弹幕" aria-pressed="true"></button>
-        <button type="button" class="danmaku-color-dot" data-color="#ffd56b" style="--dot-color:#ffd56b" aria-label="金色弹幕" aria-pressed="false"></button>
-        <button type="button" class="danmaku-color-dot" data-color="#5eead4" style="--dot-color:#5eead4" aria-label="薄荷色弹幕" aria-pressed="false"></button>
-        <button type="button" class="danmaku-color-dot" data-color="#f472b6" style="--dot-color:#f472b6" aria-label="粉色弹幕" aria-pressed="false"></button>
-        <button type="button" class="danmaku-color-dot" data-color="#60a5fa" style="--dot-color:#60a5fa" aria-label="天蓝色弹幕" aria-pressed="false"></button>
+      <div class="chat-danmaku-bar">
+        <div id="danmaku-colors" role="group" aria-label="弹幕颜色">
+          <span class="danmaku-colors-label">弹幕色</span>
+          <button type="button" class="danmaku-color-dot" data-color="#ffffff" style="--dot-color:#ffffff" aria-label="白色弹幕" aria-pressed="true"></button>
+          <button type="button" class="danmaku-color-dot" data-color="#ffd56b" style="--dot-color:#ffd56b" aria-label="金色弹幕" aria-pressed="false"></button>
+          <button type="button" class="danmaku-color-dot" data-color="#5eead4" style="--dot-color:#5eead4" aria-label="薄荷色弹幕" aria-pressed="false"></button>
+          <button type="button" class="danmaku-color-dot" data-color="#f472b6" style="--dot-color:#f472b6" aria-label="粉色弹幕" aria-pressed="false"></button>
+          <button type="button" class="danmaku-color-dot" data-color="#60a5fa" style="--dot-color:#60a5fa" aria-label="天蓝色弹幕" aria-pressed="false"></button>
+        </div>
+        <label class="chat-send-danmaku-toggle" title="发送消息时同步飘过弹幕">
+          <input type="checkbox" id="chat-send-danmaku" checked>
+          <span>发到弹幕</span>
+        </label>
+      </div>
+      <div class="chat-skill-bar">
+        <button id="btn-crazy-danmaku" type="button" title="每局一次，释放 5 秒疯狂弹幕干扰对手">🔥 疯狂弹幕 (1/1)</button>
       </div>
       <div id="chat-phrases"></div>
       <form id="chat-form">

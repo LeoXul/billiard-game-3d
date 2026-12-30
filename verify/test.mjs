@@ -328,7 +328,7 @@ async function checkChat(host, guest, frames) {
   assert.equal(await guest.locator('#chat-feed .chat-text').innerText(), greeting);
   await guest.locator('#chat-input').fill('准备好了，开球吧！');
   await guest.locator('#btn-chat-send').click();
-  await host.getByText('准备好了，开球吧！', { exact: true }).waitFor();
+  await host.locator('#chat-feed').getByText('准备好了，开球吧！', { exact: true }).waitFor();
   const phrases = host.locator('#chat-phrases button');
   assert.equal(await phrases.count(), 5);
   await Promise.all([rateLimit, host.clock.fastForward(500)]);

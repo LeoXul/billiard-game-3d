@@ -6,7 +6,32 @@ const LANE_COUNT = 6;
 const MAX_ACTIVE = 24;
 const MAX_QUEUE = 48;
 const MAX_TEXT_LENGTH = 120;
-const SAFE_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|gold|white|red|blue|green|yellow|pink|cyan|purple|orange)$/i;
+export const SAFE_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|gold|white|red|blue|green|yellow|pink|cyan|purple|orange)$/i;
+
+const CRAZY_PHRASES = [
+  '手别抖啊！',
+  '这球肯定偏！',
+  '稳住别洗袋！',
+  '全场都在盯着你！',
+  '咖啡续满！',
+  '压力给到这边！',
+  '这杆必歪！',
+  '稳住稳住，别呲杆！',
+  '母球正在看你笑！',
+  '袋口突然变小了！',
+  '心跳 180 了喂！',
+  '对面已经在偷笑了！',
+  '巧粉打够了吗？',
+  '加塞别加反了！',
+  '球杆怎么在抖？',
+  '小心母球跟进去！',
+  '全场屏息凝神中…',
+  '这球我闭眼都能进！',
+  '一杆清台还是送自由球？',
+  '稳如老狗…才怪！',
+];
+
+const CRAZY_STYLES = ['crazy-gold', 'crazy-neon-pink', 'crazy-neon-cyan', 'crazy-neon-lime', 'crazy-neon-orange'];
 
 function readStoredEnabled() {
   try {
@@ -47,6 +72,10 @@ export function createDanmakuOverlay(containerEl) {
 
   const laneBusyUntil = new Array(LANE_COUNT).fill(0);
   const activeItems = new Map();
+  const stormItems = new Set();
+  const stormTimers = new Set();
+  let stormEndTimer = null;
+  let swayEndTimer = null;
   const queue = [];
 
   if (containerEl) {
@@ -100,6 +129,13 @@ export function createDanmakuOverlay(containerEl) {
       el.classList.add('style-' + opts.style.toLowerCase());
     }
 
+    if (opts.role === 'spectator') {
+      const specSpan = document.createElement('span');
+      specSpan.className = 'danmaku-spectator';
+      specSpan.textContent = '[观战]';
+      el.appendChild(specSpan);
+    }
+
     if (opts.tier) {
       const tierText = sanitizeText(opts.tier, 20);
       if (tierText) {
@@ -132,7 +168,9 @@ export function createDanmakuOverlay(containerEl) {
     const laneTopPct = 3 + lane * (94 / LANE_COUNT);
     el.style.top = laneTopPct.toFixed(2) + '%';
 
-    const visibleChars = text.length + (opts.author ? String(opts.author).length + 1 : 0);
+    const visibleChars = text.length
+      + (opts.author ? String(opts.author).length + 1 : 0)
+      + (opts.role === 'spectator' ? 4 : 0);
     const baseDuration = isGold ? 9.2 : 7.6;
     const durationSec = Math.min(11.5, baseDuration + Math.min(2.2, visibleChars * 0.045) + (lane % 3) * 0.35);
     el.style.setProperty('--dm-duration', durationSec.toFixed(2) + 's');
@@ -203,6 +241,89 @@ export function createDanmakuOverlay(containerEl) {
     });
   }
 
+  function clearStorm() {
+    for (const timer of stormTimers) clearTimeout(timer);
+    stormTimers.clear();
+    if (stormEndTimer !== null) {
+      clearTimeout(stormEndTimer);
+      stormEndTimer = null;
+    }
+    if (swayEndTimer !== null) {
+      clearTimeout(swayEndTimer);
+      swayEndTimer = null;
+    }
+    for (const el of stormItems) el.remove();
+    stormItems.clear();
+    if (containerEl) containerEl.classList.remove('crazy-storm-active');
+    const swayOverlay = globalThis.document?.getElementById('crazy-sway-overlay');
+    if (swayOverlay) swayOverlay.classList.remove('active');
+  }
+
+  function triggerCrazyDanmakuStorm({ isTarget = false, fromName = '' } = {}) {
+    if (destroyed || !containerEl) return false;
+    clearStorm();
+    containerEl.classList.add('crazy-storm-active');
+
+    const cleanSender = sanitizeText(fromName, 16);
+    const pool = [...CRAZY_PHRASES];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const lines = pool.slice(0, 20);
+    if (cleanSender) lines[0] = `🔥 ${cleanSender} 释放疯狂弹幕！${lines[0]}`;
+
+    const spawnStormItem = (phrase, idx) => {
+      if (destroyed || !containerEl) return;
+      const el = document.createElement('div');
+      const styleClass = CRAZY_STYLES[idx % CRAZY_STYLES.length];
+      el.className = `danmaku-item crazy-storm-item ${styleClass}`;
+      el.textContent = phrase;
+      const topPct = 6 + ((idx * 17 + Math.floor(Math.random() * 9)) % 82);
+      el.style.top = topPct.toFixed(1) + '%';
+      const durationSec = 2.4 + (idx % 4) * 0.32 + Math.random() * 0.35;
+      el.style.setProperty('--dm-duration', durationSec.toFixed(2) + 's');
+      const scale = 1.05 + (idx % 3) * 0.16;
+      el.style.setProperty('--storm-scale', scale.toFixed(2));
+      stormItems.add(el);
+      containerEl.appendChild(el);
+      el.addEventListener('animationend', () => {
+        if (stormItems.delete(el)) el.remove();
+      }, { once: true });
+    };
+
+    lines.forEach((phrase, idx) => {
+      const delayMs = idx < 6 ? 0 : (idx - 5) * 165;
+      if (delayMs === 0) {
+        spawnStormItem(phrase, idx);
+      } else {
+        const timer = setTimeout(() => {
+          stormTimers.delete(timer);
+          spawnStormItem(phrase, idx);
+        }, delayMs);
+        stormTimers.add(timer);
+      }
+    });
+
+    if (isTarget) {
+      const swayOverlay = globalThis.document?.getElementById('crazy-sway-overlay');
+      if (swayOverlay) {
+        swayOverlay.classList.add('active');
+        swayEndTimer = setTimeout(() => {
+          swayEndTimer = null;
+          swayOverlay.classList.remove('active');
+        }, 4000);
+      }
+    }
+
+    stormEndTimer = setTimeout(() => {
+      stormEndTimer = null;
+      clearStorm();
+    }, 5000);
+
+    return true;
+  }
+
   function clear() {
     queue.length = 0;
     if (drainTimer !== null) {
@@ -236,11 +357,13 @@ export function createDanmakuOverlay(containerEl) {
   function destroy() {
     destroyed = true;
     clear();
+    clearStorm();
   }
 
   return {
     emit,
     emitEvent,
+    triggerCrazyDanmakuStorm,
     setEnabled,
     isEnabled,
     toggle,
