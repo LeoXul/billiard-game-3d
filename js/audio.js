@@ -13,7 +13,10 @@ const samples = [
 
 // Nothing creates or resumes an AudioContext until a user gesture calls unlock.
 export function createAudioEngine() {
-  let ctx, compressor, output, noise, rolling, effects, barGain;
+  let ctx, compressor, output, noise, rolling, effects, dryBus, wetSend, wetFilter, wetBus, reverbNode, barGain;
+  let reverbReady = false;
+  const reverbWetMix = 0.21;
+  const reverbDecaySec = 0.42;
   let bgmEnabled = true, bgmTrack = 0, bgmVolume = 0.35, ducked = false;
   let music, ambience;
   const buffers = new Map(), failed = new Set();
@@ -23,9 +26,33 @@ export function createAudioEngine() {
   const masterGain = 0.5;
   const balls = [], rails = [], pockets = [], crowds = [], pops = [];
 
+  // Deterministic PRNG for reproducible physical synthesis and arena impulse response
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(0x4f4e5958);
+  const nextVar = () => rng();
+
   function getAudioStatus() {
-    return { decodedCount: buffers.size, totalSamples: samples.length, loadedKeys: [...buffers.keys()],
-      bgmEnabled, bgmTrack, bgmVolume, muted };
+    return {
+      decodedCount: buffers.size,
+      totalSamples: samples.length,
+      loadedKeys: [...buffers.keys()],
+      bgmEnabled,
+      bgmTrack,
+      bgmVolume,
+      muted,
+      reverbReady,
+      reverbWetMix,
+      reverbDecaySec,
+      physicalSynth: true,
+    };
   }
 
   async function loadSample(context, key, url) {
@@ -43,22 +70,94 @@ export function createAudioEngine() {
   }
 
   function createRoom() {
+    reverbReady = false;
     effects = ctx.createGain();
-    effects.connect(compressor);
+    dryBus = ctx.createGain();
+    dryBus.gain.value = 1.0;
+    effects.connect(dryBus);
+    dryBus.connect(compressor);
+
     if (!ctx.createConvolver) return;
-    const room = ctx.createConvolver(), wet = ctx.createGain();
-    const impulse = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 0.38), ctx.sampleRate);
-    for (let channel = 0; channel < 2; channel++) {
-      const data = impulse.getChannelData(channel);
-      for (let i = Math.floor(0.012 * ctx.sampleRate); i < data.length; i++) {
-        data[i] = (2 * Math.random() - 1) * (1 - i / data.length) ** 3;
+    const sr = ctx.sampleRate || 44100;
+    const irLen = Math.floor(sr * 0.44);
+    const impulse = ctx.createBuffer(2, irLen, sr);
+    const irRng = mulberry32(0x71a83c5d);
+
+    // Distinct championship hall early reflections (12-45ms) with stereo decorrelation
+    const earlyReflections = [
+      { ms: 12.4, gainL: 0.44, gainR: 0.32, offsetMs: 1.8 },
+      { ms: 17.8, gainL: 0.28, gainR: 0.40, offsetMs: -2.1 },
+      { ms: 23.5, gainL: 0.32, gainR: 0.26, offsetMs: 2.6 },
+      { ms: 29.1, gainL: 0.20, gainR: 0.28, offsetMs: -1.9 },
+      { ms: 35.6, gainL: 0.18, gainR: 0.16, offsetMs: 3.2 },
+      { ms: 42.3, gainL: 0.13, gainR: 0.15, offsetMs: -3.5 },
+    ];
+
+    const tailStart = Math.floor(0.020 * sr);
+    const fadeSamples = Math.floor(0.035 * sr);
+
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (const ref of earlyReflections) {
+        const delayMs = Math.max(12.0, Math.min(45.0, ref.ms + (ch === 1 ? ref.offsetMs : 0)));
+        const idx = Math.floor((delayMs / 1000) * sr);
+        const amp = ch === 0 ? ref.gainL : ref.gainR;
+        if (idx >= 0 && idx + 2 < irLen) {
+          data[idx] += amp;
+          data[idx + 1] += -amp * 0.32;
+          data[idx + 2] += amp * 0.14;
+        }
+      }
+
+      // Smooth high-frequency damped diffuse tail (~20ms-440ms)
+      let lpState = 0;
+      for (let i = tailStart; i < irLen; i++) {
+        const t = (i - tailStart) / sr;
+        const progress = (i - tailStart) / Math.max(1, irLen - tailStart);
+        const env = Math.exp(-t / 0.115);
+        const attack = Math.min(1, t / 0.014);
+        const white = irRng() * 2 - 1;
+        // Progressive single-pole lowpass damping: highs decay faster than mids/lows
+        const alpha = 0.56 - 0.42 * progress;
+        lpState += alpha * (white - lpState);
+        const endFade = i > irLen - fadeSamples ? (irLen - i) / fadeSamples : 1;
+        data[i] += lpState * env * attack * endFade * 0.28;
       }
     }
-    room.buffer = impulse;
-    wet.gain.value = 0.13;
-    effects.connect(room);
-    room.connect(wet);
-    wet.connect(compressor);
+
+    // RMS normalize impulse response so wet level stays predictable across sample rates
+    let sumSq = 0;
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < irLen; i++) sumSq += data[i] * data[i];
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, irLen * 2));
+    const norm = rms > 1e-6 ? 0.14 / rms : 1;
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < irLen; i++) data[i] *= norm;
+    }
+
+    reverbNode = ctx.createConvolver();
+    reverbNode.buffer = impulse;
+    wetSend = ctx.createGain();
+    wetSend.gain.value = reverbWetMix;
+    wetBus = ctx.createGain();
+    wetBus.gain.value = 1.0;
+
+    effects.connect(wetSend);
+    if (ctx.createBiquadFilter) {
+      wetFilter = ctx.createBiquadFilter();
+      wetFilter.type = 'lowpass';
+      wetFilter.frequency.value = 6800;
+      wetSend.connect(wetFilter);
+      wetFilter.connect(reverbNode);
+    } else {
+      wetSend.connect(reverbNode);
+    }
+    reverbNode.connect(wetBus);
+    wetBus.connect(compressor);
+    reverbReady = true;
   }
 
   function updateBarGain() {
@@ -79,7 +178,7 @@ export function createAudioEngine() {
     source.loop = true;
     gain.gain.value = 0;
     gain.gain.setTargetAtTime(volume, now, 0.09);
-    if (buffer === noise) {
+    if (buffer === noise && ctx.createBiquadFilter) {
       // A low murmur when the recorded room is unavailable.
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
@@ -133,15 +232,19 @@ export function createAudioEngine() {
     try {
       if (!ctx || ctx.state === 'closed') {
         ctx = new Audio({ latencyHint: 'interactive' });
-        compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -12;
-        compressor.knee.value = 6;
-        compressor.ratio.value = 12;
-        compressor.attack.value = 0.001;
-        compressor.release.value = 0.075;
         output = ctx.createGain();
         output.gain.value = masterGain;
-        compressor.connect(output);
+        if (ctx.createDynamicsCompressor) {
+          compressor = ctx.createDynamicsCompressor();
+          compressor.threshold.value = -12;
+          compressor.knee.value = 6;
+          compressor.ratio.value = 12;
+          compressor.attack.value = 0.001;
+          compressor.release.value = 0.075;
+          compressor.connect(output);
+        } else {
+          compressor = output;
+        }
         output.connect(ctx.destination);
         createRoom();
         barGain = ctx.createGain();
@@ -149,7 +252,8 @@ export function createAudioEngine() {
         barGain.gain.value = bgmVolume * (ducked ? 0.3 : 1);
         noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
         const data = noise.getChannelData(0);
-        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        const noiseRng = mulberry32(0x13579bdf);
+        for (let i = 0; i < data.length; i++) data[i] = noiseRng() * 2 - 1;
         balls.length = rails.length = pockets.length = crowds.length = pops.length = 0;
         rolling = music = ambience = null;
         lastBeat = -Infinity;
@@ -206,88 +310,153 @@ export function createAudioEngine() {
   }
 
   function envelope(node, start, peak, duration, attack, destination) {
+    const safePeak = Math.max(0.0001, peak);
+    const safeAttack = Math.min(Math.max(0.0001, attack), duration * 0.45);
+    const floor = Math.max(0.0001, safePeak * 0.003);
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(peak, start + attack);
-    gain.gain.exponentialRampToValueAtTime(peak * 0.003, start + duration * 0.95);
+    gain.gain.linearRampToValueAtTime(safePeak, start + safeAttack);
+    gain.gain.exponentialRampToValueAtTime(floor, start + duration * 0.95);
     gain.gain.linearRampToValueAtTime(0, start + duration);
     node.connect(gain);
     gain.connect(destination);
   }
 
-  function tone(time, hz, endHz, volume, duration, attack = 0.0004, destination = effects) {
+  function tone(time, hz, endHz, volume, duration, attack = 0.0004, destination = effects, type = 'sine') {
     const osc = ctx.createOscillator();
-    osc.frequency.setValueAtTime(hz, time);
-    osc.frequency.exponentialRampToValueAtTime(endHz, time + duration * 0.65);
+    osc.type = type;
+    const nyquist = (ctx.sampleRate || 44100) * 0.45;
+    const f0 = Math.max(20, Math.min(nyquist, hz));
+    const f1 = Math.max(20, Math.min(nyquist, endHz));
+    osc.frequency.setValueAtTime(f0, time);
+    osc.frequency.exponentialRampToValueAtTime(f1, time + duration * 0.65);
     envelope(osc, time, volume, duration, attack, destination);
     osc.start(time);
     osc.stop(time + duration);
   }
 
-  function tap(time, hz, volume, duration, q = 1.4, attack = 0.0002, destination = effects) {
+  function filteredTap(time, hz, volume, duration, q = 1.4, attack = 0.0002, destination = effects, filterType = 'bandpass', endHz = null) {
     const source = ctx.createBufferSource();
     source.buffer = noise;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = Math.min(hz, ctx.sampleRate * 0.45);
-    filter.Q.value = q;
-    source.connect(filter);
-    envelope(filter, time, volume, duration, attack, destination);
-    source.start(time, Math.random() * (noise.duration - duration), duration);
+    const maxStart = Math.max(0, (noise.duration || 2) - duration - 0.01);
+    const offset = nextVar() * maxStart;
+    if (ctx.createBiquadFilter) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      const nyquist = (ctx.sampleRate || 44100) * 0.45;
+      const f0 = Math.max(40, Math.min(nyquist, hz));
+      filter.frequency.setValueAtTime(f0, time);
+      if (Number.isFinite(endHz)) {
+        filter.frequency.exponentialRampToValueAtTime(Math.max(40, Math.min(nyquist, endHz)), time + duration * 0.85);
+      }
+      filter.Q.value = q;
+      source.connect(filter);
+      envelope(filter, time, volume, duration, attack, destination);
+    } else {
+      envelope(source, time, volume, duration, attack, destination);
+    }
+    source.start(time, offset, duration);
   }
 
+  function tap(time, hz, volume, duration, q = 1.4, attack = 0.0002, destination = effects) {
+    filteredTap(time, hz, volume, duration, q, attack, destination, 'bandpass', null);
+  }
+
+  // Cue tip strike ("thwack"): dry leather transient + woody shaft mid-body + chalk snap + low-mid punch
   function playCueStrike(power01, panX = 0) {
     if (!audible()) return;
-    const t = ctx.currentTime, p = level(power01), a = 0.12 + 0.88 * Math.sqrt(p);
+    const t = ctx.currentTime, p = level(power01), a = 0.14 + 0.86 * Math.sqrt(p);
+    const pitch = 0.97 + 0.06 * nextVar();
     const out = spatial(panX);
-    if (sample('cue_strike', t, a, out)) return;
-    tap(t, 1700 + 1450 * p, 0.55 * a, 0.007, 1.4, 0.0002, out);
-    tone(t, 1060 + 120 * p, 980, 0.38 * a, 0.019, 0.0004, out);
-    tone(t, 350, 305, 0.46 * a, 0.054, 0.001, out);
+    // Layer 1: Dry crisp leather-tip transient
+    filteredTap(t, (1450 + 1650 * p) * pitch, 0.58 * a, 0.0045 + 0.0035 * p, 1.6, 0.00025, out, 'bandpass');
+    // Layer 2: Woody shaft mid-body resonance (~340-750Hz)
+    tone(t, (340 + 115 * p) * pitch, (285 + 75 * p) * pitch, 0.48 * a, 0.048 + 0.016 * p, 0.0006, out, 'triangle');
+    tone(t, (610 + 140 * p) * pitch, (540 + 110 * p) * pitch, 0.24 * a, 0.026 + 0.008 * p, 0.0004, out, 'sine');
+    // Layer 3: Subtle chalky high-mid snap
+    filteredTap(t, (2600 + 2200 * p) * pitch, (0.16 + 0.24 * p) * a, 0.008 + 0.006 * p, 2.4, 0.0002, out, 'bandpass');
+    // Layer 4: Low-mid punch on medium-heavy strokes
+    if (p > 0.45) {
+      const punch = (p - 0.45) / 0.55;
+      tone(t + 0.0008, (190 + 40 * p) * pitch, 115 * pitch, 0.34 * punch * a, 0.038 + 0.014 * punch, 0.001, out, 'sine');
+    }
   }
 
+  // Ball-to-ball clack ("tock"): dense phenolic-resin multi-modal click (~2.6kHz, ~4.8kHz, ~7.4kHz) + body thump
   function playBallClack(intensity, panX = 0, isBreak = false) {
     const v = level(intensity);
     if (!audible() || v < 0.01) return;
-    const t = reserve(balls, 10, 0.035, 0.0024);
+    const t = reserve(balls, 12, 0.032, 0.0018);
     if (t === null) return;
-    const a = v ** 0.65 / Math.sqrt(1 + 0.2 * (balls.length - 1));
-    const pitch = 0.94 + 0.12 * Math.random(), out = spatial(panX);
-    const key = isBreak ? 'ball_break' : v < 0.3 ? 'ball_hit_soft' : v < 0.68 ? 'ball_hit_med' : 'ball_hit_hard';
-    if (sample(key, t, a, out, pitch)) return;
-    tap(t, 3500 + 4000 * v, 0.85 * a, 0.0015 + 0.0013 * v, 1.4, 0.0002, out);
-    tone(t, 2400 * pitch, 2380 * pitch, 0.4 * a, 0.033, 0.0004, out);
-    tone(t, 4830 * pitch, 4780 * pitch, (0.16 + 0.18 * v) * a, 0.021, 0.0004, out);
-    if (v > 0.5) tone(t + 0.002, 275, 235, 0.26 * (v - 0.5), 0.02, 0.001, out);
+    const a = v ** 0.62 / Math.sqrt(1 + 0.16 * Math.max(0, balls.length - 1));
+    const pitch = 0.965 + 0.07 * nextVar();
+    const out = spatial(panX);
+
+    // Layer 1: Sharp <0.2ms phenolic impact transient
+    filteredTap(t, (4200 + 3800 * v) * pitch, 0.88 * a, 0.0018 + 0.0014 * v, 1.1, 0.00018, out, 'bandpass');
+    // Layer 2: Multi-modal spherical phenolic resonance peaks
+    tone(t, 2580 * pitch, 2555 * pitch, 0.42 * a, 0.024 + 0.008 * v, 0.0003, out, 'sine');
+    tone(t, 4820 * pitch, 4785 * pitch, (0.20 + 0.20 * v) * a, 0.015 + 0.006 * v, 0.0003, out, 'sine');
+    tone(t, 7380 * pitch, 7320 * pitch, (0.10 + 0.14 * v) * a, 0.009 + 0.004 * v, 0.00025, out, 'sine');
+    // Layer 3: Subtle solid body thump
+    tone(t + 0.0008, (320 + 90 * v) * pitch, 210 * pitch, (0.14 + 0.16 * v) * a, 0.016 + 0.008 * v, 0.0006, out, 'triangle');
+
+    // Rack-shatter micro-scatter clicks on heavy breaks
+    if (isBreak && v > 0.55) {
+      for (const [delay, gain] of [[0.005, 0.48], [0.012, 0.36], [0.021, 0.26]]) {
+        const bp = 0.95 + 0.10 * nextVar();
+        filteredTap(t + delay, 4900 * bp, 0.42 * gain * a, 0.0022, 1.2, 0.00018, out, 'bandpass');
+        tone(t + delay, 2610 * bp, 2580 * bp, 0.28 * gain * a, 0.020, 0.0003, out, 'sine');
+        tone(t + delay, 4860 * bp, 4815 * bp, 0.16 * gain * a, 0.014, 0.00025, out, 'sine');
+      }
+    }
   }
 
+  // Cushion thud: muted deep rubbery low-frequency thump (~95-220Hz) + soft cloth-brush transient
   function playCushionThud(intensity, panX = 0) {
     const v = level(intensity);
     if (!audible() || v < 0.01) return;
     const t = reserve(rails, 4, 0.075, 0.006);
     if (t === null) return;
-    const a = Math.sqrt(v), out = spatial(panX);
-    if (sample('cushion_thud', t, 0.48 * a, out)) return;
-    tone(t, 150 + 30 * v, 95, 0.65 * a, 0.05 + 0.025 * v, 0.002, out);
-    tap(t, 450 + 420 * v, 0.52 * a, 0.025, 1.4, 0.0002, out);
+    const a = Math.sqrt(v);
+    const pitch = 0.96 + 0.08 * nextVar();
+    const out = spatial(panX);
+    tone(t, (165 + 48 * v) * pitch, 96 * pitch, 0.68 * a, 0.068 + 0.030 * v, 0.0022, out, 'sine');
+    tone(t, (215 + 30 * v) * pitch, 128 * pitch, 0.30 * a, 0.042 + 0.016 * v, 0.0018, out, 'triangle');
+    filteredTap(t, (340 + 280 * v) * pitch, 0.44 * a, 0.026 + 0.012 * v, 0.9, 0.0008, out, 'bandpass');
   }
 
+  // Pocket drop (3-stage layered): jaw graze -> leathery/cloth rustle -> heavy settled clonk in net
   function playPocketDrop(intensity, panX = 0) {
     if (!audible()) return;
-    const t = reserve(pockets, 4, 0.21, 0.008);
+    const t = reserve(pockets, 4, 0.22, 0.008);
     if (t === null) return;
-    const a = 0.45 + 0.55 * level(intensity), out = spatial(panX);
-    if (sample('pocket_drop', t, 1.4 * a, out)) return;
-    const settle = t + 0.07 + 0.04 * Math.random();
-    tone(t, 235, 192, 0.48 * a, 0.045, 0.0004, out);
-    tap(t, 1250, 0.4 * a, 0.015, 1.4, 0.0002, out);
-    tone(settle, 148, 110, 0.64 * a, 0.094, 0.002, out);
-    tap(settle, 580, 0.5 * a, 0.042, 1.4, 0.0002, out);
-    for (const delay of [0.024, 0.052]) {
-      const gain = delay < 0.04 ? 0.14 : 0.07;
-      tap(settle + delay, 1350 + 700 * Math.random(), gain * a, 0.016, 1.4, 0.0002, out);
-      tone(settle + delay, 390, 315, gain * a, 0.023, 0.0004, out);
+    const v = level(intensity);
+    const a = 0.48 + 0.52 * v;
+    const pitch = 0.96 + 0.08 * nextVar();
+    const out = spatial(panX);
+
+    // Stage 1 (0-35ms): Brief jaw graze / rim tap
+    tone(t, (390 + 80 * v) * pitch, 245 * pitch, 0.38 * a, 0.036, 0.0004, out, 'triangle');
+    filteredTap(t, (1550 + 600 * v) * pitch, 0.42 * a, 0.018, 1.4, 0.0003, out, 'bandpass');
+    if (v > 0.38) {
+      const graze = t + 0.022 + 0.012 * nextVar();
+      tone(graze, 430 * pitch, 260 * pitch, 0.24 * v * a, 0.028, 0.0004, out, 'triangle');
+      filteredTap(graze, 1850 * pitch, 0.28 * v * a, 0.014, 1.6, 0.00025, out, 'bandpass');
     }
+
+    // Stage 2 (42-95ms): Leathery / cloth & net rustle
+    const rustle = t + 0.042 + 0.014 * nextVar();
+    filteredTap(rustle, 980 * pitch, 0.32 * a, 0.068, 1.0, 0.008, out, 'bandpass', 420 * pitch);
+    filteredTap(rustle + 0.012, 1850 * pitch, 0.16 * a, 0.045, 1.3, 0.006, out, 'bandpass');
+
+    // Stage 3 (95-175ms): Heavy deep settled clonk in the net (~140-260Hz)
+    const settle = t + 0.095 + 0.032 * nextVar();
+    tone(settle, (195 + 45 * v) * pitch, 142 * pitch, 0.68 * a, 0.095, 0.0022, out, 'sine');
+    tone(settle, (255 + 25 * v) * pitch, 178 * pitch, 0.32 * a, 0.068, 0.0018, out, 'triangle');
+    filteredTap(settle, 460 * pitch, 0.44 * a, 0.046, 1.1, 0.0015, out, 'bandpass');
+    // Subtle micro-settle bump in net
+    tone(settle + 0.048, 168 * pitch, 132 * pitch, 0.20 * a, 0.052, 0.002, out, 'sine');
   }
 
   function playJawRattle(intensity, panX = 0) {
@@ -296,7 +465,7 @@ export function createAudioEngine() {
     if (t === null) return;
     const a = Math.sqrt(level(intensity)), out = spatial(panX);
     for (const [delay, gain] of [[0, 1], [0.032, 0.58], [0.085, 0.28]]) {
-      tone(t + delay, 420 + 60 * gain, 260, a * gain * 0.39, 0.055, 0.0004, out);
+      tone(t + delay, 420 + 60 * gain, 260, a * gain * 0.39, 0.055, 0.0004, out, 'triangle');
       tap(t + delay, 2400, a * gain * 0.8, 0.015, 1.4, 0.0002, out);
     }
   }
@@ -314,20 +483,26 @@ export function createAudioEngine() {
       return;
     }
     if (!rolling) {
-      const source = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), gain = ctx.createGain();
+      const source = ctx.createBufferSource(), gain = ctx.createGain();
       source.buffer = noise;
       source.loop = true;
-      filter.type = 'bandpass';
-      filter.Q.value = 0.7;
       gain.gain.value = 0;
-      source.connect(filter);
-      filter.connect(gain);
+      let filter = null;
+      if (ctx.createBiquadFilter) {
+        filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.Q.value = 0.7;
+        source.connect(filter);
+        filter.connect(gain);
+      } else {
+        source.connect(gain);
+      }
       gain.connect(compressor);
       source.start();
       rolling = { source, filter, gain };
     }
     const grain = 1 - 0.16 * Math.max(-1, Math.min(1, Number(napDir) || 0));
-    rolling.filter.frequency.setTargetAtTime((95 + v * 410) * grain, ctx.currentTime, 0.045);
+    rolling.filter?.frequency.setTargetAtTime((95 + v * 410) * grain, ctx.currentTime, 0.045);
     rolling.gain.gain.setTargetAtTime(0.19 * v * grain, ctx.currentTime, 0.035);
   }
 

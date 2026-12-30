@@ -36,7 +36,8 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
   let focus01 = 1, holdingBreath = false, steadiness = 0;
   let phase = 0, breathTime = 0, holdTime = 0, hypoxia01 = 0, heartRateBpm = 68;
   let bpmBoost = 0, swayBoost = 0, swayYaw = 0, swayPitch = 0, bob = 0;
-  let chalkTime = null, hitStop = 0, kick = 0;
+  let chalkTime = null, hitStop = 0, cameraPulse = null;
+  let featherBlend = 0, featherPhase = 0, featherOffset = 0, flexYaw = 0, flexPitch = 0;
   let blind = false, tipsy = false, locked = false, spike = 0, calm = 0;
   let remote = null, remotePitch = 0, remoteCue = null;
   const baseFov = camera.fov;
@@ -317,7 +318,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     calm = spike = 0;
     strike = null;
     chalkTime = null;
-    hitStop = kick = 0;
+    hitStop = 0;
+    cameraPulse = null;
+    featherBlend = featherOffset = flexYaw = flexPitch = 0;
     updateFov(0);
     swayYaw = swayPitch = steadiness = bob = 0;
     const { isBreakShot } = rules.getState();
@@ -346,7 +349,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const draw = drawLength();
     const isBreak = rules.getState().isBreakShot && !physics.getBallStates?.().some(b => b.pocketed);
     strike = {
-      x, z, cb, isBreak, elapsed: 0, duration: 0.145 - 0.04 * power01,
+      x, z, cb, isBreak, elapsed: 0, duration: 0.138 - 0.052 * power01,
+      exp: 2.0 + 1.15 * power01,
+      spinX, spinY,
       start: pullback, draw, settle: Math.abs(draw - pullback) * 0.3
     };
     if (immediate) return contact();
@@ -360,9 +365,18 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const result = strike.cb();
     strike.cb = null;
     strike.elapsed = 0;
-    strike.follow = Math.max(0.06, 0.15 / (result?.speed || 2.5));
+    strike.impactDur = 0.022 + 0.012 * power01;
+    strike.followDepth = 0.048 + 0.058 * power01 + Math.abs(strike.spinY || 0) * 0.018;
+    strike.follow = Math.max(0.06, 0.145 / (result?.speed || 2.5));
     if (result?.speed) {
-      kick = 0.12;
+      const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      cameraPulse = reducedMotion ? null : {
+        elapsed: 0,
+        duration: 0.145,
+        power: power01,
+        dirX: Math.cos(angleRad),
+        dirZ: Math.sin(angleRad),
+      };
       if (strike.isBreak && power01 >= 0.78 && !result.miscue) hitStop = 0.045;
       updateFov(0);
     }
@@ -376,9 +390,21 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     return dt - paused;
   }
 
+  function pulseEnvelope(pulse) {
+    if (!pulse) return 0;
+    const t = pulse.elapsed, d = pulse.duration;
+    if (t >= d) return 0;
+    return THREE.MathUtils.smoothstep(t, 0, 0.018) * (1 - t / d) ** 2 * Math.exp(-(t / d) * 1.2);
+  }
+
   function updateFov(dt) {
-    kick = Math.max(0, kick - dt);
-    const fov = baseFov + 1.8 * power01 * (kick / 0.12) ** 2;
+    if (cameraPulse) {
+      cameraPulse.elapsed += dt;
+      if (cameraPulse.elapsed >= cameraPulse.duration) cameraPulse = null;
+    }
+    const env = pulseEnvelope(cameraPulse);
+    const punchPct = cameraPulse ? (0.004 + 0.008 * Math.pow(cameraPulse.power, 1.25)) : 0;
+    const fov = baseFov * (1 - punchPct * env);
     if (camera.fov === fov) return;
     camera.fov = fov;
     camera.updateProjectionMatrix();
@@ -386,11 +412,15 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   function updateStroke(dt) {
     if (!strike) {
+      flexYaw = 0;
+      flexPitch = 0;
       pullback = THREE.MathUtils.damp(pullback, remote?.pullback ?? drawLength(), 24, dt);
       return 1;
     }
     strike.elapsed += dt;
     if (strike.cb) {
+      flexYaw = 0;
+      flexPitch = 0;
       // A quick release can arrive while the power control is still settling.
       if (strike.elapsed < strike.settle) {
         const k = THREE.MathUtils.smoothstep(strike.elapsed, 0, strike.settle);
@@ -398,14 +428,41 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
         return 1;
       }
       const t = Math.min(1, (strike.elapsed - strike.settle) / strike.duration);
-      pullback = strike.draw * (1 - t * t);
+      pullback = strike.draw * (1 - Math.pow(t, strike.exp));
       if (t === 1) contact();
       return 1;
     }
-    const through = Math.min(1, strike.elapsed / strike.follow);
-    const retreat = THREE.MathUtils.smoothstep(strike.elapsed - strike.follow, 0.025, 0.24);
-    pullback = -0.07 * Easing.Quadratic.Out(through) + 0.24 * retreat;
-    if (retreat === 1) strike = null;
+    // Phase 3: perceptible tip-to-cue-ball contact compression/resistance (~22-34ms)
+    const impactDur = strike.impactDur ?? 0.028;
+    const compress = 0.007 + 0.005 * power01;
+    let retreat = 0;
+    if (strike.elapsed < impactDur) {
+      const u = strike.elapsed / impactDur;
+      pullback = -compress * Easing.Cubic.Out(u);
+    } else {
+      // Phase 4: follow-through + crisp retract
+      const followElapsed = strike.elapsed - impactDur;
+      const through = Math.min(1, followElapsed / strike.follow);
+      const followDepth = strike.followDepth ?? 0.07;
+      retreat = THREE.MathUtils.smoothstep(followElapsed - strike.follow, 0.018, 0.20);
+      pullback = THREE.MathUtils.lerp(-compress, -followDepth, Easing.Cubic.Out(through)) + (followDepth + 0.24) * retreat;
+    }
+
+    // Damped elastic shaft flex / micro-vibration scaled by power & spin
+    const stiffness = activeCue.id === 'carbon_break' ? 0.75 : (activeCue.id === 'ash_snooker' ? 1.12 : 1.0);
+    const spinMag = Math.hypot(strike.spinX || 0, strike.spinY || 0);
+    const flexAmp = stiffness * (0.0035 + 0.0115 * Math.pow(power01, 1.35)) * (1 + 0.35 * spinMag);
+    const env = Math.exp(-strike.elapsed * 14.5) * (1 - retreat);
+    const omega = 2 * Math.PI * (24 + 8 * power01);
+    const screwBoost = (strike.spinY || 0) < -0.15 ? 1.25 : 1.0;
+    flexPitch = flexAmp * env * Math.sin(omega * strike.elapsed) * screwBoost;
+    flexYaw = flexAmp * 0.65 * env * Math.sin(omega * 0.92 * strike.elapsed + 0.7) * (Math.sign(strike.spinX || 0) || 1);
+
+    if (retreat === 1) {
+      strike = null;
+      flexYaw = 0;
+      flexPitch = 0;
+    }
     return 1 - retreat;
   }
 
@@ -413,9 +470,9 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const cueX = strike?.x ?? cue.x, cueZ = strike?.z ?? cue.z;
     const angle = effectiveAngle();
     const { halfW, halfH } = tableSpec();
-    const draw = pullback + 0.09 * Math.sin(Math.PI * chalkingProgress);
+    const draw = pullback + featherOffset + 0.09 * Math.sin(Math.PI * chalkingProgress);
     sceneApi.updateCue({ x: cueX, z: cueZ, spinX, spinY, elevationDeg }, angle, draw, visible, opacity,
-      { yaw: 0, pitch: swayPitch, handX: swayYaw * 0.055, handY: swayPitch * 0.12 });
+      { yaw: 0, pitch: swayPitch, handX: swayYaw * 0.055, handY: swayPitch * 0.12, flexYaw, flexPitch });
     const group = sceneApi.cueGroup, r = physics.getBallRadius();
     // Raised strokes already have their pullback projected along the pitched shaft.
     if (visible && group && !elevationDeg) alignCue(group, cueX, cueZ, angle, draw, r, halfW, halfH);
@@ -791,6 +848,20 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
       lookAt.lerp(target, pose.fpv);
     }
     camera.lookAt(lookAt);
+    if (cameraPulse && !blend && view !== 'free' && !orbit.enabled) {
+      const env = pulseEnvelope(cameraPulse);
+      const amp = (0.0014 + 0.0042 * Math.pow(cameraPulse.power, 1.4)) * env;
+      const osc = Math.sin(cameraPulse.elapsed * 240);
+      pulseDir.set(cameraPulse.dirX, 0, cameraPulse.dirZ);
+      camFwd.subVectors(lookAt, camera.position).normalize();
+      camRight.crossVectors(camFwd, camera.up).normalize();
+      const sideBias = pulseDir.dot(camRight);
+      const fwdBias = pulseDir.dot(camFwd);
+      camera.position.addScaledVector(camRight, amp * (sideBias * 0.65 + osc * 0.45));
+      camera.position.addScaledVector(camFwd, -amp * fwdBias * 0.55);
+      camera.position.y += amp * 0.30 * osc;
+      camera.lookAt(lookAt);
+    }
     if (tipsy) {
       camera.rotateZ(0.013 * Math.sin(phase * 1.38));
       camera.rotateX(0.005 * Math.cos(phase * 1.8));
@@ -799,11 +870,15 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
 
   const eye = new THREE.Vector3(), target = new THREE.Vector3();
   const lookAt = new THREE.Vector3();
+  const camRight = new THREE.Vector3(), camFwd = new THREE.Vector3(), pulseDir = new THREE.Vector3();
 
   function setReplayActive(active) {
     replayActive = active;
     if (!active) return;
     cancelInput();
+    cameraPulse = null;
+    featherBlend = featherOffset = flexYaw = flexPitch = 0;
+    updateFov(0);
     orbit.enabled = false;
     positionCue(physics.getBall(0), false, 0);
     sceneApi.updateAim(null, false, activeCue);
@@ -844,6 +919,10 @@ export function createControls({ canvas, camera, physics, rules, sceneApi, audio
     const opacity = updateStroke(dt);
     const cue = physics.getBall(0), moving = physics.isMoving();
     const aiming = !strike && !moving && !state.gameOver && !state.ballInHand && !cue.pocketed;
+    const shouldFeather = aiming && chalkTime === null && !remote && charge === null && drag?.el !== bar;
+    featherBlend = THREE.MathUtils.damp(featherBlend, shouldFeather ? (1 - 0.72 * steadiness) : 0, shouldFeather ? 6 : 18, dt);
+    featherPhase += dt;
+    featherOffset = featherBlend * (0.007 + 0.011 * power01) * (0.5 + 0.5 * Math.sin(featherPhase * 5.2) - 0.14 * Math.sin(featherPhase * 10.4));
     const guide = aiming && !blind && chalkTime === null;
     const progress = chalkTime === null ? 0 : Math.min(1, (chalkTime + dt) / 0.95);
     positionCue(cue, aiming || !!strike, opacity, progress);

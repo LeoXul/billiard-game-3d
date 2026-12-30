@@ -716,11 +716,28 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
   cueGroup.name = 'CueStick';
   cueGroup.rotation.order = 'YXZ';
 
+  // 2-joint elastic shaft rig: seamless rest alignment with cueGroup origin at tip (0,0,0)
+  const cueRearGroup = new THREE.Group();
+  cueRearGroup.name = 'CueRear';
+  cueRearGroup.position.set(-0.770, 0, 0);
+
+  const cueMidShaftGroup = new THREE.Group();
+  cueMidShaftGroup.name = 'CueMidShaft';
+  cueMidShaftGroup.position.set(-0.770, 0, 0);
+
+  const cueTipShaftGroup = new THREE.Group();
+  cueTipShaftGroup.name = 'CueTipShaft';
+  cueTipShaftGroup.position.set(0.390, 0, 0);
+
+  cueMidShaftGroup.add(cueTipShaftGroup);
+  cueGroup.add(cueRearGroup, cueMidShaftGroup);
+
   const cueMeshes = [];
 
-  function latheSegment(pts, mat, segs = 32) {
+  function latheSegment(pts, mat, segs = 32, shiftX = 0) {
     const geo = new THREE.LatheGeometry(pts, segs);
     geo.rotateZ(Math.PI / 2);
+    if (shiftX) geo.translate(shiftX, 0, 0);
     mat.transparent = true;
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = true;
@@ -794,91 +811,98 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
     metalness: 0.0,
   });
 
-  cueGroup.add(latheSegment([
+  cueTipShaftGroup.add(latheSegment([
     new THREE.Vector2(0.0001, 0.0000),
     new THREE.Vector2(0.0029, 0.0005),
     new THREE.Vector2(0.0050, 0.0018),
     new THREE.Vector2(0.0060, 0.0036),
     new THREE.Vector2(0.00615, 0.0052),
-  ], tipMat));
-  cueGroup.add(latheSegment([
+  ], tipMat, 32, 0.380));
+  cueTipShaftGroup.add(latheSegment([
     new THREE.Vector2(0.00615, 0.0052),
     new THREE.Vector2(0.00622, 0.0088),
-  ], leatherBaseMat));
-  cueGroup.add(latheSegment([
+  ], leatherBaseMat, 32, 0.380));
+  cueTipShaftGroup.add(latheSegment([
     new THREE.Vector2(0.00622, 0.0088),
     new THREE.Vector2(0.00642, 0.032),
-  ], ferruleMat));
-  cueGroup.add(latheSegment([
+  ], ferruleMat, 32, 0.380));
+  cueTipShaftGroup.add(latheSegment([
     new THREE.Vector2(0.00642, 0.032),
     new THREE.Vector2(0.00685, 0.24),
+    new THREE.Vector2(0.007725, 0.380),
+  ], shaftMat, 32, 0.380));
+  cueMidShaftGroup.add(latheSegment([
+    new THREE.Vector2(0.007725, 0.380),
     new THREE.Vector2(0.0086,  0.52),
     new THREE.Vector2(0.0108,  0.770),
-  ], shaftMat));
-  cueGroup.add(latheSegment([
+  ], shaftMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.0108, 0.770),
     new THREE.Vector2(0.01095, 0.784),
-  ], buttMat));
-  cueGroup.add(latheSegment([
+  ], buttMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01095, 0.784),
     new THREE.Vector2(0.0110,  0.790),
-  ], ringMat));
-  cueGroup.add(latheSegment([
+  ], ringMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.0110,  0.790),
     new THREE.Vector2(0.01108, 0.798),
-  ], silverRingMat));
-  cueGroup.add(latheSegment([
+  ], silverRingMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01108, 0.798),
     new THREE.Vector2(0.01112, 0.804),
-  ], ringMat));
-  cueGroup.add(latheSegment([
+  ], ringMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01112, 0.804),
     new THREE.Vector2(0.01125, 0.816),
-  ], buttMat));
-  cueGroup.add(latheSegment([
+  ], buttMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01125, 0.816),
     new THREE.Vector2(0.01130, 0.822),
-  ], ivoryRingMat));
-  cueGroup.add(latheSegment([
+  ], ivoryRingMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01130, 0.822),
     new THREE.Vector2(0.01275, 1.010),
-  ], forearmMat));
-  cueGroup.add(latheSegment([
+  ], forearmMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01275, 1.010),
     new THREE.Vector2(0.01284, 1.019),
-  ], ringMat));
-  cueGroup.add(latheSegment([
+  ], ringMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01284, 1.019),
     new THREE.Vector2(0.01455, 1.275),
-  ], wrapMat));
-  cueGroup.add(latheSegment([
+  ], wrapMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01455, 1.275),
     new THREE.Vector2(0.01464, 1.284),
-  ], ringMat));
-  cueGroup.add(latheSegment([
+  ], ringMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01464, 1.284),
     new THREE.Vector2(0.01470, 1.290),
-  ], ivoryRingMat));
-  cueGroup.add(latheSegment([
+  ], ivoryRingMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01470, 1.290),
     new THREE.Vector2(0.01545, 1.402),
-  ], buttMat));
-  cueGroup.add(latheSegment([
+  ], buttMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01545, 1.402),
     new THREE.Vector2(0.01552, 1.410),
-  ], ringMat));
-  cueGroup.add(latheSegment([
+  ], ringMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01552, 1.410),
     new THREE.Vector2(0.01565, 1.430),
-  ], ivoryRingMat));
-  cueGroup.add(latheSegment([
+  ], ivoryRingMat, 32, 0.770));
+  cueRearGroup.add(latheSegment([
     new THREE.Vector2(0.01565, 1.430),
     new THREE.Vector2(0.0144,  1.445),
     new THREE.Vector2(0.0001,  1.448),
-  ], bumperMat, 24));
+  ], bumperMat, 24, 0.770));
 
   return {
     cueGroup,
+    cueRearGroup,
+    cueMidShaftGroup,
+    cueTipShaftGroup,
     cueMeshes,
     materials: {
       tipMat,
@@ -1164,16 +1188,16 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     feltBed: new THREE.MeshPhysicalMaterial({
       map: initialCloth.bedMap,
       normalMap: initialCloth.normalMap,
-      normalScale: new THREE.Vector2(0.58, 0.58),
+      normalScale: new THREE.Vector2(0.62, 0.62),
       bumpMap: initialCloth.bumpMap,
-      bumpScale: 0.0026,
+      bumpScale: 0.0030,
       roughnessMap: initialCloth.roughnessMap,
-      roughness: 0.92,
+      roughness: 0.94,
       metalness: 0.0,
-      sheen: 0.55,
-      sheenRoughness: 0.72,
+      sheen: 0.62,
+      sheenRoughness: 0.84,
       sheenColor: new THREE.Color(0x6ee7a8),
-      envMapIntensity: 0.44,
+      envMapIntensity: 0.28,
       color: new THREE.Color(0xffffff),
     }),
     feltCushion: new THREE.MeshPhysicalMaterial({
@@ -1183,12 +1207,12 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       bumpMap: initialCloth.bumpMap,
       bumpScale: 0.0020,
       roughnessMap: initialCloth.roughnessMap,
-      roughness: 0.90,
+      roughness: 0.93,
       metalness: 0.0,
-      sheen: 0.52,
-      sheenRoughness: 0.72,
+      sheen: 0.58,
+      sheenRoughness: 0.82,
       sheenColor: new THREE.Color(0x68e0a0),
-      envMapIntensity: 0.46,
+      envMapIntensity: 0.30,
       color: new THREE.Color(0xebf5ee),
     }),
     jawFacingRubber: new THREE.MeshStandardMaterial({
@@ -1927,7 +1951,7 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
   // 4. Dual Variant Ball Pools (16 WPA 9ft Pool + 22 WPBSA 12ft Snooker Balls)
   function buildBallPool(variantName, count, radius, texFactory) {
     const geo = new THREE.SphereGeometry(radius, 48, 36);
-    const shGeo = new THREE.PlaneGeometry(radius * 2.42, radius * 2.42);
+    const shGeo = new THREE.PlaneGeometry(radius * 2.62, radius * 2.62);
     shGeo.rotateX(-Math.PI / 2);
 
     const meshes = new Array(count);
@@ -1942,15 +1966,17 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
 
     for (let id = 0; id < count; id++) {
       const tex = texFactory(id);
+      const isCueBall = id === 0;
+      const isBlackBall = (variantName === '8ball' && id === 8) || (variantName === 'snooker' && id === 21);
       const mat = new THREE.MeshPhysicalMaterial({
         map: tex,
-        roughness: 0.10,
+        roughness: 0.11,
         metalness: 0.0,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.045,
-        ior: 1.54,
-        reflectivity: 0.96,
-        envMapIntensity: 1.35,
+        clearcoatRoughness: 0.038,
+        ior: 1.58,
+        reflectivity: 0.95,
+        envMapIntensity: isCueBall ? 1.42 : (isBlackBall ? 1.52 : 1.48),
       });
 
       const mesh = new THREE.Mesh(geo, mat);
@@ -1971,7 +1997,7 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
         new THREE.MeshBasicMaterial({
           map: contactShadowTex,
           transparent: true,
-          opacity: 0.94,
+          opacity: 0.96,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -1,
@@ -2000,7 +2026,7 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
 
   // 5. Custom Tapered Cue Stick + Per-Cue Butt Texture Cache
   const cueParts = buildCueStick(mapleWoodTex, defaultCueButtTex);
-  const { cueGroup, cueMeshes, materials: cueMats } = cueParts;
+  const { cueGroup, cueRearGroup, cueMidShaftGroup, cueTipShaftGroup, cueMeshes, materials: cueMats } = cueParts;
   cueGroup.visible = false;
   scene.add(cueGroup);
 
@@ -2813,11 +2839,11 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const cloth = clothTexByVariant[next];
     mats.feltBed.map = cloth.bedMap;
     mats.feltBed.normalMap = cloth.normalMap;
-    mats.feltBed.normalScale.set(isSnooker ? 0.66 : 0.54, isSnooker ? 0.66 : 0.54);
+    mats.feltBed.normalScale.set(isSnooker ? 0.72 : 0.60, isSnooker ? 0.72 : 0.60);
     mats.feltBed.bumpMap = cloth.bumpMap;
-    mats.feltBed.bumpScale = isSnooker ? 0.0030 : 0.0024;
+    mats.feltBed.bumpScale = isSnooker ? 0.0034 : 0.0026;
     mats.feltBed.roughnessMap = cloth.roughnessMap;
-    mats.feltBed.sheen = isSnooker ? 0.64 : 0.50;
+    mats.feltBed.sheen = isSnooker ? 0.66 : 0.58;
     mats.feltBed.sheenColor.setHex(isSnooker ? 0x76eea8 : 0x6ee7a8);
     mats.feltBed.needsUpdate = true;
 
@@ -2922,7 +2948,7 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
       sh.visible = heightFade > 0.005;
       sh.position.set(b.x, 0.0006, b.z);
       sh.scale.setScalar(shadowScale);
-      sh.material.opacity = 0.94 * heightFade;
+      sh.material.opacity = 0.96 * heightFade;
     }
   }
 
@@ -3005,7 +3031,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const cosE = Math.cos(elevRad);
     const sinE = Math.sin(elevRad);
 
-    const tipDist = Math.max(r * 0.92, r + 0.014 + (pullback || 0));
+    const flexYaw = clamp(Number.isFinite(swayOffset?.flexYaw) ? swayOffset.flexYaw : 0, -0.035, 0.035);
+    const flexPitch = clamp(Number.isFinite(swayOffset?.flexPitch) ? swayOffset.flexPitch : 0, -0.035, 0.035);
+    const minTipDist = (pullback || 0) < 0 ? r * 0.25 : r * 0.92;
+    const tipDist = Math.max(minTipDist, r + 0.014 + (pullback || 0));
     const tipX = cueX - dirX * (cosE * tipDist) + rightX * latOffset + dirX * (sinE * vertOffset);
     const tipZ = cueZ - dirZ * (cosE * tipDist) + rightZ * latOffset + dirZ * (sinE * vertOffset);
     const tipY = Math.max(0.010, r + sinE * tipDist + cosE * vertOffset);
@@ -3013,6 +3042,9 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     cueGroup.visible = true;
     cueGroup.position.set(tipX, tipY, tipZ);
     cueGroup.rotation.set(0, -effectiveAngle, cuePitch);
+    cueRearGroup.rotation.set(0, -flexYaw * 0.18, -flexPitch * 0.18);
+    cueMidShaftGroup.rotation.set(0, flexYaw * 0.45, flexPitch * 0.45);
+    cueTipShaftGroup.rotation.set(0, flexYaw * 0.75, flexPitch * 0.75);
     cueGroup.userData.elevationDeg = clampedElevDeg;
     cueGroup.userData.pitchRad = -cuePitch;
 

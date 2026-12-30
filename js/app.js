@@ -1510,8 +1510,8 @@ async function init() {
     if (!computer) {
       const wear = (0.075 + power01 * 0.12 + Math.hypot(spinX, spinY) * 0.15) / (cue.chalkRetention ?? 1);
       setChalkLevel(chalkLevel - wear);
-      if (!options.remote && navigator.userActivation?.hasBeenActive) {
-        try { navigator.vibrate?.(Math.round(8 + power01 * 24)); } catch { /* Embedded browser policy. */ }
+      if (!options.remote && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function' && navigator.userActivation?.hasBeenActive !== false) {
+        try { navigator.vibrate(Math.round(8 + clamp(power01, 0, 1) * 14)); } catch { /* Embedded browser policy. */ }
       }
     }
     if (miscue) {

@@ -659,7 +659,7 @@ export function createClothTextures(variant = '8ball') {
       bImg.data[pIdx] = bImg.data[pIdx + 1] = bImg.data[pIdx + 2] = bByte;
       bImg.data[pIdx + 3] = 255;
 
-      const roughByte = Math.max(190, Math.min(250, Math.round((isSnooker ? 222 : 230) - hVal * 24 - fiberSignal * 10)));
+      const roughByte = Math.max(224, Math.min(252, Math.round((isSnooker ? 236 : 242) - hVal * 16 - fiberSignal * 8)));
       rImg.data[pIdx] = rImg.data[pIdx + 1] = rImg.data[pIdx + 2] = roughByte;
       rImg.data[pIdx + 3] = 255;
     }
@@ -1433,12 +1433,12 @@ export function createContactShadowTexture() {
   const c = size / 2;
 
   const grad = ctx.createRadialGradient(c, c, 2, c, c, c - 2);
-  grad.addColorStop(0.00, 'rgba(1, 6, 3, 0.96)');
-  grad.addColorStop(0.16, 'rgba(1, 7, 3, 0.88)');
-  grad.addColorStop(0.32, 'rgba(2, 9, 4, 0.56)');
-  grad.addColorStop(0.50, 'rgba(2, 11, 5, 0.24)');
-  grad.addColorStop(0.72, 'rgba(2, 12, 6, 0.08)');
-  grad.addColorStop(0.88, 'rgba(2, 12, 6, 0.02)');
+  grad.addColorStop(0.00, 'rgba(1, 4, 2, 0.98)');
+  grad.addColorStop(0.18, 'rgba(1, 5, 2, 0.92)');
+  grad.addColorStop(0.30, 'rgba(1, 7, 3, 0.64)');
+  grad.addColorStop(0.46, 'rgba(2, 9, 4, 0.30)');
+  grad.addColorStop(0.66, 'rgba(2, 11, 5, 0.11)');
+  grad.addColorStop(0.84, 'rgba(2, 12, 6, 0.03)');
   grad.addColorStop(1.00, 'rgba(2, 12, 6, 0.00)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -1449,77 +1449,78 @@ export function createContactShadowTexture() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Upscale Billiards Bar & Club PMREM Studio Environment
-//    Explicit bright overhead rectangular 3-shade billiard light bar (4200K)
-//    + warm amber bar-shelf glow so glossy phenolic balls catch crisp overhead
-//    lamp reflections & subtle warm lounge rim highlights!
+// 8. Championship Snooker/Billiard Arena PMREM Studio Environment (v7.1 ONYX)
+//    Two parallel elongated high-luminance rectangular overhead LED/fluorescent
+//    light banks directly above the table so every ball shows twin curved
+//    rectangular white specular highlights that stay world-fixed while rolling.
 // ---------------------------------------------------------------------------
 export function createBilliardStudioEnv(renderer) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x070605);
+  envScene.background = new THREE.Color(0x050608);
 
-  const barY = 3.85;
-  const housing = new THREE.Mesh(
-    new THREE.BoxGeometry(6.8, 0.14, 1.42),
-    new THREE.MeshBasicMaterial({ color: 0x050605 })
-  );
-  housing.position.set(0, barY + 0.10, 0);
-  envScene.add(housing);
+  const barY = 3.55;
+  // Dark center canopy baffle separating the two parallel overhead light banks
+  const baffleGeo = new THREE.BoxGeometry(7.2, 0.16, 1.12);
+  const baffleMat = new THREE.MeshBasicMaterial({ color: 0x040506 });
+  const baffle = new THREE.Mesh(baffleGeo, baffleMat);
+  baffle.position.set(0, barY + 0.06, 0);
+  envScene.add(baffle);
 
-  // 3 bright rectangular warm-white 4200K diffuser light panels along the X table axis
-  const shadeLightMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(6.8, 6.4, 5.75),
+  // Two parallel elongated overhead rectangular LED/fluorescent light banks
+  const diffuserGeo = new THREE.PlaneGeometry(6.6, 0.60);
+  const diffuserMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(7.8, 7.6, 7.1),
     side: THREE.DoubleSide,
   });
-  const shadeXs = [-2.08, 0.0, 2.08];
-  for (const sx of shadeXs) {
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.78, 0.96), shadeLightMat);
-    panel.position.set(sx, barY, 0);
-    panel.rotation.x = Math.PI / 2;
-    envScene.add(panel);
+  const coreGeo = new THREE.PlaneGeometry(6.2, 0.26);
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(11.4, 11.1, 10.5),
+    side: THREE.DoubleSide,
+  });
 
-    const bulbCore = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.22, 0.42),
-      new THREE.MeshBasicMaterial({
-        color: new THREE.Color(9.2, 8.7, 7.8),
-        side: THREE.DoubleSide,
-      })
-    );
-    bulbCore.position.set(sx, barY - 0.01, 0);
-    bulbCore.rotation.x = Math.PI / 2;
-    envScene.add(bulbCore);
+  for (const sz of [-1.28, 1.28]) {
+    const bankPanel = new THREE.Mesh(diffuserGeo, diffuserMat);
+    bankPanel.position.set(0, barY, sz);
+    bankPanel.rotation.x = Math.PI / 2;
+    envScene.add(bankPanel);
+
+    const ledCore = new THREE.Mesh(coreGeo, coreMat);
+    ledCore.position.set(0, barY - 0.012, sz);
+    ledCore.rotation.x = Math.PI / 2;
+    envScene.add(ledCore);
   }
 
-  // Brass shade trim glow strips flanking the 3-shade bar
-  const trimGlowMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.55, 1.28, 0.86),
+  // Subtle dark-slate architectural upper wall accent strips framing the quiet arena
+  const wallStripGeo = new THREE.PlaneGeometry(10.5, 0.45);
+  const wallStripMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.18, 0.24, 0.30),
     side: THREE.DoubleSide,
   });
-  for (const sz of [-0.66, 0.66]) {
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 0.07), trimGlowMat);
-    strip.position.set(0, barY - 0.02, sz);
-    strip.rotation.x = Math.PI / 2;
+  for (const sz of [-5.8, 5.8]) {
+    const strip = new THREE.Mesh(wallStripGeo, wallStripMat);
+    strip.position.set(0, 2.35, sz);
+    strip.lookAt(0, 0.8, 0);
     envScene.add(strip);
   }
 
-  // Warm backlit amber liquor-bar glow along North (-Z) side for authentic bar reflection
-  const amberBarGlow = new THREE.Mesh(
-    new THREE.PlaneGeometry(5.8, 1.5),
-    new THREE.MeshBasicMaterial({
-      color: new THREE.Color(1.85, 1.08, 0.42),
-      side: THREE.DoubleSide,
-    })
-  );
+  // Subtle warm backlit amber bar glow along North (-Z) side for equatorial rim depth
+  const amberGeo = new THREE.PlaneGeometry(5.8, 1.5);
+  const amberMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(1.15, 0.68, 0.28),
+    side: THREE.DoubleSide,
+  });
+  const amberBarGlow = new THREE.Mesh(amberGeo, amberMat);
   amberBarGlow.position.set(0, 1.0, -5.4);
   amberBarGlow.lookAt(0, 0.2, 0);
   envScene.add(amberBarGlow);
 
-  // Warm tungsten club sconces around the lounge walls
+  // Subtle warm tungsten side accent sconces around the arena walls
+  const sconceGeo = new THREE.PlaneGeometry(0.46, 0.66);
   const sconceMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.85, 1.28, 0.72),
+    color: new THREE.Color(1.18, 0.82, 0.46),
     side: THREE.DoubleSide,
   });
   const sconcePositions = [
@@ -1530,37 +1531,62 @@ export function createBilliardStudioEnv(renderer) {
     [ 0.0, 1.55,  5.2],
   ];
   for (const [x, y, z] of sconcePositions) {
-    const sconce = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.66), sconceMat);
+    const sconce = new THREE.Mesh(sconceGeo, sconceMat);
     sconce.position.set(x, y, z);
     sconce.lookAt(0, 0.4, 0);
     envScene.add(sconce);
   }
 
-  // Subtle emerald baize lower-hemisphere bounce
-  const feltBounce = new THREE.Mesh(
-    new THREE.PlaneGeometry(11, 6.5),
-    new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.018, 0.125, 0.058),
-      side: THREE.DoubleSide,
-    })
-  );
-  feltBounce.position.set(0, -2.8, 0);
+  // Subtle emerald + cool-teal baize bounce light from below
+  const feltBounceGeo = new THREE.PlaneGeometry(11.5, 6.8);
+  const feltBounceMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.022, 0.165, 0.088),
+    side: THREE.DoubleSide,
+  });
+  const feltBounce = new THREE.Mesh(feltBounceGeo, feltBounceMat);
+  feltBounce.position.set(0, -2.5, 0);
   feltBounce.rotation.x = -Math.PI / 2;
   envScene.add(feltBounce);
 
+  const tealBounceGeo = new THREE.PlaneGeometry(12.5, 7.6);
+  const tealBounceMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.012, 0.085, 0.095),
+    side: THREE.DoubleSide,
+  });
+  const tealBounce = new THREE.Mesh(tealBounceGeo, tealBounceMat);
+  tealBounce.position.set(0, -2.55, 0);
+  tealBounce.rotation.x = -Math.PI / 2;
+  envScene.add(tealBounce);
+
   // Subtle warm walnut rail perimeter bounce
+  const railBounceGeo = new THREE.PlaneGeometry(10, 1.2);
   const railBounceMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(0.095, 0.048, 0.024),
     side: THREE.DoubleSide,
   });
   for (const sz of [-4.2, 4.2]) {
-    const rb = new THREE.Mesh(new THREE.PlaneGeometry(10, 1.2), railBounceMat);
+    const rb = new THREE.Mesh(railBounceGeo, railBounceMat);
     rb.position.set(0, -1.6, sz);
     rb.lookAt(0, 0, 0);
     envScene.add(rb);
   }
 
-  const renderTarget = pmrem.fromScene(envScene, 0.014);
+  // Tighter blur preserves razor-crisp twin rectangular highlights on phenolic clearcoat
+  const renderTarget = pmrem.fromScene(envScene, 0.008);
+
+  // Clean up temporary environment scene geometries and materials
+  const disposedGeos = new Set();
+  const disposedMats = new Set();
+  envScene.traverse((obj) => {
+    if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+      disposedGeos.add(obj.geometry);
+      obj.geometry.dispose();
+    }
+    if (obj.material && !disposedMats.has(obj.material)) {
+      disposedMats.add(obj.material);
+      obj.material.dispose();
+    }
+  });
   pmrem.dispose();
   return renderTarget.texture;
 }
