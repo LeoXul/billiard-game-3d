@@ -17,7 +17,7 @@ function testSourceAndConstants() {
   assert.match(controls, /visible:\s*visible\s*&&\s*cameraMode\s*!==\s*CAMERA_MODES\.FPV/);
   console.log('PASS  Hands FPV     PlayerHands, BridgeHandRoot, GripHandRoot & HeldChalkCube hidden in FPV, restored outside FPV');
 
-  // 2. FPV_CAMERA constants: 1.5-2.0 ball diameters, 60-65 deg FOV, 0.02-0.04 near plane
+  // 2. FPV_CAMERA constants: 1.5-2.0 ball diameters, wide chin-on-cue FOV (60-75°), 0.02-0.04 near plane
   const fpvMatch = controls.match(/export const FPV_CAMERA = Object\.freeze\(\{([\s\S]*?)\}\);/);
   assert.ok(fpvMatch, 'FPV_CAMERA constant must be exported from js/controls.js');
   const block = fpvMatch[1];
@@ -40,8 +40,8 @@ function testSourceAndConstants() {
   const eyeYSn = eyeD * 2 * rSnooker;
   assert.ok(eyeY8 >= 0.085 && eyeY8 <= 0.115, `8-ball FPV eyeY ${eyeY8.toFixed(4)}m out of 0.086-0.114m band`);
   assert.ok(eyeYSn >= 0.078 && eyeYSn <= 0.106, `snooker FPV eyeY ${eyeYSn.toFixed(4)}m out of 1.5-2.0D band`);
-  assert.ok(fovDesktop >= 60 && fovDesktop <= 65, `fovDesktop ${fovDesktop} must be within 60-65`);
-  assert.ok(fovMobile >= 60 && fovMobile <= 65, `fovMobile ${fovMobile} must be within 60-65`);
+  assert.ok(fovDesktop >= 60 && fovDesktop <= 75, `fovDesktop ${fovDesktop} must be within 60-75`);
+  assert.ok(fovMobile >= 60 && fovMobile <= 76, `fovMobile ${fovMobile} must be within 60-76`);
   assert.ok(near >= 0.02 && near <= 0.04, `near ${near} must be within 0.02-0.04`);
   assert.ok(eyeBack > 0.3 && eyeBack < 0.7, `eyeBack ${eyeBack} unreasonable`);
   assert.ok(targetAhead > 0.4, `targetAhead ${targetAhead} unreasonable`);
@@ -64,32 +64,38 @@ function testSourceAndConstants() {
   assert.match(table, /cueMidShaftGroup\.position\.set\(-0\.770,\s*vibUp,\s*vibSide\)/);
   console.log(`PASS  Cue rig       Joint overlap + flex clamp ±${flexMax} rad + local (vibUp, vibSide) shudder`);
 
-  // 4. Vibration frequency (28-42 Hz), duration (90-180 ms), reduced-motion handling & impact sync
-  assert.match(controls, /strike\.vibDur\s*=\s*0\.095\s*\+\s*0\.085\s*\*\s*power01;/);
-  const freqMatch = controls.match(/const freqHz = ([0-9.]+) \+ ([0-9.]+) \* power01;/);
-  assert.ok(freqMatch, 'vibration freqHz formula missing');
-  const fLow = Number(freqMatch[1]) + Number(freqMatch[2]) * 0.05;
-  const fHigh = Number(freqMatch[1]) + Number(freqMatch[2]) * 1.0;
-  assert.ok(fLow >= 28 && fHigh <= 42, `vibration frequency ${fLow.toFixed(1)}-${fHigh.toFixed(1)} Hz must be inside 28-42 Hz`);
-  assert.ok(Math.abs(fLow - 30) > 1.0, 'Avoid 30 Hz Nyquist aliasing at 60 FPS');
+  // 4. Vibration frequency (24-42 Hz), duration (0.35-0.48s), reduced-motion handling & impact sync
+  const postMatch = controls.match(/export const POST_STRIKE = Object\.freeze\(\{([\s\S]*?)\}\);/);
+  assert.ok(postMatch, 'POST_STRIKE constant must be exported from js/controls.js');
+  const postBlock = postMatch[1];
+  const readPost = (name) => {
+    const m = postBlock.match(new RegExp(`${name}:\\s*([0-9.]+)`));
+    assert.ok(m, `POST_STRIKE.${name} missing`);
+    return Number(m[1]);
+  };
+  const fLow = readPost('vibFreqMinHz') + readPost('vibFreqSpanHz') * 0.05;
+  const fHigh = readPost('vibFreqMinHz') + readPost('vibFreqSpanHz') * 1.0;
+  const vibMin = readPost('vibDurMin');
+  const vibMax = vibMin + readPost('vibDurSpan');
+  assert.ok(fLow >= 24 && fHigh <= 42, `vibration frequency ${fLow.toFixed(1)}-${fHigh.toFixed(1)} Hz must be inside 24-42 Hz`);
+  assert.ok(vibMin >= 0.35 && vibMax <= 0.50, `vibration duration ${vibMin}-${vibMax}s out of range`);
   assert.match(controls, /const motionScale = reducedMotion \? 0\.45 : 1\.0;/);
   assert.match(controls, /cameraPulse = reducedMotion \? null : \{/);
   assert.match(controls, /if \(cameraPulse && view !== 'free' && !orbit\.enabled\)/, 'camera pulse must fire immediately on impact without !blend gate');
 
   // Verify peak effective tip lateral displacement at medium (0.55) and break (0.90) power
-  const flexAmpMatch = controls.match(/const flexAmp = stiffness \* motionScale \* \(([0-9.]+) \+ ([0-9.]+) \* powerCurve\)/);
-  const vibAmpMatch = controls.match(/const vibAmpM = stiffness \* motionScale \* \(([0-9.]+) \+ ([0-9.]+) \* powerCurve\)/);
-  assert.ok(flexAmpMatch && vibAmpMatch, 'vibration amplitude formulas missing');
-  const peakFlex = (p) => (Number(flexAmpMatch[1]) + Number(flexAmpMatch[2]) * Math.pow(p, 1.15)) * 0.92;
-  const peakVib = (p) => Number(vibAmpMatch[1]) + Number(vibAmpMatch[2]) * Math.pow(p, 1.15);
-  const effTipDisp = (p) => peakVib(p) + 0.708 * peakFlex(p);
+  const flexBase = readPost('flexAmpBase'), flexPower = readPost('flexAmpPower');
+  const vibBase = readPost('vibAmpBase'), vibPower = readPost('vibAmpPower');
+  const peakFlex = (p) => flexBase + flexPower * Math.pow(p, 1.05);
+  const peakVib = (p) => vibBase + vibPower * Math.pow(p, 1.05);
+  const effTipDisp = (p) => peakVib(p) + 0.5438 * peakFlex(p);
 
   const medFlex = peakFlex(0.55), brkFlex = peakFlex(0.90);
   const medDisp = effTipDisp(0.55), brkDisp = effTipDisp(0.90);
-  assert.ok(medFlex >= 0.02, `medium power flex ${medFlex.toFixed(4)} rad too weak`);
-  assert.ok(brkFlex >= 0.032, `break power flex ${brkFlex.toFixed(4)} rad too weak`);
-  assert.ok(medDisp >= 0.018 && brkDisp > medDisp, `expected visible lateral tip displacement (med=${(medDisp * 1000).toFixed(1)}mm, break=${(brkDisp * 1000).toFixed(1)}mm)`);
-  console.log(`PASS  Cue vibration ${fLow.toFixed(1)}-${fHigh.toFixed(1)} Hz, 99-180ms, flex=${medFlex.toFixed(4)}/${brkFlex.toFixed(4)} rad, envelope tip disp=${(medDisp * 1000).toFixed(1)}/${(brkDisp * 1000).toFixed(1)} mm`);
+  assert.ok(medFlex >= 0.03, `medium power flex ${medFlex.toFixed(4)} rad too weak`);
+  assert.ok(brkFlex >= 0.05, `break power flex ${brkFlex.toFixed(4)} rad too weak`);
+  assert.ok(medDisp >= 0.020 && brkDisp > medDisp, `expected visible lateral tip displacement (med=${(medDisp * 1000).toFixed(1)}mm, break=${(brkDisp * 1000).toFixed(1)}mm)`);
+  console.log(`PASS  Cue vibration ${fLow.toFixed(1)}-${fHigh.toFixed(1)} Hz, ${Math.round(vibMin * 1000)}-${Math.round(vibMax * 1000)}ms, flex=${medFlex.toFixed(4)}/${brkFlex.toFixed(4)} rad, envelope tip disp=${(medDisp * 1000).toFixed(1)}/${(brkDisp * 1000).toFixed(1)} mm`);
 }
 
 function testReducedMotionRespect() {

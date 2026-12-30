@@ -2392,7 +2392,7 @@ async function init() {
     return structuredClone({
       ...state, rules: state, balls: physics.getBallStates(), telemetry: physics.getShotTelemetry(),
       moving: physics.isMoving(), inFlight, aim: controls.getAimState(), cueId: controls.getCueId(),
-      cameraMode: controls.getCameraMode(), muted: audio.isMuted(), replaying: !!replay,
+      cameraMode: controls.getCameraMode(), fpZoom: controls.getFpZoom(), muted: audio.isMuted(), replaying: !!replay,
       chalkLevel: getChalkLevel(), bio: controls.getBioState(), hype, streak, spotlight,
       distractionsEnabled: distractions.checked, obstacles: physics.getObstacles?.() ?? [],
       assistOffered: !!offer, assistPersona: assist?.plan.persona ?? null,
@@ -2451,6 +2451,7 @@ async function init() {
     isReplaying: () => !!replay, getPatronCount: () => sceneApi.getPatronCount?.() ?? 0,
     getChalkLevel, setChalkLevel, chalkCue: controls.triggerChalk, getBioState: controls.getBioState,
     setElevation: controls.setElevation, getElevation: controls.getElevation,
+    getFpZoom: controls.getFpZoom, setFpZoom: controls.setFpZoom,
     getAudioStatus: audio.getAudioStatus, setBgmEnabled, setBgmTrack,
     loadChallengePreset, getChallengeUrl, triggerDance, triggerDistraction, triggerEmote,
     triggerAssistOffer, acceptAssist, triggerWomanCelebration, triggerGlassSlam, triggerSightlineBlock,

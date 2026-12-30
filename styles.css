@@ -1731,3 +1731,65 @@ button.primary:enabled:hover { background: #a4f2d1; color: #112721 }
     bottom: max(92px, calc(env(safe-area-inset-bottom) + 86px));
   }
 }
+
+/* v7.3: First-person distance/zoom pill (visible only in FPV, kept clear of cue and dock) */
+#fp-zoom-pill {
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right));
+  top: max(112px, calc(env(safe-area-inset-top) + 96px));
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px 3px 10px;
+  border-radius: 999px;
+  border-color: rgba(242, 206, 136, .35);
+  font-size: 12px;
+  color: #e6ebe8;
+}
+#fp-zoom-pill .fp-zoom-label {
+  color: var(--muted);
+  font-size: 11px;
+  margin-right: 3px;
+}
+#fp-zoom-pill button {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #f4f6f0;
+}
+#btn-fp-zoom-reset {
+  min-width: 42px;
+  font-size: 12px !important;
+}
+#fp-zoom-value {
+  color: var(--gold);
+  font-weight: 700;
+}
+@media (max-width: 690px) {
+  #fp-zoom-pill {
+    right: max(10px, env(safe-area-inset-right));
+    top: max(146px, calc(env(safe-area-inset-top) + 136px));
+    padding: 2px 4px 2px 8px;
+    font-size: 11px;
+  }
+  #fp-zoom-pill button {
+    min-width: 24px;
+    min-height: 24px;
+    font-size: 13px;
+  }
+  #btn-fp-zoom-reset {
+    min-width: 38px;
+    font-size: 11px !important;
+  }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  #fp-zoom-pill {
+    right: max(8px, env(safe-area-inset-right));
+    top: max(62px, calc(env(safe-area-inset-top) + 56px));
+    padding: 2px 4px 2px 7px;
+  }
+}

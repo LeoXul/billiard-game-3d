@@ -707,6 +707,16 @@ function disposeGroupGeometries(rootGroup) {
   }
 }
 
+export const CUE_GEOMETRY = Object.freeze({
+  tipRadius: 0.00425,           // ~31% slimmer than 0.00615m (refined pro tip)
+  leatherRadius: 0.00432,       // ~30.5% slimmer than 0.00622m
+  ferruleRadius: 0.00446,       // ~30.5% slimmer than 0.00642m
+  frontShaftMidRadius: 0.00480, // ~30% slimmer than 0.00685m
+  frontShaftEndRadius: 0.00545, // ~29.5% slimmer than 0.007725m
+  midShaftEndRadius: 0.00940,   // smooth transition into proportional butt
+  buttEndRadius: 0.01445,       // refined proportional pro butt radius
+});
+
 // ---------------------------------------------------------------------------
 // Custom Tapered Cue Stick with Live Material Styling (setCueStyle)
 // Tip apex at local (0, 0, 0), shaft extending cleanly along -X
@@ -813,90 +823,90 @@ function buildCueStick(mapleWoodTex, cueButtTex) {
 
   cueTipShaftGroup.add(latheSegment([
     new THREE.Vector2(0.0001, 0.0000),
-    new THREE.Vector2(0.0029, 0.0005),
-    new THREE.Vector2(0.0050, 0.0018),
-    new THREE.Vector2(0.0060, 0.0036),
-    new THREE.Vector2(0.00615, 0.0052),
+    new THREE.Vector2(0.0020, 0.0004),
+    new THREE.Vector2(0.00345, 0.0015),
+    new THREE.Vector2(0.00415, 0.0032),
+    new THREE.Vector2(CUE_GEOMETRY.tipRadius, 0.0048),
   ], tipMat, 32, 0.380));
   cueTipShaftGroup.add(latheSegment([
-    new THREE.Vector2(0.00615, 0.0052),
-    new THREE.Vector2(0.00622, 0.0088),
+    new THREE.Vector2(CUE_GEOMETRY.tipRadius, 0.0048),
+    new THREE.Vector2(CUE_GEOMETRY.leatherRadius, 0.0082),
   ], leatherBaseMat, 32, 0.380));
   cueTipShaftGroup.add(latheSegment([
-    new THREE.Vector2(0.00622, 0.0088),
-    new THREE.Vector2(0.00642, 0.032),
+    new THREE.Vector2(CUE_GEOMETRY.leatherRadius, 0.0082),
+    new THREE.Vector2(CUE_GEOMETRY.ferruleRadius, 0.030),
   ], ferruleMat, 32, 0.380));
   cueTipShaftGroup.add(latheSegment([
-    new THREE.Vector2(0.00642, 0.032),
-    new THREE.Vector2(0.00685, 0.24),
-    new THREE.Vector2(0.007725, 0.380),
-    new THREE.Vector2(0.00774, 0.3825),
+    new THREE.Vector2(CUE_GEOMETRY.ferruleRadius, 0.030),
+    new THREE.Vector2(CUE_GEOMETRY.frontShaftMidRadius, 0.24),
+    new THREE.Vector2(CUE_GEOMETRY.frontShaftEndRadius, 0.380),
+    new THREE.Vector2(CUE_GEOMETRY.frontShaftEndRadius + 0.00002, 0.3825),
   ], shaftMat, 32, 0.380));
   cueMidShaftGroup.add(latheSegment([
-    new THREE.Vector2(0.007725, 0.380),
-    new THREE.Vector2(0.0086,  0.52),
-    new THREE.Vector2(0.0108,  0.770),
-    new THREE.Vector2(0.01082, 0.7725),
+    new THREE.Vector2(CUE_GEOMETRY.frontShaftEndRadius, 0.380),
+    new THREE.Vector2(0.00685, 0.52),
+    new THREE.Vector2(CUE_GEOMETRY.midShaftEndRadius, 0.770),
+    new THREE.Vector2(CUE_GEOMETRY.midShaftEndRadius + 0.00002, 0.7725),
   ], shaftMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.0108, 0.770),
-    new THREE.Vector2(0.01095, 0.784),
+    new THREE.Vector2(CUE_GEOMETRY.midShaftEndRadius, 0.770),
+    new THREE.Vector2(0.00955, 0.784),
   ], buttMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01095, 0.784),
-    new THREE.Vector2(0.0110,  0.790),
+    new THREE.Vector2(0.00955, 0.784),
+    new THREE.Vector2(0.00962, 0.790),
   ], ringMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.0110,  0.790),
-    new THREE.Vector2(0.01108, 0.798),
+    new THREE.Vector2(0.00962, 0.790),
+    new THREE.Vector2(0.00970, 0.798),
   ], silverRingMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01108, 0.798),
-    new THREE.Vector2(0.01112, 0.804),
+    new THREE.Vector2(0.00970, 0.798),
+    new THREE.Vector2(0.00976, 0.804),
   ], ringMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01112, 0.804),
-    new THREE.Vector2(0.01125, 0.816),
+    new THREE.Vector2(0.00976, 0.804),
+    new THREE.Vector2(0.00988, 0.816),
   ], buttMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01125, 0.816),
-    new THREE.Vector2(0.01130, 0.822),
+    new THREE.Vector2(0.00988, 0.816),
+    new THREE.Vector2(0.00994, 0.822),
   ], ivoryRingMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01130, 0.822),
-    new THREE.Vector2(0.01275, 1.010),
+    new THREE.Vector2(0.00994, 0.822),
+    new THREE.Vector2(0.01145, 1.010),
   ], forearmMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01275, 1.010),
-    new THREE.Vector2(0.01284, 1.019),
+    new THREE.Vector2(0.01145, 1.010),
+    new THREE.Vector2(0.01155, 1.019),
   ], ringMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01284, 1.019),
-    new THREE.Vector2(0.01455, 1.275),
+    new THREE.Vector2(0.01155, 1.019),
+    new THREE.Vector2(0.01335, 1.275),
   ], wrapMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01455, 1.275),
-    new THREE.Vector2(0.01464, 1.284),
+    new THREE.Vector2(0.01335, 1.275),
+    new THREE.Vector2(0.01344, 1.284),
   ], ringMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01464, 1.284),
-    new THREE.Vector2(0.01470, 1.290),
+    new THREE.Vector2(0.01344, 1.284),
+    new THREE.Vector2(0.01350, 1.290),
   ], ivoryRingMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01470, 1.290),
-    new THREE.Vector2(0.01545, 1.402),
+    new THREE.Vector2(0.01350, 1.290),
+    new THREE.Vector2(0.01425, 1.402),
   ], buttMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01545, 1.402),
-    new THREE.Vector2(0.01552, 1.410),
+    new THREE.Vector2(0.01425, 1.402),
+    new THREE.Vector2(0.01432, 1.410),
   ], ringMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01552, 1.410),
-    new THREE.Vector2(0.01565, 1.430),
+    new THREE.Vector2(0.01432, 1.410),
+    new THREE.Vector2(CUE_GEOMETRY.buttEndRadius, 1.430),
   ], ivoryRingMat, 32, 0.770));
   cueRearGroup.add(latheSegment([
-    new THREE.Vector2(0.01565, 1.430),
-    new THREE.Vector2(0.0144,  1.445),
+    new THREE.Vector2(CUE_GEOMETRY.buttEndRadius, 1.430),
+    new THREE.Vector2(0.0132,  1.445),
     new THREE.Vector2(0.0001,  1.448),
   ], bumperMat, 24, 0.770));
 
@@ -3033,8 +3043,8 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     const cosE = Math.cos(elevRad);
     const sinE = Math.sin(elevRad);
 
-    const flexYaw = clamp(Number.isFinite(swayOffset?.flexYaw) ? swayOffset.flexYaw : 0, -0.095, 0.095);
-    const flexPitch = clamp(Number.isFinite(swayOffset?.flexPitch) ? swayOffset.flexPitch : 0, -0.095, 0.095);
+    const flexYaw = clamp(Number.isFinite(swayOffset?.flexYaw) ? swayOffset.flexYaw : 0, -0.12, 0.12);
+    const flexPitch = clamp(Number.isFinite(swayOffset?.flexPitch) ? swayOffset.flexPitch : 0, -0.12, 0.12);
     const vibSide = clamp(Number.isFinite(swayOffset?.vibSide) ? swayOffset.vibSide : 0, -0.025, 0.025);
     const vibUp = clamp(Number.isFinite(swayOffset?.vibUp) ? swayOffset.vibUp : 0, -0.025, 0.025);
     const minTipDist = (pullback || 0) < 0 ? r * 0.25 : r * 0.92;
@@ -3048,9 +3058,10 @@ export function createBilliardScene(scene, renderer, initialVariant = '8ball') {
     cueGroup.rotation.set(0, -effectiveAngle, cuePitch);
     cueRearGroup.position.set(-0.770, vibUp, vibSide);
     cueMidShaftGroup.position.set(-0.770, vibUp, vibSide);
-    cueRearGroup.rotation.set(0, -flexYaw * 0.20, -flexPitch * 0.20);
-    cueMidShaftGroup.rotation.set(0, flexYaw * 0.50, flexPitch * 0.50);
-    cueTipShaftGroup.rotation.set(0, flexYaw * 0.85, flexPitch * 0.85);
+    // Negative Y rotation swings +X shaft vertices toward +Z, matching vibSide sign constructively.
+    cueRearGroup.rotation.set(0, flexYaw * 0.18, -flexPitch * 0.18);
+    cueMidShaftGroup.rotation.set(0, -flexYaw * 0.42, flexPitch * 0.42);
+    cueTipShaftGroup.rotation.set(0, -flexYaw * 0.58, flexPitch * 0.58);
     cueGroup.userData.elevationDeg = clampedElevDeg;
     cueGroup.userData.pitchRad = -cuePitch;
     cueGroup.userData.flexYaw = flexYaw;
